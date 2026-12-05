@@ -3,7 +3,7 @@
 Run the standalone Karakara OS platform (`karak serve` + built Vue operator Web UI) inside a local OCI container using [`operations/containers/runner.Dockerfile`](../../operations/containers/runner.Dockerfile) and the [`hack/containers/`](../../hack/containers/) developer CLI.
 
 > [!IMPORTANT]
-> **Platform Validation Status:** End-to-end container builds, Web UI serving, and `hack/containers/` lifecycle scripts are currently validated on **macOS (`aarch64` Apple Silicon with Podman)**. Native **Linux (`x86_64` and `aarch64`) Docker/Podman validation** is tracked next as follow-up verification.
+> **Platform Validation Status:** End-to-end container builds, Web UI serving, and `hack/containers/` lifecycle scripts are validated on **macOS (`aarch64` Apple Silicon with Podman)** and **Linux (`x86_64` Fedora 44+ with rootless Podman and `uv`)**. Native **Linux `aarch64`** and **Docker** validation are tracked as follow-up verification.
 
 ---
 
@@ -14,7 +14,7 @@ Run the standalone Karakara OS platform (`karak serve` + built Vue operator Web 
 ```mermaid
 flowchart TD
   CLI["hack/containers/deploy.py<br/>(uv + rich)"] -->|"1. podman / docker build"| S1["Stage 1: builder (rust:1.86-bookworm)<br/>cargo build --release -p karakara-os (lld + cache mounts)"]
-  CLI -->|"parallel stage"| S2["Stage 2: web-builder (node:22-bookworm-slim)<br/>npm ci && npx vite build"]
+  CLI -->|"parallel stage"| S2["Stage 2: web-builder (node:22-bookworm-slim)<br/>npm ci / npm install && npx vite build"]
   S1 -->|"karak binary"| S3["Stage 3: runtime (debian:bookworm-slim, UID 1000)<br/>karak serve --serve-http 0.0.0.0:18080 --web-dir /app/web/dist"]
   S2 -->|"web/dist"| S3
   S3 -->|"mounts /data"| VOL[("Named Volume<br/>.runner-state + .repository")]
@@ -35,9 +35,10 @@ flowchart TD
 
 Compiling the release Rust workspace (`surrealdb`, `quickjs`, `baml`) inside a Linux VM requires adequate RAM:
 
-| Environment | Recommended Specs | Cold Build Time (`aarch64`) | Notes |
+| Environment | Recommended Specs | Cold Build Time / Footprint | Notes |
 |---|---|---|---|
-| Podman (`libkrun`) / Docker Desktop / OrbStack / Colima | `6+ CPUs`, `8–10 GiB` RAM | ~22 min (`cargo build` ~16m, `vite build` ~9s) | Uses `lld` + Cargo registry/git/target cache mounts |
+| macOS — Podman (`libkrun`) / Docker Desktop / OrbStack / Colima | `6+ CPUs`, `8–10 GiB` RAM | ~22 min (`aarch64`; `cargo build` ~16m, `vite build` ~9s) | Uses `lld` + Cargo registry/git/target cache mounts |
+| Linux (`x86_64`, Fedora 44+ rootless Podman) | Native host (`uv` + `podman`, no host Rust/Node required) | `~632 MB` final image, `~40 MB` idle RSS (`karakara-runner`) | Validated end-to-end (`deploy.py`, `teardown.py`, `unittest`) |
 | Constrained VM (`< 8 GiB` RAM) | Pass `--jobs 4` | Slower, lower peak RSS | Passes `--build-arg CARGO_BUILD_JOBS=4` |
 
 ---
