@@ -19,6 +19,42 @@ just build               # release `karak` + supervisor (`just build-release` al
 
 ## Local Runner & Chat UI
 
+```mermaid
+flowchart LR
+  subgraph DEV["Developer Entrypoints (justfile)"]
+    BUILD["just build<br/>+ just web-build"]
+    RUN_CMD["just runner / just runner-provenance<br/>just &lt;name&gt;-agent / just dev-all-agents"]
+    OTEL_CMD["just otel-up<br/>just otel-summary 15m"]
+  end
+
+  subgraph SCRIPTS["Parameterized Shell Helpers (scripts/)"]
+    ENV["scripts/lib/dev-env.sh<br/>.env + caller env defaults"]
+    LAUNCHER["scripts/run-agent.sh<br/>--stdio | --http | --provenance | --web"]
+    OTEL_SH["scripts/otel-stack.sh<br/>scripts/otel-summary.sh"]
+  end
+
+  subgraph HOST["Local Platform Host (127.0.0.1:18080)"]
+    SERVE(["karak serve<br/>A2A HTTP / stdio + Web UI"])
+    INSTALL["karak install agent<br/>publish + POST /deploy"]
+    STORE[("provenance.db<br/>.runner-state + .repository")]
+    PROM[("Local OTel Stack<br/>Prometheus + Tempo + Grafana")]
+  end
+
+  BUILD -->|"builds karak + web/dist"| RUN_CMD
+  RUN_CMD -->|"delegates flags + agent paths"| LAUNCHER
+  LAUNCHER -->|"sources"| ENV
+  LAUNCHER -->|"starts"| SERVE
+  LAUNCHER -->|"waits /readyz, then installs"| INSTALL
+  INSTALL -->|"deploys agents"| SERVE
+  SERVE -.->|"when --provenance"| STORE
+  OTEL_CMD -->|"delegates"| OTEL_SH
+  OTEL_SH -->|"manages & queries"| PROM
+  SERVE -.->|"OTLP (when OTEL_* set)"| PROM
+
+  classDef ok stroke:#0072B2,stroke-width:2px
+  class SERVE,STORE,PROM ok
+```
+
 ```bash
 just web-build           # optional: operator UI at /
 just runner              # HTTP + stdio A2A on http://127.0.0.1:18080 (`scripts/run-agent.sh`)
