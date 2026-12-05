@@ -16,6 +16,7 @@ Use `tests/fixtures/baml_src/` for shared test schemas, and `crates/test-support
 - `just test-unit` or `just test-crate baml-rt-provenance`: faster local verification.
 - `just regen-fixtures`: regenerate committed agent artifacts such as `baml_src/_baml_runtime.baml` and `src/baml-runtime.d.ts`.
 - `just helm-probe-check`: cluster-free Helm template check for the parked chart (`operations/deployment/helm/karakara-os/`).
+- `just container-up` / `just container-down`: build, probe, and tear down the standalone runner + Web UI OCI container via `scripts/containers/` (`podman` or `docker`).
 
 ## Coding Style & Naming Conventions
 Rust uses edition 2024 and nightly `rustfmt`; keep formatting tool-driven, with grouped imports and a 100-column width. Use `snake_case` for Rust modules, files, and tests. TypeScript/Vue in `web/` and `agents/` follows Prettier defaults here: 2-space indentation, semicolons, double quotes, and trailing commas. Prefix intentionally unused TS variables with `_` to satisfy ESLint.

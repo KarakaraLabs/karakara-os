@@ -68,8 +68,8 @@ else
       elif [[ ! -x "${target}" ]]; then
         fail "justfile:${lineno}: referenced script '${rel}' is not executable (chmod +x)"
       fi
-    elif [[ "${line}" =~ ^[[:space:]]+bash[[:space:]]+(scripts/[^[:space:]]+) ]]; then
-      rel="${BASH_REMATCH[1]}"
+    elif [[ "${line}" =~ ^[[:space:]]+(bash|uv[[:space:]]+run)[[:space:]]+(scripts/[^[:space:]]+) ]]; then
+      rel="${BASH_REMATCH[2]}"
       target="${ROOT_DIR}/${rel}"
       if [[ ! -f "${target}" ]]; then
         fail "justfile:${lineno}: referenced script '${rel}' does not exist"
@@ -93,7 +93,9 @@ if command -v shellcheck >/dev/null 2>&1; then
   sc_targets=()
   for default_target in \
     "scripts/lib/dev-env.sh" \
+    "scripts/lib/container-runtime.sh" \
     "scripts/run-agent.sh" \
+    "scripts/otel-stack.sh" \
     "scripts/otel-summary.sh" \
     "scripts/check-host.sh" \
     "scripts/tool-runtime-image.sh" \

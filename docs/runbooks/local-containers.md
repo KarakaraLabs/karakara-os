@@ -1,9 +1,9 @@
 # Local Container Runbook (Podman & Docker)
 
-Run the standalone Karakara OS platform (`karak serve` + built Vue operator Web UI) inside a local OCI container using [`operations/containers/runner.Dockerfile`](../../operations/containers/runner.Dockerfile) and the [`hack/containers/`](../../hack/containers/) developer CLI.
+Run the standalone Karakara OS platform (`karak serve` + built Vue operator Web UI) inside a local OCI container using [`operations/containers/runner.Dockerfile`](../../operations/containers/runner.Dockerfile) and the [`scripts/containers/`](../../scripts/containers/README.md) developer CLI (`just container-up` / `just container-down`).
 
 > [!IMPORTANT]
-> **Platform Validation Status:** End-to-end container builds, Web UI serving, and `hack/containers/` lifecycle scripts are validated on **macOS (`aarch64` Apple Silicon with Podman)** and **Linux (`x86_64` Fedora 44+ with rootless Podman and `uv`)**. Native **Linux `aarch64`** and **Docker** validation are tracked as follow-up verification.
+> **Platform Validation Status:** End-to-end container builds, Web UI serving, and `scripts/containers/` lifecycle scripts are validated on **macOS (`aarch64` Apple Silicon with Podman)** and **Linux (`x86_64` Fedora 44+ with rootless Podman and `uv`)**. Native **Linux `aarch64`** and **Docker** validation are tracked as follow-up verification.
 
 ---
 
@@ -13,7 +13,7 @@ Run the standalone Karakara OS platform (`karak serve` + built Vue operator Web 
 
 ```mermaid
 flowchart TD
-  CLI["hack/containers/deploy.py<br/>(uv + rich)"] -->|"1. podman / docker build"| S1["Stage 1: builder (rust:1.86-bookworm)<br/>cargo build --release -p karakara-os (lld + cache mounts)"]
+  CLI["scripts/containers/deploy.py<br/>(just container-up, uv + rich)"] -->|"1. podman / docker build"| S1["Stage 1: builder (rust:1.86-bookworm)<br/>cargo build --release -p karakara-os (lld + cache mounts)"]
   CLI -->|"parallel stage"| S2["Stage 2: web-builder (node:22-bookworm-slim)<br/>npm ci / npm install && npx vite build"]
   S1 -->|"karak binary"| S3["Stage 3: runtime (debian:bookworm-slim, UID 1000)<br/>karak serve --serve-http 0.0.0.0:18080 --web-dir /app/web/dist"]
   S2 -->|"web/dist"| S3
@@ -43,23 +43,24 @@ Compiling the release Rust workspace (`surrealdb`, `quickjs`, `baml`) inside a L
 
 ---
 
-## Automated Workflow (`hack/containers/`)
+## Automated Workflow (`scripts/containers/`)
 
 Requires [`uv`](https://docs.astral.sh/uv/) and either `podman` or `docker` (auto-detected):
 
 ```bash
 # Build image, start container on 127.0.0.1:18080, mount /data volume,
 # and verify /healthz, /readyz, /agents, /openapi.json, and / (Web UI)
-uv run hack/containers/deploy.py
+just container-up
+# (or directly: uv run scripts/containers/deploy.py)
 
 # Reuse built image without rebuilding (optionally pass .env for LLM keys)
-uv run hack/containers/deploy.py --skip-build --env-file .env
+just container-up --skip-build --env-file .env
 
 # Cap Cargo parallelism on memory-constrained VMs
-uv run hack/containers/deploy.py --jobs 4
+just container-up --jobs 4
 
 # Stop and remove container (add --purge-volume / --purge-image as needed)
-uv run hack/containers/teardown.py --purge-volume
+just container-down --purge-volume
 ```
 
 ---
@@ -96,6 +97,6 @@ Agents under [`agents/`](../../agents/) (`coordinator-agent`, `notion-agent`, `s
 ## Related Docs
 
 - [Container Definitions (`operations/containers/README.md`)](../../operations/containers/README.md)
-- [Developer Tooling (`hack/README.md`)](../../hack/README.md)
+- [Container Tooling (`scripts/containers/README.md`)](../../scripts/containers/README.md)
 - [Getting Started](getting-started.md)
 - [Runner Reference](../reference/agent-runner.md)

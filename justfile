@@ -225,7 +225,15 @@ publish-release *ARGS:
 helm-probe-check:
     ./scripts/test-helm-runner-probes.sh
 
-# Build the blessed `node` tool runtime image (P4.9).
+# Build, launch, and probe the local runner + Web UI OCI container (`podman` or `docker`).
+container-up *ARGS:
+    uv run scripts/containers/deploy.py {{ARGS}}
+
+# Stop and remove the local runner OCI container (pass `--purge-volume` / `--purge-image` as needed).
+container-down *ARGS:
+    uv run scripts/containers/teardown.py {{ARGS}}
+
+# Build the blessed `node` tool runtime image (P4.9) with Podman or Docker.
 tool-runtime-image:
     ./scripts/tool-runtime-image.sh
 

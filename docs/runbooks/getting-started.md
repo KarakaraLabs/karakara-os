@@ -90,7 +90,7 @@ MCP walkthrough (weather agent, no `just` wrapper): [`scripts/meteo_mcp.sh`](../
 ## Deployment (Linux Binary & Container)
 
 - **Prebuilt Linux release binaries (`karak`):** [`INSTALL.md`](../../INSTALL.md)
-- **Local Podman / Docker container (runner + Web UI):** [`local-containers.md`](local-containers.md) and [`operations/containers/`](../../operations/containers/)
+- **Local Podman / Docker container (`just container-up` / `just container-down`):** [`local-containers.md`](local-containers.md) and [`operations/containers/`](../../operations/containers/)
 - **Kubernetes Helm chart (dormant pilot):** [`operations/deployment/helm/karakara-os/`](../../operations/deployment/helm/karakara-os/) — see [`k8s-pilot-operator-guide.md`](k8s-pilot-operator-guide.md)
 
 ---
@@ -110,7 +110,7 @@ just test                # CI-parity nextest (needs OPENROUTER_API_KEY for LLM l
 ## Observability (Optional)
 
 ```bash
-just otel-up             # local Prometheus / Tempo / Grafana stack
+just otel-up             # local Prometheus / Tempo / Grafana stack (`podman compose` or `docker compose`)
 just otel-summary 15m    # latency snapshot from Prometheus
 just otel-down
 ```

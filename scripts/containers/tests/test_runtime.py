@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""Unit tests for hack/containers deploy, teardown, and logging helpers."""
+"""Unit tests for scripts/containers deploy, teardown, and logging helpers."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from hack.containers import deploy, logger, runtime, teardown
+from scripts.containers import deploy, logger, runtime, teardown
 
 
 class RuntimeTests(unittest.TestCase):
@@ -60,6 +60,45 @@ class RuntimeTests(unittest.TestCase):
         cfg = runtime.ContainerConfig(runtime="docker", repo_root=Path("/repo"), jobs=0)
         with self.assertRaises(ValueError):
             runtime.build_image_cmd(cfg)
+
+    def test_build_tool_runtime_image_cmd_per_runtime(self) -> None:
+        self.assertEqual(
+            runtime.build_tool_runtime_image_cmd("podman"),
+            [
+                "podman",
+                "build",
+                "--format",
+                "oci",
+                "-f",
+                "operations/containers/tool-runtime/node.Dockerfile",
+                "-t",
+                "karakara/tool-runtime:node-22",
+                ".",
+            ],
+        )
+        self.assertEqual(
+            runtime.build_tool_runtime_image_cmd("docker"),
+            [
+                "docker",
+                "build",
+                "--provenance=false",
+                "-f",
+                "operations/containers/tool-runtime/node.Dockerfile",
+                "-t",
+                "karakara/tool-runtime:node-22",
+                ".",
+            ],
+        )
+
+    def test_compose_cmd_uses_selected_runtime(self) -> None:
+        self.assertEqual(
+            runtime.compose_cmd("podman", ["up", "-d"]),
+            ["podman", "compose", "up", "-d"],
+        )
+        self.assertEqual(
+            runtime.compose_cmd("docker", ["down"]),
+            ["docker", "compose", "down"],
+        )
 
     def test_run_container_cmd_binds_localhost_and_data_volume(self) -> None:
         cfg = runtime.ContainerConfig(
@@ -131,13 +170,15 @@ class RuntimeTests(unittest.TestCase):
 
 class CliAndLoggerTests(unittest.TestCase):
     def test_deploy_dry_run_exits_zero(self) -> None:
-        with mock.patch("hack.containers.deploy.detect_runtime", return_value="podman"):
+        with mock.patch(
+            "scripts.containers.deploy.detect_runtime", return_value="podman"
+        ):
             code = deploy.main(["--dry-run", "--jobs", "4"])
         self.assertEqual(code, 0)
 
     def test_teardown_dry_run_exits_zero(self) -> None:
         with mock.patch(
-            "hack.containers.teardown.detect_runtime", return_value="podman"
+            "scripts.containers.teardown.detect_runtime", return_value="podman"
         ):
             code = teardown.main(["--dry-run", "--purge-volume", "--purge-image"])
         self.assertEqual(code, 0)
