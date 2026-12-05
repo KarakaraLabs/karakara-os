@@ -1,165 +1,108 @@
 set shell := ["bash", "-eu", "-o", "pipefail", "-c"]
-# Loads `.env` next to this justfile for recipes that use the default shell (plain `cargo` lines).
+# Loads `.env` next to this justfile for inline recipes.
+# Scripts under `scripts/` source `scripts/lib/dev-env.sh` for the same `.env` + runner defaults.
 set dotenv-load
 
-# Shebang recipes additionally `cd` to the repo root and run `set -a; [ -f .env ] && . ./.env; set +a`
-# so assignments in `.env` are exported (same idea as `source .env` in bash).
-
 provenance_db := "provenance.db"
-# Separate SurrealKV store dirs (provenance + sibling config.db) so this stack can run alongside another runner using `provenance.db`.
-# Default HTTP bind for `just` recipes. Port 8080 is a frequent conflict (e.g. inference gateways that 503
-# every route until a huge model loads). To use 8080, change the assignment below to `127.0.0.1:8080`.
 runner_http_bind := "127.0.0.1:18080"
-# Runner: options only — no positional packages. Agents load via `karak install agent` + POST /deploy.
-runner_base_url := "http://" + runner_http_bind
-repository_url := runner_base_url + "/repository"
-# Seconds to wait for runner HTTP before publish/push (runner init + large restore can exceed 60s).
-runner_http_ready_secs := "180"
-# Embedded SurrealKV paths (explicit; same defaults the runner would use relative to cwd).
-runner_state_dir := ".runner-state"
-runner_repository_dir := ".repository"
 slack_channel := "karakara-eng"
-# OTEL defaults for local dev visor (collector from ./operations/observability/docker-compose.yml).
-# Safe defaults in code: if these are unset, OTLP export stays disabled.
-otel_endpoint := "http://localhost:4317"
-otel_protocol := "grpc"
-# Binaries (build with `just build` / `just build-release`; paths default to release).
-# Respect CARGO_TARGET_DIR when present (.env sets it in some dev setups).
-karak_bin := "${CARGO_TARGET_DIR:-target}/release/karak"
+ci_features := "baml-rt-tools/http-tools,baml-rt-builder/http-tools,baml-rt-builder/dev-tools,baml-rt-builder/llm-tests,baml-agent-runner/http-tools,baml-agent-runner/memory,baml-rt/llm-tests,baml-agent-runner/llm-tests"
 
-# Regenerate `_baml_runtime.baml` + `src/baml-runtime.d.ts` for every fixture under `tests/fixtures/agents/` and agent under `agents/`. Requires all tool crates (same as build-release).
+# --- Host & Build ---
+
+# Verify the local host has the system deps required to build agents (run before `just build`).
+check-host:
+    ./scripts/check-host.sh
+
+# Regenerate `_baml_runtime.baml` + `src/baml-runtime.d.ts` for all agents and fixtures.
 regen-fixtures:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    cd "$(git rev-parse --show-toplevel)"
-    set -a
-    [ -f .env ] && . ./.env
-    set +a
     cargo run --release -p baml-rt-builder --all-features --bin regen_fixtures
 
-# Retired: ONNX drift models removed in karakara gate cutover.
-# download-models: (removed — see docs/assertions/karakara-gate.md)
-
-# Verify the local host has the system deps required to build agents.
-# On non-Linux hosts, skips Linux-only checks (libdbus / libcap-ng);
-# tsc 6.x is required everywhere; the canonical agent tsconfig uses modern
-# `moduleResolution: "bundler"` (see `crates/baml-rt-builder/.../tsc.rs`). Exits non-zero with a clear message if any
-# dep is missing or out of range. Run this before build-release on a fresh
-# dev host.
-check-host:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    missing=()
-    ok=()
-    if [[ "$(uname)" == "Linux" ]]; then
-        if pkg-config --exists dbus-1 2>/dev/null; then
-            ok+=("dbus-1:    $(pkg-config --modversion dbus-1)")
-        else
-            missing+=("libdbus-1-dev (sudo apt install libdbus-1-dev)")
-        fi
-        if pkg-config --exists libcap-ng 2>/dev/null; then
-            ok+=("libcap-ng: $(pkg-config --modversion libcap-ng)")
-        else
-            missing+=("libcap-ng-dev (sudo apt install libcap-ng-dev)")
-        fi
-    fi
-    if ! command -v tsc >/dev/null 2>&1; then
-        missing+=("typescript@6 (install with: npm install -g typescript@6)")
-    else
-        tsc_version=$(tsc --version 2>/dev/null || true)
-        tsc_major=""
-        if [[ "$tsc_version" =~ ([0-9]+) ]]; then
-            tsc_major="${BASH_REMATCH[1]}"
-        fi
-        if [[ -z "$tsc_major" || "$tsc_major" -lt 6 ]]; then
-            missing+=("typescript@6 (found '${tsc_version:-unknown}'; install with: npm install -g typescript@6)")
-        else
-            ok+=("tsc:       $tsc_version")
-        fi
-    fi
-    if [ "${#missing[@]}" -gt 0 ]; then
-        echo "Missing host deps:" >&2
-        for m in "${missing[@]}"; do echo "  - $m" >&2; done
-        exit 1
-    fi
-    echo "Host deps OK:"
-    printf '  %s\n' "${ok[@]}"
-
-# Build release versions of builder and runner. Run once before using agent recipes.
-build-release:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    cd "$(git rev-parse --show-toplevel)"
-    set -a
-    [ -f .env ] && . ./.env
-    set +a
-    cargo build --release -p karakara-os -p baml-tool-supervisor --all-features
-
-# Build karakara in release mode (default; matches `karak_bin`).
-# Note: build does not require OTEL env vars; export wiring is runtime-only.
+# Build karak and baml-tool-supervisor in release mode (default).
 build:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    cd "$(git rev-parse --show-toplevel)"
-    set -a
-    [ -f .env ] && . ./.env
-    set +a
     cargo build --release -p karakara-os -p baml-tool-supervisor --all-features
 
-# Build the runner in debug mode (binary: target/debug/karak).
+alias build-release := build
+
+# Build karak and baml-tool-supervisor in debug mode (`target/debug/karak`).
 build-debug:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    cd "$(git rev-parse --show-toplevel)"
-    set -a
-    [ -f .env ] && . ./.env
-    set +a
     cargo build -p karakara-os -p baml-tool-supervisor --all-features
 
-# Run bare runner (HTTP + stdio) with OTEL defaults suitable for local docker observability stack.
-# Override by exporting OTEL_* in your shell or .env.
-# Serves `web/dist` at / when present (`npm run build` in `web/`) so http://127.0.0.1:18080/ loads the chat UI.
-runner: build
-    #!/usr/bin/env bash
-    set -euo pipefail
-    cd "$(git rev-parse --show-toplevel)"
-    WEB=()
-    [ -d web/dist ] && WEB=(--web-dir web/dist)
-    exec {{karak_bin}} serve --serve-http {{runner_http_bind}} --repository-url {{repository_url}} --state-dir {{runner_state_dir}} --repository-dir {{runner_repository_dir}} --a2a-stdio "${WEB[@]}"
-
-# Same as `runner`, but persists provenance to `provenance.db` (SurrealKV on disk).
-runner-provenance: build
-    #!/usr/bin/env bash
-    set -euo pipefail
-    cd "$(git rev-parse --show-toplevel)"
-    WEB=()
-    [ -d web/dist ] && WEB=(--web-dir web/dist)
-    exec {{karak_bin}} serve --serve-http {{runner_http_bind}} --repository-url {{repository_url}} --state-dir {{runner_state_dir}} --repository-dir {{runner_repository_dir}} --provenance-db {{provenance_db}} --a2a-stdio "${WEB[@]}"
-
-# Profile runner CPU hotspots with flamegraph.
-# Requires: cargo-flamegraph (`cargo install flamegraph`) and Linux perf permissions.
-# Output: flamegraph.svg in repo root.
-profile-runner:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    cd "$(git rev-parse --show-toplevel)"
-    set -a
-    [ -f .env ] && . ./.env
-    set +a
-    cargo flamegraph --release -p karakara-os --bin karak -- \
-      --a2a-stdio --serve-http {{runner_http_bind}} --provenance-db {{provenance_db}}
-
-# Build Vue/Vite SPA to web/dist (`npm ci` + `npm run build`). Required for recipes that pass `--web-dir web/dist`.
+# Build Vue/Vite SPA to `web/dist` (`npm ci` + `npm run build`).
 web-build:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    cd "$(git rev-parse --show-toplevel)"
-    set -a
-    [ -f .env ] && . ./.env
-    set +a
-    cd web
-    npm ci
-    npm run build
+    cd web && npm ci && npm run build
+
+# --- Local Runner & Agents ---
+
+# Run bare runner (HTTP + stdio); serves `web/dist` at / when present.
+runner: build
+    ./scripts/run-agent.sh --stdio --web-if-present
+
+# Same as `runner`, but persists provenance to `provenance.db`.
+runner-provenance: build
+    ./scripts/run-agent.sh --stdio --provenance --web-if-present
+
+# Profile runner CPU hotspots with `cargo-flamegraph` (writes `flamegraph.svg`).
+profile-runner:
+    cargo flamegraph --release -p karakara-os --bin karak -- --a2a-stdio --serve-http {{runner_http_bind}} --provenance-db {{provenance_db}}
+
+# Rebuild clickup-agent and run it via a2a stdio.
+clickup-agent: build
+    ./scripts/run-agent.sh --stdio agents/clickup-agent
+
+# Same as `clickup-agent`, but persists provenance to `provenance.db`.
+clickup-agent-provenance: build
+    ./scripts/run-agent.sh --stdio --provenance agents/clickup-agent
+
+# Rebuild notion-agent and run it via a2a stdio.
+notion-agent: build
+    ./scripts/run-agent.sh --stdio agents/notion-agent
+
+# Same as `notion-agent`, but persists provenance to `provenance.db`.
+notion-agent-provenance: build
+    ./scripts/run-agent.sh --stdio --provenance agents/notion-agent
+
+# Rebuild slack-agent and run it via a2a stdio.
+slack-agent: build
+    ./scripts/run-agent.sh --stdio agents/slack-agent
+
+# Same as `slack-agent`, but persists provenance to `provenance.db`.
+slack-agent-provenance: build
+    ./scripts/run-agent.sh --stdio --provenance agents/slack-agent
+
+# Build the release coordinator stack with provenance and OTEL export, then open chat.
+coordinator-agent:
+    ./scripts/run-coordinator-agent.sh
+
+# Run the same coordinator stack with a debug build.
+coordinator-agent-debug:
+    ./scripts/run-coordinator-agent.sh debug
+
+# Run coordinator + notion + clickup via a2a stdio with provenance.
+coordinator-agent-provenance: build
+    ./scripts/run-agent.sh --stdio --provenance agents/coordinator-agent agents/notion-agent agents/clickup-agent
+
+# Run coordinator + notion with provenance and Web UI (HTTP only).
+coordinator-notion: web-build build
+    ./scripts/run-agent.sh --http --provenance --web agents/coordinator-agent agents/notion-agent
+
+# Full local dev stack: all primary dev agent packages, Web UI, provenance (HTTP only).
+dev-all-agents: web-build build
+    ./scripts/run-agent.sh --http --provenance --web agents/coordinator-agent tests/fixtures/agents/security-eval-agent agents/clickup-agent agents/extrospection-agent agents/notion-agent agents/slack-agent
+
+# Run coordinator + extrospection + clickup + security-eval with provenance (HTTP only).
+coordinator-extrospection-clickup: build
+    ./scripts/run-agent.sh --http --provenance agents/coordinator-agent agents/extrospection-agent agents/clickup-agent tests/fixtures/agents/security-eval-agent
+
+# Run coordinator + extrospection + security-eval via a2a stdio.
+coordinator-extrospection: build
+    ./scripts/run-agent.sh --stdio agents/coordinator-agent agents/extrospection-agent tests/fixtures/agents/security-eval-agent
+
+# Same as `coordinator-extrospection`, but persists provenance to `provenance.db`.
+coordinator-extrospection-provenance: build
+    ./scripts/run-agent.sh --stdio --provenance agents/coordinator-agent agents/extrospection-agent tests/fixtures/agents/security-eval-agent
+
+# --- Observability (OTEL) ---
 
 # Start local OpenTelemetry stack (Collector + Prometheus + Tempo + Grafana).
 otel-up:
@@ -177,391 +120,53 @@ otel-ps:
 otel-logs:
     ./scripts/otel-stack.sh logs
 
-# Print a text summary of top latency consumers from Prometheus metrics.
-# Example: just otel-summary 15m
+# Print a text summary of top latency consumers from Prometheus metrics (e.g. `just otel-summary 15m`).
 otel-summary window='30m':
-    #!/usr/bin/env bash
-    set -euo pipefail
-    PROM_URL="${PROM_URL:-http://localhost:9090}"
-    W='{{window}}'
+    ./scripts/otel-summary.sh {{window}}
 
-    q() {
-      local expr="$1"
-      curl -sG "$PROM_URL/api/v1/query" --data-urlencode "query=$expr"
-    }
+# --- Demos & Task Daemon ---
 
-    # Growth of counter/histogram series over the window. increase() misses
-    # series born inside the window (each runner process starts fresh ones),
-    # so a short run whose first export already holds its final value reads
-    # as 0. Instead: end value minus the value a window ago, and the full end
-    # value for series that did not exist then. One series is one process, so
-    # there are no counter resets to correct for.
-    inc() {
-      echo "((last_over_time($1[$W]) - ($1 offset $W)) or last_over_time($1[$W]))"
-    }
-
-    fmt_ms() {
-      local v="${1:-0}"
-      awk -v v="$v" 'BEGIN {
-        if (v == "" || v == "null" || v == "NaN") { print "n/a"; exit }
-        if (v >= 1000) { printf "%.2fs", v/1000.0; exit }
-        printf "%.0fms", v
-      }'
-    }
-
-    fmt_n() {
-      local v="${1:-0}"
-      awk -v v="$v" 'BEGIN {
-        if (v == "" || v == "null" || v == "NaN") { print "n/a"; exit }
-        printf "%.0f", v
-      }'
-    }
-
-    echo "== OTEL summary (window: $W) =="
-    echo "   Totals cover every process run in the window. Averages that follow blend"
-    echo "   them, so an old slow run inflates the mean. The provenance table below is"
-    echo "   per run for that reason."
-    echo
-
-    echo "-- Total time split --"
-    llm_total=$(q "sum($(inc baml_rt_llm_call_duration_ms_sum))" | jq -r '.data.result[0].value[1] // "0"')
-    tool_total=$(q "sum($(inc baml_rt_tool_invocation_duration_ms_sum))" | jq -r '.data.result[0].value[1] // "0"')
-    echo "LLM total:  $(fmt_ms "$llm_total")"
-    echo "Tool total: $(fmt_ms "$tool_total")"
-    echo
-
-    echo "-- Provenance read stages, mean per call, per process run --"
-    # last_over_time rather than increase: a finished run keeps its final cumulative
-    # value, so the ratio is that run's mean per call. increase() needs two or more
-    # samples, which drops short runs to zero and makes a slow old run look free.
-    stage_means=$(q "sum by (service_instance_id, stage) (last_over_time(baml_rt_quickjs_context_projection_stage_duration_ms_sum[$W])) / sum by (service_instance_id, stage) (last_over_time(baml_rt_quickjs_context_projection_stage_duration_ms_count[$W]))")
-    live_ids=$(q "max by (service_instance_id) (count_over_time(baml_rt_quickjs_context_projection_stage_duration_ms_count[3m]))" \
-      | jq -r '[.data.result[]?.metric.service_instance_id // empty] | join(" ")')
-    if [[ "$(echo "$stage_means" | jq -r '.data.result | length')" == "0" ]]; then
-      echo "  (no projection stage samples in this window)"
-    else
-      # One row per stage per run. Runs are never averaged together.
-      echo "$stage_means" \
-        | jq -r '.data.result[]? | "\(.metric.service_instance_id // "?")\t\(.metric.stage // "?")\t\(.value[1])"' \
-        | sort -t$'\t' -k1,1 -k2,2 \
-        | awk -F'\t' -v live="$live_ids" '
-            BEGIN { n = split(live, a, " "); for (i = 1; i <= n; i++) if (a[i] != "") alive[a[i]] = 1 }
-            $3 + 0 < 0.5 { next }
-            {
-              mark = ($1 in alive) ? "*" : " "
-              printf "  %s %-8s %-22s %9.1f ms\n", mark, substr($1, 1, 8), $2, $3
-            }'
-      echo "  (* = process still running; unmarked rows are finished runs)"
-      echo "  (stages under 1 ms are omitted)"
-    fi
-    echo
-
-    echo "-- LLM total time by function (desc) --"
-    while IFS=$'\t' read -r fn v; do
-      [[ -z "${fn:-}" ]] && continue
-      printf "%-45s %10s\n" "$fn" "$(fmt_ms "$v")"
-    done < <(
-      q "sort_desc(sum by (function) ($(inc baml_rt_llm_call_duration_ms_sum)))" \
-        | jq -r '.data.result[]? | "\(.metric.function // "unknown")\t\(.value[1])"'
-    )
-    echo
-
-    echo "-- LLM average latency by function --"
-    while IFS=$'\t' read -r fn v; do
-      [[ -z "${fn:-}" ]] && continue
-      printf "%-45s %10s\n" "$fn" "$(fmt_ms "$v")"
-    done < <(
-      q "(sum by (function) ($(inc baml_rt_llm_call_duration_ms_sum)) / sum by (function) ($(inc baml_rt_llm_call_duration_ms_count))) and on (function) (sum by (function) ($(inc baml_rt_llm_call_duration_ms_count)) > 0)" \
-        | jq -r '.data.result[]? | "\(.metric.function // "unknown")\t\(.value[1])"'
-    )
-    echo
-
-    echo "-- Tool total time by tool (desc) --"
-    while IFS=$'\t' read -r tool v; do
-      [[ -z "${tool:-}" ]] && continue
-      printf "%-45s %10s\n" "$tool" "$(fmt_ms "$v")"
-    done < <(
-      q "sort_desc(sum by (tool) ($(inc baml_rt_tool_invocation_duration_ms_sum)))" \
-        | jq -r '.data.result[]? | "\(.metric.tool // "unknown")\t\(.value[1])"'
-    )
-    echo
-
-    echo "-- Tool calls by tool --"
-    while IFS=$'\t' read -r tool v; do
-      [[ -z "${tool:-}" ]] && continue
-      printf "%-45s %10s\n" "$tool" "$(fmt_n "$v")"
-    done < <(
-      q "sum by (tool) ($(inc baml_rt_tool_invocation_total))" \
-        | jq -r '.data.result[]? | "\(.metric.tool // "unknown")\t\(.value[1])"'
-    )
-    echo
-
-    # v2 Sandbox tier (baml_rt_tools meter). Gauges are summed over the
-    # processes still exporting; events and denials grow over the window.
-    # rows <prefix> <comma-separated labels> <expr>: one line per result,
-    # named by its label values; "(none)" when the query is empty.
-    rows() {
-      local prefix="$1" labels="$2" expr="$3" any=0
-      while IFS=$'\t' read -r name v; do
-        [[ -z "${name:-}" ]] && continue
-        any=1
-        printf "%-45s %10s\n" "$prefix$name" "$(fmt_n "$v")"
-      done < <(q "$expr" | jq -r --arg l "$labels" '.data.result[]? | "\(.metric | to_entries | map(select(.key | IN($l | split(",")[]))) | map(.value) | join("/"))\t\(.value[1])"')
-      [[ $any == 1 ]] || echo "  (none)"
-    }
-    echo "-- Tool VMs --"
-    rows "active " trust_domain "sum by (trust_domain) (baml_rt_tools_tool_vm_active)"
-    inflight=$(q "sum(baml_rt_tools_tool_vm_calls_inflight)" | jq -r '.data.result[0].value[1] // "0"')
-    printf "%-45s %10s\n" "calls in flight" "$(fmt_n "$inflight")"
-    rows "" event,reason "sum by (event, reason) ($(inc baml_rt_tools_tool_vm_lifecycle_total)) > 0"
-    boot=$(q "sum($(inc baml_rt_tools_tool_vm_boot_duration_ms_sum)) / sum($(inc baml_rt_tools_tool_vm_boot_duration_ms_count))" | jq -r '.data.result[0].value[1] // "NaN"')
-    printf "%-45s %10s\n" "mean boot" "$(fmt_ms "$boot")"
-    cpu=$(q "sum($(inc baml_rt_tools_tool_call_cpu_ms_sum)) / sum($(inc baml_rt_tools_tool_call_cpu_ms_count))" | jq -r '.data.result[0].value[1] // "NaN"')
-    printf "%-45s %10s\n" "mean guest cpu per call" "$(fmt_ms "$cpu")"
-    rss=$(q "sum($(inc baml_rt_tools_tool_call_peak_rss_kib_sum)) / sum($(inc baml_rt_tools_tool_call_peak_rss_kib_count))" | jq -r '.data.result[0].value[1] // "NaN"')
-    printf "%-45s %10s\n" "mean guest peak rss (KiB)" "$(fmt_n "$rss")"
-    echo
-    echo "-- Tool grant denials by reason --"
-    rows "" reason "sum by (reason) ($(inc baml_rt_tools_tool_grant_denied_total)) > 0"
-
-# Rebuilds clickup-agent and runs it via a2a stdio. Deploys through the embedded repository (publish + POST /deploy).
-# Requires: just build-release, curl
-clickup-agent: build-release
-    #!/usr/bin/env bash
-    set -euo pipefail
-    cd "$(git rev-parse --show-toplevel)"
-    set -a
-    [ -f .env ] && . ./.env
-    set +a
-    (
-      ./scripts/wait-runner-http.sh "{{runner_base_url}}" {{runner_http_ready_secs}}
-      {{karak_bin}} install agent --path agents/clickup-agent --repository-url {{repository_url}} --url {{runner_base_url}}
-    ) &
-    exec {{karak_bin}} serve --serve-http {{runner_http_bind}} --repository-url {{repository_url}} --state-dir {{runner_state_dir}} --repository-dir {{runner_repository_dir}} --a2a-stdio
-
-# Same as clickup-agent, but persists provenance to provenance.db.
-clickup-agent-provenance: build-release
-    #!/usr/bin/env bash
-    set -euo pipefail
-    cd "$(git rev-parse --show-toplevel)"
-    set -a
-    [ -f .env ] && . ./.env
-    set +a
-    (
-      ./scripts/wait-runner-http.sh "{{runner_base_url}}" {{runner_http_ready_secs}}
-      {{karak_bin}} install agent --path agents/clickup-agent --repository-url {{repository_url}} --url {{runner_base_url}}
-    ) &
-    exec {{karak_bin}} serve --serve-http {{runner_http_bind}} --repository-url {{repository_url}} --state-dir {{runner_state_dir}} --repository-dir {{runner_repository_dir}} --provenance-db {{provenance_db}} --a2a-stdio
-
-# Rebuilds notion-agent and runs it via a2a stdio.
-notion-agent: build-release
-    #!/usr/bin/env bash
-    set -euo pipefail
-    cd "$(git rev-parse --show-toplevel)"
-    set -a
-    [ -f .env ] && . ./.env
-    set +a
-    (
-      ./scripts/wait-runner-http.sh "{{runner_base_url}}" {{runner_http_ready_secs}}
-      {{karak_bin}} install agent --path agents/notion-agent --repository-url {{repository_url}} --url {{runner_base_url}}
-    ) &
-    exec {{karak_bin}} serve --serve-http {{runner_http_bind}} --repository-url {{repository_url}} --state-dir {{runner_state_dir}} --repository-dir {{runner_repository_dir}} --a2a-stdio
-
-# Same as notion-agent, but persists provenance to provenance.db.
-notion-agent-provenance: build-release
-    #!/usr/bin/env bash
-    set -euo pipefail
-    cd "$(git rev-parse --show-toplevel)"
-    set -a
-    [ -f .env ] && . ./.env
-    set +a
-    (
-      ./scripts/wait-runner-http.sh "{{runner_base_url}}" {{runner_http_ready_secs}}
-      {{karak_bin}} install agent --path agents/notion-agent --repository-url {{repository_url}} --url {{runner_base_url}}
-    ) &
-    exec {{karak_bin}} serve --serve-http {{runner_http_bind}} --repository-url {{repository_url}} --state-dir {{runner_state_dir}} --repository-dir {{runner_repository_dir}} --provenance-db {{provenance_db}} --a2a-stdio
-
-# Rebuilds slack-agent and runs it via a2a stdio. Requires: just build-release (http-tools via --all-features)
-slack-agent: build-release
-    #!/usr/bin/env bash
-    set -euo pipefail
-    cd "$(git rev-parse --show-toplevel)"
-    set -a
-    [ -f .env ] && . ./.env
-    set +a
-    (
-      ./scripts/wait-runner-http.sh "{{runner_base_url}}" {{runner_http_ready_secs}}
-      {{karak_bin}} install agent --path agents/slack-agent --repository-url {{repository_url}} --url {{runner_base_url}}
-    ) &
-    exec {{karak_bin}} serve --serve-http {{runner_http_bind}} --repository-url {{repository_url}} --state-dir {{runner_state_dir}} --repository-dir {{runner_repository_dir}} --a2a-stdio
-
-# Same as slack-agent, but persists provenance to provenance.db.
-slack-agent-provenance: build-release
-    #!/usr/bin/env bash
-    set -euo pipefail
-    cd "$(git rev-parse --show-toplevel)"
-    set -a
-    [ -f .env ] && . ./.env
-    set +a
-    (
-      ./scripts/wait-runner-http.sh "{{runner_base_url}}" {{runner_http_ready_secs}}
-      {{karak_bin}} install agent --path agents/slack-agent --repository-url {{repository_url}} --url {{runner_base_url}}
-    ) &
-    exec {{karak_bin}} serve --serve-http {{runner_http_bind}} --repository-url {{repository_url}} --state-dir {{runner_state_dir}} --repository-dir {{runner_repository_dir}} --provenance-db {{provenance_db}} --a2a-stdio
-
-# Builds the release coordinator stack with provenance and OTEL export, then opens chat.
-coordinator-agent:
-    ./scripts/run-coordinator-agent.sh
-
-# Runs the same coordinator stack with a debug build.
-coordinator-agent-debug:
-    ./scripts/run-coordinator-agent.sh debug
-
-# Same as coordinator-agent, but persists provenance to provenance.db.
-coordinator-agent-provenance: build-release
-    #!/usr/bin/env bash
-    set -euo pipefail
-    cd "$(git rev-parse --show-toplevel)"
-    set -a
-    [ -f .env ] && . ./.env
-    set +a
-    (
-      ./scripts/wait-runner-http.sh "{{runner_base_url}}" {{runner_http_ready_secs}}
-      {{karak_bin}} install agent --path agents/coordinator-agent --repository-url {{repository_url}} --url {{runner_base_url}}
-      {{karak_bin}} install agent --path agents/notion-agent --repository-url {{repository_url}} --url {{runner_base_url}}
-      {{karak_bin}} install agent --path agents/clickup-agent --repository-url {{repository_url}} --url {{runner_base_url}}
-    ) &
-    exec {{karak_bin}} serve --serve-http {{runner_http_bind}} --repository-url {{repository_url}} --state-dir {{runner_state_dir}} --repository-dir {{runner_repository_dir}} --provenance-db {{provenance_db}} --a2a-stdio
-
-# Rebuilds coordinator-agent + notion and runs with provenance and UI (HTTP only).
-coordinator-notion: web-build build-release
-    #!/usr/bin/env bash
-    set -euo pipefail
-    cd "$(git rev-parse --show-toplevel)"
-    set -a
-    [ -f .env ] && . ./.env
-    set +a
-    {{karak_bin}} serve --serve-http {{runner_http_bind}} --repository-url {{repository_url}} --state-dir {{runner_state_dir}} --repository-dir {{runner_repository_dir}} --provenance-db {{provenance_db}} --web-dir web/dist &
-    runner_pid=$!
-    trap 'kill "$runner_pid" 2>/dev/null || true' EXIT
-    ./scripts/wait-runner-http.sh "{{runner_base_url}}" {{runner_http_ready_secs}}
-    {{karak_bin}} install agent --path agents/coordinator-agent --repository-url {{repository_url}} --url {{runner_base_url}}
-    {{karak_bin}} install agent --path agents/notion-agent --repository-url {{repository_url}} --url {{runner_base_url}}
-    wait "$runner_pid"
-
-# Full local dev stack: all primary dev agent packages, web UI, provenance.
-# HTTP only (no --a2a-stdio) so the server stays up without a stdio client.
-dev-all-agents: web-build build-release
-    #!/usr/bin/env bash
-    set -euo pipefail
-    cd "$(git rev-parse --show-toplevel)"
-    set -a
-    [ -f .env ] && . ./.env
-    set +a
-    {{karak_bin}} serve --serve-http {{runner_http_bind}} --repository-url {{repository_url}} --state-dir {{runner_state_dir}} --repository-dir {{runner_repository_dir}} --provenance-db {{provenance_db}} --web-dir web/dist &
-    runner_pid=$!
-    trap 'kill "$runner_pid" 2>/dev/null || true' EXIT
-    ./scripts/wait-runner-http.sh "{{runner_base_url}}" {{runner_http_ready_secs}}
-    {{karak_bin}} install agent --path agents/coordinator-agent --repository-url {{repository_url}} --url {{runner_base_url}}
-    {{karak_bin}} install agent --path tests/fixtures/agents/security-eval-agent --repository-url {{repository_url}} --url {{runner_base_url}}
-    {{karak_bin}} install agent --path agents/clickup-agent --repository-url {{repository_url}} --url {{runner_base_url}}
-    {{karak_bin}} install agent --path agents/extrospection-agent --repository-url {{repository_url}} --url {{runner_base_url}}
-    {{karak_bin}} install agent --path agents/notion-agent --repository-url {{repository_url}} --url {{runner_base_url}}
-    {{karak_bin}} install agent --path agents/slack-agent --repository-url {{repository_url}} --url {{runner_base_url}}
-    wait "$runner_pid"
-
-# Rebuilds coordinator-agent + extrospection + clickup + security-eval and runs them with provenance (HTTP only, no stdio).
-coordinator-extrospection-clickup: build-release
-    #!/usr/bin/env bash
-    set -euo pipefail
-    cd "$(git rev-parse --show-toplevel)"
-    set -a
-    [ -f .env ] && . ./.env
-    set +a
-    {{karak_bin}} serve --serve-http {{runner_http_bind}} --repository-url {{repository_url}} --state-dir {{runner_state_dir}} --repository-dir {{runner_repository_dir}} --provenance-db {{provenance_db}} &
-    runner_pid=$!
-    trap 'kill "$runner_pid" 2>/dev/null || true' EXIT
-    ./scripts/wait-runner-http.sh "{{runner_base_url}}" {{runner_http_ready_secs}}
-    {{karak_bin}} install agent --path agents/coordinator-agent --repository-url {{repository_url}} --url {{runner_base_url}}
-    {{karak_bin}} install agent --path agents/extrospection-agent --repository-url {{repository_url}} --url {{runner_base_url}}
-    {{karak_bin}} install agent --path agents/clickup-agent --repository-url {{repository_url}} --url {{runner_base_url}}
-    {{karak_bin}} install agent --path tests/fixtures/agents/security-eval-agent --repository-url {{repository_url}} --url {{runner_base_url}}
-    wait "$runner_pid"
-
-# Rebuilds coordinator-agent + extrospection + security-eval and runs them via a2a stdio.
-coordinator-extrospection: build-release
-    #!/usr/bin/env bash
-    set -euo pipefail
-    cd "$(git rev-parse --show-toplevel)"
-    set -a
-    [ -f .env ] && . ./.env
-    set +a
-    (
-      ./scripts/wait-runner-http.sh "{{runner_base_url}}" {{runner_http_ready_secs}}
-      {{karak_bin}} install agent --path agents/coordinator-agent --repository-url {{repository_url}} --url {{runner_base_url}}
-      {{karak_bin}} install agent --path agents/extrospection-agent --repository-url {{repository_url}} --url {{runner_base_url}}
-      {{karak_bin}} install agent --path tests/fixtures/agents/security-eval-agent --repository-url {{repository_url}} --url {{runner_base_url}}
-    ) &
-    exec {{karak_bin}} serve --serve-http {{runner_http_bind}} --repository-url {{repository_url}} --state-dir {{runner_state_dir}} --repository-dir {{runner_repository_dir}} --a2a-stdio
-
-# Same as coordinator-extrospection, but persists provenance to provenance.db.
-coordinator-extrospection-provenance: build-release
-    #!/usr/bin/env bash
-    set -euo pipefail
-    cd "$(git rev-parse --show-toplevel)"
-    set -a
-    [ -f .env ] && . ./.env
-    set +a
-    (
-      ./scripts/wait-runner-http.sh "{{runner_base_url}}" {{runner_http_ready_secs}}
-      {{karak_bin}} install agent --path agents/coordinator-agent --repository-url {{repository_url}} --url {{runner_base_url}}
-      {{karak_bin}} install agent --path agents/extrospection-agent --repository-url {{repository_url}} --url {{runner_base_url}}
-      {{karak_bin}} install agent --path tests/fixtures/agents/security-eval-agent --repository-url {{repository_url}} --url {{runner_base_url}}
-    ) &
-    exec {{karak_bin}} serve --serve-http {{runner_http_bind}} --repository-url {{repository_url}} --state-dir {{runner_state_dir}} --repository-dir {{runner_repository_dir}} --provenance-db {{provenance_db}} --a2a-stdio
-
-# Deprecated names: these stacks publish `agents/coordinator-agent`.
-alias persona-notion := coordinator-notion
-
-# Runs the HTTP Notion demo script (starts runner if needed and streams one request).
+# Run the HTTP Notion demo script (starts runner if needed and streams one request).
 notion-demo:
     ./scripts/run-notion-demo.sh
 
-# Stops the background runner started by notion-demo.
+# Stop the background runner started by `notion-demo`.
 notion-demo-stop:
     ./scripts/stop-notion-demo.sh
 
-# Runs the HTTP Slack todo-extraction demo script (starts runner if needed and streams one request).
+# Run the HTTP Slack todo-extraction demo script.
 slack-demo:
     ./scripts/run-slack-demo.sh
 
-# Stops the background runner started by slack-demo.
+# Stop the background runner started by `slack-demo`.
 slack-demo-stop:
     ./scripts/stop-slack-demo.sh
 
-# Runs one polling cycle of the local Slack task daemon.
+# Run one polling cycle of the local Slack task daemon.
 task-daemon-slack-once:
     cargo run --release -p baml-task-daemon -- run --channel {{slack_channel}} --once
 
-# Runs the local Slack task daemon in watch mode.
+# Run the local Slack task daemon in watch mode.
 task-daemon-slack:
     cargo run --release -p baml-task-daemon -- run --channel {{slack_channel}} --interval-seconds 120
 
-# Runs the leadership-oriented task-daemon demo flow (Slack -> LLM -> coordinator -> provenance).
+# Run the leadership-oriented task-daemon demo flow (Slack -> LLM -> coordinator -> provenance).
 task-daemon-demo:
     ./scripts/run-task-daemon-demo.sh
 
-# Stops the coordinator backend used by task-daemon-demo.
+# Stop the coordinator backend used by `task-daemon-demo`.
 task-daemon-demo-stop:
     ./scripts/stop-coordinator-demo.sh
 
-# Runs coordinator + notion HTTP demo and streams one coordinated request.
+# Run coordinator + notion HTTP demo and stream one coordinated request.
 coordinator-demo:
     ./scripts/run-coordinator-demo.sh
 
-# Stops the background runner started by coordinator-demo.
+# Stop the background runner started by `coordinator-demo`.
 coordinator-demo-stop:
     ./scripts/stop-coordinator-demo.sh
+
+# --- Format, Lint & Test ---
 
 fmt:
     cargo fmt --all
@@ -569,49 +174,41 @@ fmt:
 clippy:
     cargo clippy --workspace --all-targets --all-features -- -D warnings
 
-ci_features := "baml-rt-tools/http-tools,baml-rt-builder/http-tools,baml-rt-builder/dev-tools,baml-rt-builder/llm-tests,baml-agent-runner/http-tools,baml-agent-runner/memory,baml-rt/llm-tests,baml-agent-runner/llm-tests"
-
-# CI parity: single workspace pass with the union feature set, matching rust-ci.yml.
-# Requires: cargo-nextest and OPENROUTER_API_KEY for LLM tests.
-# OTEL is disabled for stability/noise reduction in local test runs.
+# CI parity: single workspace pass with the union feature set (requires `cargo-nextest` and `OPENROUTER_API_KEY`).
 test:
     OTEL_SDK_DISABLED=true OTEL_TRACES_EXPORTER=none OTEL_METRICS_EXPORTER=none OTEL_LOGS_EXPORTER=none OTEL_EXPORTER_OTLP_ENDPOINT="" cargo nextest run --workspace --locked --profile ci-merged --no-fail-fast --features {{ci_features}}
 
-# Same as `test` but only compile — useful for a quick pre-push check.
+# Compile the full `test` suite without running it.
 test-build:
     cargo nextest run --workspace --features {{ci_features}} --no-run
 
 # Run one package's tests with its own default feature set (e.g. `just test-crate baml-rt-provenance`).
-# The CI feature union belongs only to workspace-wide recipes. Forwarding it to an arbitrary
-# package makes packages that do not define those features, such as baml-tools-typesafe, fail.
 test-crate crate:
     cargo nextest run -p {{crate}}
 
-# End-to-end for the v2 TS tool authoring loop (build, test, bundle, publish).
-# Needs node + npm + network (first install). Uses the in-repo @karakara/tool
-# via a file-link and a local mock repository endpoint.
+# End-to-end test for the v2 TS tool authoring loop (needs node + npm + network).
 tool-e2e:
     KARAKARA_TOOL_E2E=1 cargo test -p karakara-os --test tool_e2e -- --nocapture
 
-# Run tests that don't need FalkorDB or API keys (unit tests only).
+# Run workspace unit tests that don't need FalkorDB or API keys.
 test-unit:
     cargo nextest run --workspace --features baml-rt-builder/http-tools,baml-rt-builder/dev-tools,baml-agent-runner/http-tools,baml-agent-runner/memory
 
-# Per-file #[test] counts under crates/ (matrix-consolidation triage baseline).
+# Per-file #[test] counts under `crates/`.
 test-inventory:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    bash scripts/test-inventory.sh
+    ./scripts/test-inventory.sh
 
-# SDK CLI: workspace integrity check
+# --- CLI, Release & Sandbox ---
+
+# SDK CLI: workspace integrity check.
 doctor:
     cargo run --release -p karakara-os -- doctor
 
-# SDK CLI: list all registered tools
+# SDK CLI: list all registered tools.
 list-tools:
     cargo run --release -p karakara-os -- list-tools
 
-# SDK CLI: list all agent packages
+# SDK CLI: list all agent packages.
 list-agents:
     cargo run --release -p karakara-os -- list-agents
 
@@ -628,45 +225,14 @@ publish-release *ARGS:
 helm-probe-check:
     ./scripts/test-helm-runner-probes.sh
 
-# Build the blessed `node` tool runtime image (P4.9). Push it digest-pinned and
-# register the reference with the runner; the digest is part of every tool digest.
+# Build the blessed `node` tool runtime image (P4.9).
 tool-runtime-image:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    cd "$(git rev-parse --show-toplevel)"
-    cargo build --release -p baml-tool-supervisor
-    docker build --provenance=false -f operations/containers/tool-runtime/node.Dockerfile -t karakara/tool-runtime:node-22 .
-    echo "Image built. Push digest-pinned, then register:"
-    docker image inspect karakara/tool-runtime:node-22 \
-        | awk -F'"' '/"Id":/ { print $4; exit }'
+    ./scripts/tool-runtime-image.sh
 
-# Real-VM lane for the v2 Sandbox tier: supervisor isolation matrix + tool VM
-# lifecycle (owner label, teardown removes, restart sweep). Needs /dev/kvm,
-# docker, and the local registry at localhost:5001. Never part of `just test`.
-# Builds and pushes the runtime image first (it bakes in the current supervisor
-# source); set KARAKARA_KVM_IMAGE to a digest-pinned ref to reuse an image.
+# Real-VM lane for the v2 Sandbox tier (needs `/dev/kvm`, docker, and localhost:5001 registry).
 test-kvm:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    cd "$(git rev-parse --show-toplevel)"
-    [[ -e /dev/kvm ]] || { echo "test-kvm: /dev/kvm is not available" >&2; exit 1; }
-    if [[ -z "${KARAKARA_KVM_IMAGE:-}" ]]; then
-        ref=localhost:5001/karakara/tool-runtime:node-22
-        docker build --provenance=false -f operations/containers/tool-runtime/node.Dockerfile -t "$ref" .
-        docker push "$ref" >/dev/null
-        KARAKARA_KVM_IMAGE="$(docker image inspect "$ref" \
-            --format '{{{{range .RepoDigests}}{{{{println .}}{{{{end}}' \
-            | grep '^localhost:5001/karakara/tool-runtime@sha256:' | head -1)"
-        export KARAKARA_KVM_IMAGE
-    fi
-    [[ "$KARAKARA_KVM_IMAGE" == *@sha256:* ]] || { echo "test-kvm: KARAKARA_KVM_IMAGE must be digest-pinned" >&2; exit 1; }
-    echo "test-kvm: image $KARAKARA_KVM_IMAGE"
-    cargo nextest run -p baml-rt-tools --features sandbox-e2e-kvm \
-        --test external_tools_supervisor_kvm --no-fail-fast
+    ./scripts/test-kvm.sh
 
-# Deterministic parser smoke (the `cargo fuzz` targets live under
-# crates/baml-tool-supervisor/fuzz). Run the fuzzers with:
-#   cargo +nightly fuzz run bundle_unpack
-#   cargo +nightly fuzz run wire_state_machine
+# Deterministic parser smoke (fuzz targets live under `crates/baml-tool-supervisor/fuzz`).
 tool-supervisor-fuzz-smoke:
     cargo test -p baml-tool-supervisor --test parser_fuzz_smoke
