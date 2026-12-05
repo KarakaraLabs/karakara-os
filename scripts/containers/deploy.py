@@ -24,8 +24,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from hack.containers.logger import log_event
-from hack.containers.runtime import (
+from scripts.containers.logger import log_event
+from scripts.containers.runtime import (
     DEFAULT_CONTAINER_NAME,
     DEFAULT_IMAGE,
     DEFAULT_PORT,

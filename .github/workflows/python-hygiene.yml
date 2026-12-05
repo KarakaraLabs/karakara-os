@@ -4,7 +4,7 @@
 
 name: Python Hygiene & Tests
 
-# Lints and tests Python developer tooling under hack/ and scripts/ on standard
+# Lints and tests Python developer tooling under scripts/ on standard
 # GitHub-hosted ubuntu-latest runners ($0 / unlimited minutes).
 
 on:
@@ -12,12 +12,10 @@ on:
     branches:
       - main
     paths:
-      - 'hack/**'
       - 'scripts/**/*.py'
       - '.github/workflows/python-hygiene.yml'
   pull_request:
     paths:
-      - 'hack/**'
       - 'scripts/**/*.py'
       - '.github/workflows/python-hygiene.yml'
   workflow_dispatch:
@@ -42,11 +40,11 @@ jobs:
 
       - name: Lint and format check (ruff)
         run: |
-          uv tool run ruff check hack/
-          uv tool run ruff format --check hack/
+          uv tool run ruff check scripts/containers/
+          uv tool run ruff format --check scripts/containers/
 
-      - name: Run hack/ unit tests (uv + rich)
-        run: uv run --with rich python3 -B -m unittest discover -s hack -t . -p 'test_*.py' -v
+      - name: Run scripts/containers/ unit tests (uv + rich)
+        run: uv run --with rich python3 -B -m unittest discover -s scripts/containers -t . -p 'test_*.py' -v
 
-      - name: Run scripts/ unit tests (unittest)
+      - name: Run scripts/tests/ unit tests (unittest)
         run: python3 -B -m unittest discover -s scripts/tests -p 'test_*.py' -v

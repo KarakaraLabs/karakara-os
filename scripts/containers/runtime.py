@@ -19,7 +19,11 @@ from typing import Literal
 RuntimeKind = Literal["podman", "docker"]
 
 DEFAULT_DOCKERFILE = Path("operations/containers/runner.Dockerfile")
+DEFAULT_TOOL_RUNTIME_DOCKERFILE = Path(
+    "operations/containers/tool-runtime/node.Dockerfile"
+)
 DEFAULT_IMAGE = "karakara-os:local-test"
+DEFAULT_TOOL_RUNTIME_IMAGE = "karakara/tool-runtime:node-22"
 DEFAULT_CONTAINER_NAME = "karakara-runner"
 DEFAULT_VOLUME_NAME = "karakara-runner-data"
 DEFAULT_PORT = 18080
@@ -94,6 +98,21 @@ def build_image_cmd(cfg: ContainerConfig) -> list[str]:
         cmd.extend(["--build-arg", f"CARGO_BUILD_JOBS={cfg.jobs}"])
     cmd.append(".")
     return cmd
+
+
+def build_tool_runtime_image_cmd(
+    runtime: RuntimeKind,
+    dockerfile: Path = DEFAULT_TOOL_RUNTIME_DOCKERFILE,
+    image: str = DEFAULT_TOOL_RUNTIME_IMAGE,
+) -> list[str]:
+    """Build the OCI guest image command for external tools v2 (`podman` or `docker`)."""
+    extra_flag = ["--format", "oci"] if runtime == "podman" else ["--provenance=false"]
+    return [runtime, "build", *extra_flag, "-f", str(dockerfile), "-t", image, "."]
+
+
+def compose_cmd(runtime: RuntimeKind, args: list[str]) -> list[str]:
+    """Build a `<podman|docker> compose ...` command."""
+    return [runtime, "compose", *args]
 
 
 def run_container_cmd(cfg: ContainerConfig) -> list[str]:

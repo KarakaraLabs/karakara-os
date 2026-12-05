@@ -398,6 +398,80 @@ print(json.dumps(payload))
                     self.assertNotEqual(res.returncode, 0)
                     self.assertIn("typescript@6", res.stderr)
 
+    def test_container_runtime_auto_detection_in_otel_and_tool_runtime_scripts(self) -> None:
+        stub_engine = """#!/usr/bin/env python3
+import json, os, pathlib, sys
+
+name = pathlib.Path(sys.argv[0]).name
+log_path = pathlib.Path(os.environ["MOCK_CONTAINER_LOG"])
+with log_path.open("a", encoding="utf-8") as fh:
+    fh.write(json.dumps({"bin": name, "args": sys.argv[1:]}) + "\\n")
+if sys.argv[1:3] == ["image", "inspect"]:
+    print("sha256:deadbeef1234")
+"""
+        stub_cargo = """#!/usr/bin/env python3
+import json, os, pathlib, sys
+log_path = pathlib.Path(os.environ["MOCK_CONTAINER_LOG"])
+with log_path.open("a", encoding="utf-8") as fh:
+    fh.write(json.dumps({"bin": "cargo", "args": sys.argv[1:]}) + "\\n")
+"""
+        for available_bins, expected_bin, expected_build_flag in (
+            (("podman", "docker"), "podman", "--format"),
+            (("docker",), "docker", "--provenance=false"),
+        ):
+            with self.subTest(bins=available_bins), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / "operations" / "observability").mkdir(parents=True, exist_ok=True)
+                bin_dir = root / "bin"
+                bin_dir.mkdir(parents=True, exist_ok=True)
+                for tool in ("bash", "dirname", "env", "python3"):
+                    resolved = shutil.which(tool)
+                    if resolved is not None:
+                        (bin_dir / tool).symlink_to(resolved)
+                for b in available_bins:
+                    _make_executable(bin_dir / b, stub_engine)
+                _make_executable(bin_dir / "cargo", stub_cargo)
+                log_file = root / "container.jsonl"
+                log_file.write_text("", encoding="utf-8")
+
+                env = os.environ.copy()
+                env.pop("CONTAINER_RUNTIME", None)
+                env["KARAKARA_ROOT_DIR"] = str(root)
+                env["MOCK_CONTAINER_LOG"] = str(log_file)
+                env["PATH"] = str(bin_dir)
+
+                otel_res = subprocess.run(
+                    ["/bin/bash", str(SCRIPTS_DIR / "otel-stack.sh"), "up"],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(otel_res.returncode, 0, msg=otel_res.stderr)
+
+                img_res = subprocess.run(
+                    ["/bin/bash", str(SCRIPTS_DIR / "tool-runtime-image.sh")],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(img_res.returncode, 0, msg=img_res.stderr)
+                self.assertIn("sha256:deadbeef1234", img_res.stdout)
+
+                calls = [
+                    json.loads(line)
+                    for line in log_file.read_text(encoding="utf-8").splitlines()
+                    if line.strip()
+                ]
+                self.assertEqual(
+                    calls[0],
+                    {"bin": expected_bin, "args": ["compose", "up", "-d"]},
+                )
+                self.assertEqual(calls[1]["bin"], "cargo")
+                self.assertEqual(calls[2]["bin"], expected_bin)
+                self.assertIn(expected_build_flag, calls[2]["args"])
+
 
 if __name__ == "__main__":
     unittest.main()

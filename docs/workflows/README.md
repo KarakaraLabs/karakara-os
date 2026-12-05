@@ -24,7 +24,7 @@ All active workflows share a unified architectural pattern: structured header do
 |---|---|---|---|---|---|
 | **Rust CI (Standard Runner)** | [`rust-ci-standard.yml`](../../.github/workflows/rust-ci-standard.yml) | `push` (`main`), `pull_request`, `workflow_dispatch` | `ubuntu-latest` | `$0` (Standard, union non-LLM) | **ACTIVE** |
 | **Docs, BAML & Hygiene** | [`docs-and-hygiene.yml`](../../.github/workflows/docs-and-hygiene.yml) | `push` (`main`), `pull_request`, `workflow_dispatch` | `ubuntu-latest` | `$0` (Free, read-only) | **ACTIVE** |
-| **Python Hygiene & Tests** | [`python-hygiene.yml`](../../.github/workflows/python-hygiene.yml) | `push` (`main`), `pull_request` (`hack/**`, `scripts/**/*.py`), `workflow_dispatch` | `ubuntu-latest` | `$0` (Free, read-only) | **ACTIVE** |
+| **Python Hygiene & Tests** | [`python-hygiene.yml`](../../.github/workflows/python-hygiene.yml) | `push` (`main`), `pull_request` (`scripts/**/*.py`), `workflow_dispatch` | `ubuntu-latest` | `$0` (Free, read-only) | **ACTIVE** |
 | **Secret Scan (Gitleaks)** | [`secret-scan.yml`](../../.github/workflows/secret-scan.yml) | `push` (`main`), `pull_request`, `workflow_dispatch` | `ubuntu-latest` | `$0` (Free, read-only) | **ACTIVE** |
 | **License Compliance (REUSE)** | [`reuse.yml`](../../.github/workflows/reuse.yml) | `push` (`main`), `pull_request`, `workflow_dispatch` | `ubuntu-latest` | `$0` (Free, read-only) | **ACTIVE** |
 | **Release Please (Automation & Assets)** | [`release-please.yml`](../../.github/workflows/release-please.yml) | `push` (`main`), `workflow_dispatch` | `ubuntu-latest`, `ubuntu-22.04`, `ubuntu-22.04-arm` | `$0` (Free, uses `GITHUB_TOKEN`) | `disabled_manually` (enable when cutting releases) |

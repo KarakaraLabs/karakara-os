@@ -3,7 +3,7 @@
 First-party OCI container image definitions for running Karakara OS locally or standalone on Linux and macOS (Docker / Podman), plus microVM guest images for external tools.
 
 > [!IMPORTANT]
-> **Platform Validation Status:** Local builds, Web UI bundling, and `hack/containers/` lifecycle workflows are validated on **macOS (`aarch64` Apple Silicon with Podman)** and **Linux (`x86_64` Fedora 44+ with rootless Podman and `uv`)**. Native **Linux `aarch64`** and **Docker** validation remain queued as follow-up checks. See the full architecture diagram and runbook in [`docs/runbooks/local-containers.md`](../../docs/runbooks/local-containers.md).
+> **Platform Validation Status:** Local builds, Web UI bundling, and `scripts/containers/` lifecycle workflows are validated on **macOS (`aarch64` Apple Silicon with Podman)** and **Linux (`x86_64` Fedora 44+ with rootless Podman and `uv`)**. Native **Linux `aarch64`** and **Docker** validation remain queued as follow-up checks. See the full architecture diagram and runbook in [`docs/runbooks/local-containers.md`](../../docs/runbooks/local-containers.md).
 
 - [`runner.Dockerfile`](runner.Dockerfile) — Multi-stage image bundling `karak serve`, Node.js 22 + TypeScript 6 (for `POST /repository/publish`), and the built Vue Web UI (`/app/web/dist`).
 - [`tool-runtime/`](tool-runtime/README.md) — MicroVM guest images for the External Tools v2 sandbox tier.
@@ -18,19 +18,20 @@ Compiling the release Rust workspace (`surrealdb`, `quickjs`, `baml`) inside a L
 - On `aarch64` (Apple Silicon) with `6 CPUs` and `~9.3 GiB` RAM, a cold build takes ~22 minutes (`cargo build` ~16m with `lld`); subsequent incremental builds reuse BuildKit/Podman cache mounts.
 - On memory-constrained VMs, cap Cargo parallelism via `--jobs 4` (or `--build-arg CARGO_BUILD_JOBS=4`).
 
-### Option A — Automated Deploy & Teardown (`hack/containers/`)
+### Option A — Automated Deploy & Teardown (`scripts/containers/`)
 Requires [`uv`](https://docs.astral.sh/uv/) and either `podman` or `docker`:
 
 ```bash
 # Build image, start container on 127.0.0.1:18080, mount /data volume,
 # and verify /healthz, /readyz, /agents, /openapi.json, and / (Web UI)
-uv run hack/containers/deploy.py
+just container-up
+# (or directly: uv run scripts/containers/deploy.py)
 
 # Start existing image without rebuilding (optional .env for LLM keys)
-uv run hack/containers/deploy.py --skip-build --env-file .env
+just container-up --skip-build --env-file .env
 
 # Stop and remove container (add --purge-volume / --purge-image as needed)
-uv run hack/containers/teardown.py --purge-volume
+just container-down --purge-volume
 ```
 
 ### Option B — Direct Podman / Docker Commands

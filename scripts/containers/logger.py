@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""Structured JSON Lines (JSONL) logger for hack/containers tooling."""
+"""Structured JSON Lines (JSONL) logger for scripts/containers tooling."""
 
 from __future__ import annotations
 
