@@ -48,7 +48,8 @@ All active workflows share a unified architectural pattern: structured header do
      - `scripts/check-doc-links.sh` (repo-relative Markdown link integrity),
      - `scripts/check-doc-claims.sh` (stale routes/enums/claims guard),
      - `scripts/check-baml-conversation-history.sh` (canonical `conversation_transcript` enforcement across `agents/`, `tests/fixtures/agents/`, and `baml_src/`),
-     - `python3 -B -m unittest discover -s scripts/tests -p 'test_*.py' -v` (stdlib unit tests for Python hygiene scripts),
+     - `scripts/check-shell-hygiene.sh` (single-line `justfile` recipe contract, valid script targets, `bash -n` syntax across `scripts/**/*.sh`, and `shellcheck` on modularized helper scripts),
+     - `python3 -B -m unittest discover -s scripts/tests -p 'test_*.py' -v` (stdlib unit tests for Python & shell/`justfile` hygiene scripts),
      - `scripts/check-doc-mermaid.py` (Mermaid syntax and `docs/assertions/accessibility.md` guardrails),
      - `scripts/test-helm-runner-probes.sh` (native `git diff` path-gated to `operations/deployment/helm/**` or `scripts/test-helm-runner-probes.sh`, or on `workflow_dispatch`).
 3. **[`secret-scan.yml`](../../.github/workflows/secret-scan.yml) (`Secret Scan (Gitleaks)`):**

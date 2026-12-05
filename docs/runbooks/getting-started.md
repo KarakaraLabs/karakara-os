@@ -11,8 +11,8 @@ This guide covers building Karakara OS from source, running the local platform a
 Commands use [`just`](https://github.com/casey/just) (`just --list` for the full set). A `.env` or `fnox.toml` in the repository root supplies API keys for LLM tests and demos — see [`CONTRIBUTING.md`](../../CONTRIBUTING.md).
 
 ```bash
-just check-host          # Linux deps + TypeScript 6 on PATH
-just build-release       # karakara (platform host + SDK)
+just check-host          # Linux deps + TypeScript 6 on PATH (`scripts/check-host.sh`)
+just build               # release `karak` + supervisor (`just build-release` alias)
 ```
 
 ---
@@ -21,7 +21,7 @@ just build-release       # karakara (platform host + SDK)
 
 ```bash
 just web-build           # optional: operator UI at /
-just runner              # HTTP A2A on http://127.0.0.1:18080
+just runner              # HTTP + stdio A2A on http://127.0.0.1:18080 (`scripts/run-agent.sh`)
 ```
 
 Persist provenance to disk:

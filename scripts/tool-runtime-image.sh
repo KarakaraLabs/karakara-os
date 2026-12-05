@@ -8,7 +8,7 @@
 
 set -euo pipefail
 
-# shellcheck source=scripts/lib/dev-env.sh
+# shellcheck source=lib/dev-env.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/dev-env.sh"
 
 cargo build --release -p baml-tool-supervisor

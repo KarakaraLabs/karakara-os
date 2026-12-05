@@ -10,7 +10,7 @@
 
 set -euo pipefail
 
-# shellcheck source=scripts/lib/dev-env.sh
+# shellcheck source=lib/dev-env.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/dev-env.sh"
 
 usage() {
@@ -96,7 +96,8 @@ if [[ "${web_mode}" == "always" ]] || { [[ "${web_mode}" == "if-present" ]] && [
 fi
 
 install_agents() {
-  ./scripts/wait-runner-http.sh "${RUNNER_BASE_URL}" "${RUNNER_HTTP_READY_SECS}"
+  local wait_bin="${WAIT_RUNNER_HTTP_BIN:-${SCRIPTS_DIR}/wait-runner-http.sh}"
+  "${wait_bin}" "${RUNNER_BASE_URL}" "${RUNNER_HTTP_READY_SECS}"
   local agent
   for agent in "${agents[@]}"; do
     "${KARAK_BIN}" install agent \

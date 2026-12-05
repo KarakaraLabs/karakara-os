@@ -9,7 +9,7 @@
 
 set -euo pipefail
 
-# shellcheck source=scripts/lib/dev-env.sh
+# shellcheck source=lib/dev-env.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/dev-env.sh"
 
 [[ -e /dev/kvm ]] || { echo "test-kvm: /dev/kvm is not available" >&2; exit 1; }

@@ -6,7 +6,8 @@ This repository is a Rust workspace centered on `crates/`, which holds the runti
 Use `tests/fixtures/baml_src/` for shared test schemas, and `crates/test-support` for common test helpers instead of copying setup code. The root `baml_src/host/` directory contains production host-compaction assets.
 
 ## Build, Test, and Development Commands
-- `just build` or `just build-debug`: build `karak` in release or debug mode.
+- `just check-host`: verify host build prerequisites (`typescript@6`, plus `dbus-1` / `libcap-ng` on Linux).
+- `just build` (alias `just build-release`) or `just build-debug`: build `karak` and `baml-tool-supervisor` in release or debug mode.
 - `just runner`: build and start the local platform on `127.0.0.1:18080` (`karak serve`).
 - `just web-build`: install web dependencies and build the Vite app in `web/dist`.
 - `just fmt`: run workspace formatting.
@@ -19,7 +20,7 @@ Use `tests/fixtures/baml_src/` for shared test schemas, and `crates/test-support
 ## Coding Style & Naming Conventions
 Rust uses edition 2024 and nightly `rustfmt`; keep formatting tool-driven, with grouped imports and a 100-column width. Use `snake_case` for Rust modules, files, and tests. TypeScript/Vue in `web/` and `agents/` follows Prettier defaults here: 2-space indentation, semicolons, double quotes, and trailing commas. Prefix intentionally unused TS variables with `_` to satisfy ESLint.
 
-Do not hand-edit generated runtime files without immediately regenerating them.
+Do not hand-edit generated runtime files without immediately regenerating them. Keep `justfile` recipes single-line (`justfile` = menu, `scripts/` = kitchen); place multi-step shell logic in parameterized scripts under `scripts/` (sourcing `scripts/lib/dev-env.sh` where needed) with Apache-2.0 SPDX headers, validated via `bash scripts/check-shell-hygiene.sh`.
 
 ## Testing Guidelines
 Prefer authority E2E and vertical slices, then boundary `insta` snapshots and `*_matrix` tables—not TDD-style per-variant unit shards. Put crate-specific tests in `crates/*/tests/*.rs`; share helpers through `crates/test-support`; keep agent fixtures in `tests/fixtures/agents/`. Use `#[tokio::test]` for async surfaces. One authoritative E2E per behavior; see `docs/assertions/testing-handbook.md`.

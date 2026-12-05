@@ -19,8 +19,8 @@ just otel-summary 15m
 ```
 
 - `just otel-up/down/ps/logs` delegates to `scripts/otel-stack.sh`.
-- `just otel-summary <window>` prints a plain-text Prometheus summary (LLM vs tool time split, top functions/tools).
-- `just runner` and `just runner-provenance` set OTEL env defaults (otlp/grpc to `localhost:4317`) and auto-start the OTEL stack unless `OTEL_AUTO_UP=0`.
+- `just otel-summary <window>` delegates to `scripts/otel-summary.sh` and prints a plain-text Prometheus summary (LLM vs tool time split, provenance projection stages, top functions/tools, and sandbox tool VMs).
+- `just runner` and `just runner-provenance` delegate to `scripts/run-agent.sh` (set `OTEL_*` in `.env` or your shell to export telemetry; `just coordinator-agent` via `scripts/run-coordinator-agent.sh` exports local OTLP defaults to `localhost:4317` automatically).
 
 ### Current exported runtime metrics
 
