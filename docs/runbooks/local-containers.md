@@ -38,14 +38,52 @@ Compiling the release Rust workspace (`surrealdb`, `quickjs`, `baml`) inside a L
 | Environment | Recommended Specs | Cold Build Time / Footprint | Notes |
 |---|---|---|---|
 | macOS — Podman (`libkrun`) / Docker Desktop / OrbStack / Colima | `6+ CPUs`, `8–10 GiB` RAM | ~22 min (`aarch64`; `cargo build` ~16m, `vite build` ~9s) | Uses `lld` + Cargo registry/git/target cache mounts |
-| Linux (`x86_64`, Fedora 44+ rootless Podman) | Native host (`uv` + `podman`, no host Rust/Node required) | `~632 MB` final image, `~40 MB` idle RSS (`karakara-runner`) | Validated end-to-end (`deploy.py`, `teardown.py`, `unittest`) |
+| Linux (`x86_64`, Fedora 44+ rootless Podman) | Native host (`podman` + Rust toolchain + C linker; no host Node required) | `~632 MB` final image, `~40 MB` idle RSS (`karakara-runner`) | Validated end-to-end (`cargo xtask container-up` / `container-down`) |
 | Constrained VM (`< 8 GiB` RAM) | Pass `--jobs 4` | Slower, lower peak RSS | Passes `--build-arg CARGO_BUILD_JOBS=4` |
+
+---
+
+## Host Prerequisites
+
+`just container-up` and `just container-down` run `cargo xtask ...`, so the host needs a Rust toolchain, a C linker, and a container engine (`podman` preferred, `docker` as fallback). Node.js is **not** required on the host: the image builds the web UI inside the container.
+
+| Host | Install |
+|---|---|
+| Fedora | `sudo dnf install -y gcc podman` |
+| Debian / Ubuntu | `sudo apt install -y build-essential podman` |
+| macOS | `xcode-select --install` and `brew install podman` |
+
+Then install Rust once with `rustup` and load it into the current shell:
+
+```bash
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+. "$HOME/.cargo/env"
+cargo --version
+```
+
+The first `cargo xtask` run downloads the `nightly` toolchain pinned by [`rust-toolchain.toml`](../../rust-toolchain.toml), so it takes longer than later runs. Common failures:
+
+- `cargo: command not found` — Rust is not installed or `~/.cargo/bin` is not on `PATH` (run `. "$HOME/.cargo/env"`).
+- `linker 'cc' not found` — the C compiler is missing (install `gcc` or `build-essential`).
+
+### Without a Rust toolchain
+
+On a host that only has a container engine, skip `xtask` and use the plain commands (replace `podman` with `docker` if needed):
+
+```bash
+podman build -f operations/containers/runner.Dockerfile -t karakara-os:local-test .
+podman run -d --name karakara-runner -p 127.0.0.1:18080:18080 -v karakara-runner-data:/data karakara-os:local-test
+curl -fsS http://127.0.0.1:18080/healthz && curl -fsS http://127.0.0.1:18080/readyz
+
+# Cleanup
+podman rm -f karakara-runner && podman volume rm -f karakara-runner-data
+```
 
 ---
 
 ## Automated Workflow (`cargo xtask` / `just`)
 
-Requires Rust (`cargo`) and either `podman` or `docker` (auto-detected, preferring `podman`):
+See [Host Prerequisites](#host-prerequisites). Uses `podman` or `docker` (auto-detected, preferring `podman`):
 
 ```bash
 # Build image, start container on 127.0.0.1:18080, mount /data volume,
