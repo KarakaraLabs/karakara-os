@@ -675,10 +675,14 @@ impl SurrealProvenanceStore {
     /// Bounded, agent-scoped node fetch: the storage half of
     /// [`Self::context_history_view`].
     ///
-    /// Message and ToolCall ownership is immutable, so the write-maintained
-    /// transcript index answers those arms with one ordered lookup. SessionStep
-    /// visibility follows the task's current `WAS_LAST_EXECUTED_BY` head and stays
-    /// graph-backed so task reassignment changes the view immediately.
+    /// Message, ToolCall, and SessionStep ownership is immutable at write time,
+    /// so the write-maintained transcript index answers all three arms with one
+    /// ordered lookup.
+    ///
+    /// Legacy compatibility policy: pre-existing `SessionStep` rows written
+    /// before immutable `WAS_ATTRIBUTED_TO` attribution remain visible on
+    /// operator/context-wide reads and are excluded from agent-scoped prompt
+    /// views rather than falling back to mutable `WAS_LAST_EXECUTED_BY`.
     async fn fetch_agent_window_rows(
         &self,
         context_id: &ContextId,
@@ -693,8 +697,6 @@ impl SurrealProvenanceStore {
                 .await;
         }
 
-        use crate::metamodel::query::conversation_session_step_agent_instances_clause;
-
         let before_index_sql = cursor.map_or("", |_| {
             "AND (event_order < $cursor_order \
                OR (event_order = $cursor_order AND node_id < $cursor_node_id))"
@@ -703,7 +705,7 @@ impl SurrealProvenanceStore {
         let index_sql = format!(
             "SELECT node_id, label, event_order FROM {TBL_CONTEXT_TRANSCRIPT_INDEX} \
              WHERE context_id = $context_id AND agent_node_id = $agent_node_id \
-               AND projection_visible = true AND label IN ['Message', 'ToolCall'] \
+               AND projection_visible = true AND label IN ['Message', 'ToolCall', 'SessionStep'] \
                {task_index_sql} {before_index_sql} \
              ORDER BY event_order DESC, node_id DESC LIMIT {limit}"
         );
@@ -712,7 +714,7 @@ impl SurrealProvenanceStore {
             .db
             .query(crate::surreal_hoist::hoist_in_subqueries(&index_sql))
             .bind(("context_id", context_id.as_str().to_string()))
-            .bind(("agent_node_id", agent_node_id.clone()));
+            .bind(("agent_node_id", agent_node_id));
         if let Some(cursor) = cursor {
             index_query = index_query
                 .bind(("cursor_order", cursor.event_order))
@@ -736,7 +738,7 @@ impl SurrealProvenanceStore {
                     .map(str::to_string)
             })
             .collect::<Vec<_>>();
-        let mut rows = if node_ids.is_empty() {
+        let rows = if node_ids.is_empty() {
             Vec::new()
         } else {
             let node_sql = format!(
@@ -759,53 +761,6 @@ impl SurrealProvenanceStore {
             row_count = rows.len(),
             "context projection storage window arm complete"
         );
-
-        let ctx_node_id = context_entity_id_string(context_id.as_str());
-        let session_filter = conversation_session_step_agent_instances_clause("agent_nodes");
-        let task_session = task_id
-            .map(|_| task_session_step_filter_sql())
-            .unwrap_or_default();
-        let before_node_sql = cursor.map_or("", |_| {
-            "AND (props.a2a_event_order < $cursor_order \
-               OR (props.a2a_event_order = $cursor_order AND node_id < $cursor_node_id))"
-        });
-        let session_sql = conversation_node_scan_sql(
-            context_scope::SCOPED_TO,
-            &[
-                task_session.as_str(),
-                session_filter.as_str(),
-                before_node_sql,
-            ],
-            &format!("ORDER BY event_order DESC, node_id DESC LIMIT {limit}"),
-        );
-        let mut session_query = self
-            .db
-            .query(crate::surreal_hoist::hoist_in_subqueries(&session_sql))
-            .bind(("ctx_node_id", ctx_node_id))
-            .bind(("agent_nodes", vec![agent_node_id]));
-        if let Some(cursor) = cursor {
-            session_query = session_query
-                .bind(("cursor_order", cursor.event_order))
-                .bind(("cursor_node_id", cursor.node_id.clone()));
-        }
-        if let Some(task_id) = task_id {
-            session_query = session_query.bind((
-                "task_entity_id",
-                task_entity_id_string_raw(task_id.as_str()),
-            ));
-        }
-        let session_started = std::time::Instant::now();
-        let session_response = session_query.await.map_err(map_surreal_error)?;
-        let session_rows: Vec<Value> = check_and_take_zero(session_response, map_surreal_error)?;
-        tracing::debug!(
-            context_id = %context_id,
-            agent_id = %agent_id,
-            arm = "session",
-            duration_ms = session_started.elapsed().as_millis(),
-            row_count = session_rows.len(),
-            "context projection storage window arm complete"
-        );
-        rows.extend(session_rows);
         Ok(rows)
     }
 

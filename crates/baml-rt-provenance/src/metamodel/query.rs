@@ -412,10 +412,9 @@ pub(crate) fn conversation_call_agent_instances_clause(instances_bind: &str) -> 
 
 /// SessionStep clause using pre-resolved AgentRuntimeInstance node ids.
 ///
-/// SessionStep rows are linked to the task entity (`A2A_TASK_SESSION_STEP`), and the
-/// task's most-recent executing agent is the `WAS_LAST_EXECUTED_BY` head pointer, so
-/// the agent binding is a two-hop traversal instead of the `A2A_TASK_CALL` path used
-/// by ToolCall rows.
+/// Each `SessionStep` carries an immutable `WAS_ATTRIBUTED_TO` edge written when
+/// the step is recorded, independent of later `WAS_LAST_EXECUTED_BY` task head
+/// pointer updates.
 pub(crate) fn conversation_session_step_agent_instances_clause(instances_bind: &str) -> String {
     let step = session_step_to_agent_traversal(AgentTarget::InstanceIdArray(instances_bind));
     format!("AND label = 'SessionStep' AND {step}")
@@ -497,24 +496,18 @@ fn call_activity_to_agent_traversal(target: AgentTarget<'_>) -> String {
     call_activity_from_agent_instances(target)
 }
 
-/// Two-hop pattern for SessionStep: the step is linked to the task entity
-/// (`A2A_TASK_SESSION_STEP`), and the task entity's most-recent executing agent is
-/// the `WAS_LAST_EXECUTED_BY` head pointer.
+/// Single-hop pattern for SessionStep: each step carries an immutable
+/// `WAS_ATTRIBUTED_TO` edge to its executing `AgentRuntimeInstance`.
 ///
 /// On-disk shape:
-/// `(s:SessionStep) <-[:A2A_TASK_SESSION_STEP]- (t:A2ATask) -[:WAS_LAST_EXECUTED_BY]-> (a:AgentRuntimeInstance)`
+/// `(s:SessionStep) -[:WAS_ATTRIBUTED_TO]-> (a:AgentRuntimeInstance)`
 fn session_step_to_agent_traversal(target: AgentTarget<'_>) -> String {
-    let task_session_step = SemanticEdge::A2aTaskSessionStep.as_rel_str();
-    let last_executed = SemanticEdge::WasLastExecutedBy.as_rel_str();
+    let attributed = SemanticEdge::WasAttributedTo.as_rel_str();
     let agent_pred = target.as_predicate();
     format!(
         "node_id IN (\
-            SELECT VALUE to_id FROM {TBL_EDGE} \
-            WHERE rel_type = '{task_session_step}' \
-            AND from_id IN (\
-                SELECT VALUE from_id FROM {TBL_EDGE} \
-                WHERE rel_type = '{last_executed}' AND {agent_pred}\
-            )\
+            SELECT VALUE from_id FROM {TBL_EDGE} \
+            WHERE rel_type = '{attributed}' AND {agent_pred}\
          )"
     )
 }
@@ -1381,6 +1374,19 @@ mod tests {
             .into_surreal();
         assert!(sql.contains("LIMIT 10"));
         assert!(sql.contains("START 20"));
+    }
+
+    #[test]
+    fn conversation_session_step_agent_instances_clause_uses_was_attributed_to() {
+        let sql = super::conversation_session_step_agent_instances_clause("agent_instance_nodes");
+        assert!(
+            sql.contains("WAS_ATTRIBUTED_TO") && sql.contains("to_id IN $agent_instance_nodes"),
+            "SessionStep agent filter must traverse immutable WAS_ATTRIBUTED_TO: {sql}"
+        );
+        assert!(
+            !sql.contains("WAS_LAST_EXECUTED_BY"),
+            "SessionStep agent filter must not depend on mutable WAS_LAST_EXECUTED_BY: {sql}"
+        );
     }
 
     #[test]

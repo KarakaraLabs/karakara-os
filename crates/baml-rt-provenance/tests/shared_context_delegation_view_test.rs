@@ -272,9 +272,8 @@ async fn filtered_raw_row_evicts_visible_row_when_window_is_full() {
 }
 
 /// SessionStep rows (Open/SendDone/SearchRead/PageRead) must be visible in the agent's own
-/// view. They are linked to the task entity (`A2A_TASK_SESSION_STEP`) and the task's
-/// `WAS_LAST_EXECUTED_BY` head pointer, not the `A2A_TASK_CALL` path used by ToolCall rows.
-/// This is the regression that broke the coordinator discovery loop and the ClickUp flow.
+/// view. They carry immutable `WAS_ATTRIBUTED_TO` actor attribution (and are indexed in
+/// `context_transcript_index`), independent of `WAS_LAST_EXECUTED_BY` task head-pointer changes.
 #[tokio::test]
 async fn session_step_rows_are_visible_to_the_agent() {
     let store = build_isolated_store().await;
@@ -320,7 +319,7 @@ async fn session_step_rows_are_visible_to_the_agent() {
 }
 
 #[tokio::test]
-async fn session_step_visibility_follows_task_reassignment() {
+async fn session_step_ownership_is_immutable_across_task_reassignment() {
     let store = build_isolated_store().await;
     let ctx = ContextId::new(9405, 1);
     let first = agent_id("00000000-0000-0000-0000-0000000000e2");
@@ -337,7 +336,7 @@ async fn session_step_visibility_follows_task_reassignment() {
                 task_id: task_id.clone(),
             },
             "support/clickup".to_string(),
-            "session-reassigned".to_string(),
+            "session-first".to_string(),
             &SessionStepOp::PageRead {
                 archive_ref: "@1".to_string(),
                 offset: 0,
@@ -345,15 +344,31 @@ async fn session_step_visibility_follows_task_reassignment() {
             },
         ))
         .await
-        .expect("session step");
+        .expect("first agent session step");
     store
         .add_event(ProvEvent::task_execution_started(
             ctx.clone(),
-            task_id,
+            task_id.clone(),
             second.clone(),
         ))
         .await
         .expect("reassign task");
+    store
+        .add_event(ProvEvent::tool_session_step(
+            ctx.clone(),
+            CallScope::Task {
+                task_id: task_id.clone(),
+            },
+            "support/clickup".to_string(),
+            "session-second".to_string(),
+            &SessionStepOp::PageRead {
+                archive_ref: "@2".to_string(),
+                offset: 0,
+                limit: 10,
+            },
+        ))
+        .await
+        .expect("second agent session step");
 
     let first_view = store
         .context_history_view(&ctx, &first, Some(100), None, None)
@@ -363,13 +378,65 @@ async fn session_step_visibility_follows_task_reassignment() {
         .context_history_view(&ctx, &second, Some(100), None, None)
         .await
         .expect("second agent view");
-    let has_session_step = |items: &[ProvenanceConversationContextItem]| {
+    let operator_view = baml_rt_provenance::ProvenanceContextReader::conversation_context(
+        store.as_ref(),
+        &ctx,
+        None,
+    )
+    .await
+    .expect("operator context view");
+
+    let archive_refs = |items: &[ProvenanceConversationContextItem]| -> Vec<String> {
         items
             .iter()
-            .any(|item| matches!(&item.content, ConversationItemContent::SessionStep(_)))
+            .filter_map(|item| match &item.content {
+                ConversationItemContent::SessionStep(step) => match &step.op {
+                    SessionStepOp::PageRead { archive_ref, .. } => Some(archive_ref.clone()),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect()
     };
-    assert!(!has_session_step(&first_view.items));
-    assert!(has_session_step(&second_view.items));
+
+    assert_eq!(
+        archive_refs(&first_view.items),
+        vec!["@1".to_string()],
+        "original agent must retain its historical SessionStep rows after reassignment"
+    );
+    assert_eq!(
+        archive_refs(&second_view.items),
+        vec!["@2".to_string()],
+        "replacement agent must see only its own SessionStep rows"
+    );
+    let op_refs = archive_refs(&operator_view);
+    assert!(
+        op_refs.contains(&"@1".to_string()) && op_refs.contains(&"@2".to_string()),
+        "operator context read must see both SessionStep rows: {op_refs:?}"
+    );
+}
+
+#[tokio::test]
+async fn session_step_write_requires_immutable_actor_attribution() {
+    let store = build_isolated_store().await;
+    let ctx = ContextId::new(9406, 1);
+    let task_id = task("unassigned-task");
+
+    let err = store
+        .add_event(ProvEvent::tool_session_step(
+            ctx,
+            CallScope::Task { task_id },
+            "support/clickup".to_string(),
+            "session-unattributed".to_string(),
+            &SessionStepOp::Open,
+        ))
+        .await
+        .expect_err("SessionStep without an executing actor must be rejected");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("immutable actor attribution"),
+        "expected actor attribution error, got: {msg}"
+    );
 }
 
 /// Appending coordinator and Notion rows to a shared context must not change any row already
