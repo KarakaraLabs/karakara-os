@@ -24,7 +24,10 @@ export type ToolErrorClass =
   | "permission"
   | "configuration"
   | "execution";
-export type SecretBinding = "egress-bound" | "reveal";
+export type SecretBinding =
+  | "egress-bound"
+  | "reveal"
+  | { readonly binding: "egress-bound"; readonly header: string };
 export type SecretSpec = Readonly<Record<string, SecretBinding>>;
 
 const ALL_ERROR_CLASSES: readonly ToolErrorClass[] = [
@@ -111,10 +114,27 @@ export function defineTool<
   const targets = (spec.net ?? []).map(parseTarget);
   const requested = {
     net: targets.map(({ host, port }) => ({ host, port })),
-    secrets: Object.entries(spec.secrets ?? {}).map(([name, binding]) => ({
-      name,
-      binding: binding === "egress-bound" ? "egress_bound" : binding,
-    })),
+    secrets: Object.entries(spec.secrets ?? {}).map(([name, specEntry]) => {
+      if (typeof specEntry === "string") {
+        return {
+          name,
+          binding: specEntry === "egress-bound" ? "egress_bound" : specEntry,
+        };
+      }
+      if (
+        !specEntry.header ||
+        !/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(specEntry.header)
+      ) {
+        throw new Error(
+          `secret "${name}" header must be a valid HTTP header field name, got ${JSON.stringify(specEntry.header)}`,
+        );
+      }
+      return {
+        name,
+        binding: "egress_bound",
+        header: specEntry.header,
+      };
+    }),
   };
   const errorClasses = [...ALL_ERROR_CLASSES];
   const server = new Server(

@@ -18,7 +18,7 @@ use std::{
 use baml_rt_tools::{
     external_tools::{
         CapabilityRequest, HostPort, SecretBinding, SecretRequest,
-        host::{PoolPolicy, ToolPolicy, TrustDomain, VmBudget, VmPool},
+        host::{CapabilityDiff, PoolPolicy, ToolPolicy, TrustDomain, VmBudget, VmPool},
     },
     tool_fsm::ToolStep,
     tools::ToolHandler,
@@ -494,6 +494,7 @@ fn reveal_request() -> CapabilityRequest {
         secrets: vec![SecretRequest {
             name: SECRET.into(),
             binding: SecretBinding::Reveal,
+            header: None,
         }],
     }
 }
@@ -582,5 +583,118 @@ async fn pool_start_sweeps_its_own_leftovers_and_owns_new_vms() {
     assert_eq!(
         *f.vm.owners.lock().unwrap(),
         vec!["test-runner".to_string()]
+    );
+}
+
+fn egress_request_with_header(header: Option<&str>) -> CapabilityRequest {
+    CapabilityRequest {
+        net: vec![HostPort {
+            host: "api.example.com".into(),
+            port: 443,
+        }],
+        secrets: vec![SecretRequest {
+            name: SECRET.into(),
+            binding: SecretBinding::EgressBound,
+            header: header.map(str::to_owned),
+        }],
+    }
+}
+
+/// Issue #35: an egress-bound secret may restrict substitution to a single
+/// declared credential header. Invalid header names and headers on `reveal`
+/// secrets are rejected, and changing the header changes `grant_class`.
+#[tokio::test]
+async fn egress_secret_credential_header_grant_matrix() {
+    // 1. Valid mixed-case header is canonicalized to lowercase ASCII on the grant.
+    let auth_req = egress_request_with_header(Some("Authorization"));
+    let (f_auth, ctx) = fixture(auth_req.clone(), policy(auth_req), "s3cret");
+    let auth_grant = f_auth
+        .host
+        .authorize(&f_auth.snapshot, &f_auth.bytes, &ctx)
+        .await
+        .expect("valid credential header should be granted");
+    assert_eq!(auth_grant.egress_secrets().len(), 1);
+    assert_eq!(
+        auth_grant.egress_secrets()[0].header.as_deref(),
+        Some("authorization")
+    );
+
+    // 2. Changing the credential header (None vs Authorization vs X-Api-Key)
+    //    must produce distinct grant classes so VMs with broader or different
+    //    substitution scopes are never reused.
+    let unrestricted_req = egress_request_with_header(None);
+    let (f_any, ctx_any) = fixture(unrestricted_req.clone(), policy(unrestricted_req), "s3cret");
+    let any_grant = f_any
+        .host
+        .authorize(&f_any.snapshot, &f_any.bytes, &ctx_any)
+        .await
+        .unwrap();
+    assert_eq!(any_grant.egress_secrets()[0].header, None);
+    assert_ne!(auth_grant.key().grant_class, any_grant.key().grant_class);
+
+    let api_key_req = egress_request_with_header(Some("X-Api-Key"));
+    let (f_api, ctx_api) = fixture(api_key_req.clone(), policy(api_key_req.clone()), "s3cret");
+    let api_grant = f_api
+        .host
+        .authorize(&f_api.snapshot, &f_api.bytes, &ctx_api)
+        .await
+        .unwrap();
+    assert_eq!(
+        api_grant.egress_secrets()[0].header.as_deref(),
+        Some("x-api-key")
+    );
+    assert_ne!(auth_grant.key().grant_class, api_grant.key().grant_class);
+
+    // 3. Changing the header widens/changes the CapabilityDiff for operator review.
+    let diff = CapabilityDiff::between(
+        &egress_request_with_header(Some("Authorization")),
+        &api_key_req,
+    );
+    assert!(diff.widens());
+
+    // 4. Invalid HTTP header field names are rejected.
+    for bad_header in [
+        "",
+        "X-Bad: Header",
+        "Authorization\r\nX-Inject: 1",
+        "bad space",
+    ] {
+        let bad_req = egress_request_with_header(Some(bad_header));
+        let (f_bad, ctx_bad) = fixture(bad_req.clone(), policy(bad_req), "s3cret");
+        let err = f_bad
+            .host
+            .authorize(&f_bad.snapshot, &f_bad.bytes, &ctx_bad)
+            .await
+            .expect_err(&format!("header {bad_header:?} should be rejected"));
+        assert!(
+            err.to_string().contains("credential header"),
+            "unexpected error for {bad_header:?}: {err}"
+        );
+    }
+
+    // 5. Reveal-tier secrets must not declare an egress credential header.
+    let bad_reveal = CapabilityRequest {
+        net: vec![],
+        secrets: vec![SecretRequest {
+            name: SECRET.into(),
+            binding: SecretBinding::Reveal,
+            header: Some("Authorization".into()),
+        }],
+    };
+    let bad_reveal_policy = ToolPolicy {
+        trust_domain: TrustDomain::ThirdParty,
+        capabilities: bad_reveal.clone(),
+        secret_hosts: BTreeMap::new(),
+    };
+    let (f_rev, ctx_rev) = fixture(bad_reveal, bad_reveal_policy, "s3cret");
+    let err = f_rev
+        .host
+        .authorize(&f_rev.snapshot, &f_rev.bytes, &ctx_rev)
+        .await
+        .expect_err("reveal secret with credential header must be rejected");
+    assert!(
+        err.to_string()
+            .contains("must not declare an egress credential header"),
+        "unexpected error: {err}"
     );
 }

@@ -186,6 +186,7 @@ port = 443
 [[toolset.capabilities.secrets]]
 name = "API_TOKEN"
 binding = "egress_bound"
+header = "Authorization"
 "#,
         )
         .unwrap();
@@ -194,6 +195,10 @@ binding = "egress_bound"
         assert_eq!(toolset.version, Version::new(1, 2, 3));
         assert_eq!(toolset.capabilities.net[0].host, "api.example.test");
         assert_eq!(toolset.capabilities.secrets[0].name, "API_TOKEN");
+        assert_eq!(
+            toolset.capabilities.secrets[0].header.as_deref(),
+            Some("Authorization")
+        );
     }
 
     #[test]

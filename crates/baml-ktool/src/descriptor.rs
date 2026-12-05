@@ -69,6 +69,12 @@ pub enum SecretBinding {
 pub struct SecretRequest {
     pub name: String,
     pub binding: SecretBinding,
+    /// Optional HTTP header field name that egress-bound substitution is
+    /// restricted to (matched ASCII case-insensitively, e.g. `Authorization`
+    /// or `X-Api-Key`). Only valid for [`SecretBinding::EgressBound`]; when
+    /// omitted, egress substitution applies to all request headers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header: Option<String>,
 }
 
 /// Capabilities a *toolset* requests (data for operator approval, never grants).
@@ -351,6 +357,33 @@ mod tests {
             compute_descriptor_digest(&a),
             compute_descriptor_digest(&empty),
             "a stamped version must hash identically to the empty-version baseline"
+        );
+    }
+
+    #[test]
+    fn secret_request_header_serialization_round_trip() {
+        let without_header = SecretRequest {
+            name: "API_KEY".into(),
+            binding: SecretBinding::EgressBound,
+            header: None,
+        };
+        let json_without = serde_json::to_value(&without_header).unwrap();
+        assert!(json_without.get("header").is_none());
+        assert_eq!(
+            serde_json::from_value::<SecretRequest>(json_without).unwrap(),
+            without_header
+        );
+
+        let with_header = SecretRequest {
+            name: "API_KEY".into(),
+            binding: SecretBinding::EgressBound,
+            header: Some("Authorization".into()),
+        };
+        let json_with = serde_json::to_value(&with_header).unwrap();
+        assert_eq!(json_with["header"], "Authorization");
+        assert_eq!(
+            serde_json::from_value::<SecretRequest>(json_with).unwrap(),
+            with_header
         );
     }
 }

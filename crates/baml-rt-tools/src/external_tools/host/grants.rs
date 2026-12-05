@@ -119,6 +119,9 @@ pub struct CidrGrant {
 pub struct EgressSecret {
     pub name: String,
     pub hosts: Vec<String>,
+    /// Canonical lowercase HTTP header field name restricting egress substitution,
+    /// when declared in the toolset descriptor.
+    pub header: Option<String>,
     pub value: ToolSecretValue,
 }
 
@@ -240,11 +243,21 @@ fn grant_secrets(
 ) -> Result<GrantedSecrets> {
     let mut secrets = BTreeMap::new();
     let mut reveal = BTreeMap::new();
-    for SecretRequest { name, binding } in &requested.secrets {
+    for SecretRequest {
+        name,
+        binding,
+        header,
+    } in &requested.secrets
+    {
         if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
             return Err(invalid("invalid secret environment name"));
         }
         if *binding == SecretBinding::Reveal {
+            if header.is_some() {
+                return Err(invalid(format!(
+                    "reveal secret '{name}' must not declare an egress credential header"
+                )));
+            }
             // P4 supervisor delivers the value over a sealed memfd to exactly
             // one worker. It does not need an egress host binding, but it is
             // still part of the approved capability set and the grant class.
@@ -262,6 +275,10 @@ fn grant_secrets(
             );
             continue;
         }
+        let canonical_header = match header {
+            Some(raw) => Some(validate_header_name(name, raw)?),
+            None => None,
+        };
         let mut hosts = policy
             .secret_hosts
             .get(name)
@@ -293,6 +310,7 @@ fn grant_secrets(
             EgressSecret {
                 name: name.clone(),
                 hosts,
+                header: canonical_header,
                 value,
             },
         );
@@ -337,6 +355,7 @@ pub(super) async fn grant(
             (
                 &s.name,
                 &s.hosts,
+                &s.header,
                 blake3::keyed_hash(fingerprint_key, s.value.as_str().as_bytes())
                     .to_hex()
                     .to_string(),
@@ -391,6 +410,20 @@ fn split_secret_hosts<'a>(
         .collect();
     hosts.retain(|host, _| !bound.contains(host.as_str()));
     (hosts, dns_hosts.into_iter().collect())
+}
+
+fn validate_header_name(secret_name: &str, raw: &str) -> Result<String> {
+    if raw.is_empty() {
+        return Err(invalid(format!(
+            "secret '{secret_name}' credential header must not be empty"
+        )));
+    }
+    let parsed = http::header::HeaderName::from_bytes(raw.as_bytes()).map_err(|_| {
+        invalid(format!(
+            "secret '{secret_name}' has invalid HTTP credential header '{raw}'"
+        ))
+    })?;
+    Ok(parsed.as_str().to_owned())
 }
 
 fn validate_host(host: &str) -> Result<()> {
