@@ -19,7 +19,7 @@ Compiling the release Rust workspace (`surrealdb`, `quickjs`, `baml`) inside a L
 - On memory-constrained VMs, cap Cargo parallelism via `--jobs 4` (or `--build-arg CARGO_BUILD_JOBS=4`).
 
 ### Option A — Automated Deploy & Teardown (`cargo xtask` / `just`)
-Requires Rust (`cargo`) and either `podman` or `docker`:
+Requires Rust (`cargo`), a C linker (`gcc` / `build-essential` / Xcode Command Line Tools), and either `podman` or `docker`. See [Host Prerequisites](../../docs/runbooks/local-containers.md#host-prerequisites) for install steps and a no-Rust alternative:
 
 ```bash
 # Build image, start container on 127.0.0.1:18080, mount /data volume,

@@ -27,6 +27,13 @@ npm install -g typescript@6
 Run `just check-host` to verify these are present before a release build. On
 non-Linux hosts the Linux-only checks are skipped.
 
+A C linker is also required to compile any crate (`sudo dnf install -y gcc` on
+Fedora, `sudo apt install -y build-essential` on Debian/Ubuntu, Xcode Command
+Line Tools on macOS). The container recipes (`just container-up` /
+`just container-down`) run `cargo xtask`; see
+[`docs/runbooks/local-containers.md`](docs/runbooks/local-containers.md#host-prerequisites)
+for details.
+
 ### Secrets for tests
 
 API keys for tests are resolved through `fnox.toml` via `FnoxFileSecretResolver`.
