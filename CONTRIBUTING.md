@@ -72,13 +72,14 @@ Run these before committing — CI enforces them:
 ```bash
 cargo clippy --all-targets --all-features -- -D warnings
 cargo fmt --check
+bash scripts/check-shell-hygiene.sh
 ```
 
 ## Pre-commit hooks
 
 The repository ships a [`pre-commit`](https://pre-commit.com/) configuration
 (secret scanning, file checks, `cargo fmt`, `cargo clippy`, fixture
-regeneration, and BAML/Helm checks):
+regeneration, shell/`justfile` hygiene, and BAML/Helm checks):
 
 ```bash
 pip install pre-commit

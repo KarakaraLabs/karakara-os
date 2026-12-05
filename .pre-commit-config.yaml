@@ -1,3 +1,8 @@
+# SPDX-FileCopyrightText: 2026 Semiotic AI, Inc.
+# SPDX-FileCopyrightText: 2026 Karakara Labs
+#
+# SPDX-License-Identifier: Apache-2.0
+
 # Pre-commit hooks for Rust project
 # Install pre-commit: pip install pre-commit
 # Then run: pre-commit install
@@ -70,6 +75,14 @@ repos:
         language: system
         pass_filenames: true
         files: ^(agents|tests/fixtures/agents)/.+\.baml$
+
+      # Shell & justfile hygiene: single-line justfile recipes, valid script refs, bash -n, and shellcheck
+      - id: shell-hygiene
+        name: shell and justfile hygiene check
+        entry: bash scripts/check-shell-hygiene.sh
+        language: system
+        pass_filenames: true
+        files: ^(justfile|scripts/.+\.sh)$
 
       # Helm: assert the runner StatefulSet probes render with the documented
       # defaults and that overrides are honoured. Cheap (helm template runs

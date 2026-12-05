@@ -1,8 +1,13 @@
+# SPDX-FileCopyrightText: 2026 Karakara Labs
+#
+# SPDX-License-Identifier: Apache-2.0
+
 name: Docs, BAML & Hygiene
 
 # Fast static guardrails for documentation links, grounded doc claims, BAML conversation_transcript
-# rules, accessible Mermaid diagrams, and Helm runner probe rendering on standard GitHub-hosted
-# ubuntu-latest runners ($0 / unlimited minutes, zero Rust compilation required).
+# rules, shell & justfile hygiene (bash -n + shellcheck + single-line recipe invariants), accessible
+# Mermaid diagrams, and Helm runner probe rendering on standard GitHub-hosted ubuntu-latest runners
+# ($0 / unlimited minutes, zero Rust compilation required).
 #
 # Key Architectural Properties:
 # 1. Standard Compute: Runs on standard GitHub-hosted ubuntu-latest runners (4 vCPU, 16 GB RAM).
@@ -40,10 +45,10 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Install ripgrep for static doc & BAML checks
+      - name: Install ripgrep and shellcheck for static hygiene checks
         run: |
           bash scripts/ci/apt-update-retry.sh
-          sudo apt-get install -y ripgrep
+          sudo apt-get install -y ripgrep shellcheck
 
       - name: Detect Helm chart changes
         id: filter
@@ -76,6 +81,10 @@ jobs:
         id: baml_history
         run: bash scripts/check-baml-conversation-history.sh
 
+      - name: Verify shell & justfile hygiene (check-shell-hygiene.sh)
+        id: shell_hygiene
+        run: bash scripts/check-shell-hygiene.sh
+
       - name: Run Python hygiene script unit tests (unittest)
         id: py_tests
         run: python3 -B -m unittest discover -s scripts/tests -p 'test_*.py' -v
@@ -95,6 +104,7 @@ jobs:
           LINKS_STATUS="${{ steps.doc_links.outcome }}"
           CLAIMS_STATUS="${{ steps.doc_claims.outcome }}"
           BAML_STATUS="${{ steps.baml_history.outcome }}"
+          SHELL_STATUS="${{ steps.shell_hygiene.outcome }}"
           PY_TESTS_STATUS="${{ steps.py_tests.outcome }}"
           MERMAID_STATUS="${{ steps.doc_mermaid.outcome }}"
           HELM_STATUS="${{ steps.helm_probes.outcome }}"
@@ -116,6 +126,7 @@ jobs:
           | **Doc Link Integrity** | \`scripts/check-doc-links.sh\` | $(format_status "$LINKS_STATUS") |
           | **Grounded Doc Claims** | \`scripts/check-doc-claims.sh\` | $(format_status "$CLAIMS_STATUS") |
           | **BAML Transcript Rules** | \`scripts/check-baml-conversation-history.sh\` | $(format_status "$BAML_STATUS") |
+          | **Shell & Justfile Hygiene** | \`scripts/check-shell-hygiene.sh\` | $(format_status "$SHELL_STATUS") |
           | **Python Script Unit Tests** | \`python3 -m unittest discover -s scripts/tests\` | $(format_status "$PY_TESTS_STATUS") |
           | **Mermaid Accessibility & Syntax** | \`scripts/check-doc-mermaid.py\` | $(format_status "$MERMAID_STATUS") |
           | **Helm Runner Probes** | \`scripts/test-helm-runner-probes.sh\` | $(format_status "$HELM_STATUS") |
