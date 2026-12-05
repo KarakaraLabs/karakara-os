@@ -227,11 +227,11 @@ helm-probe-check:
 
 # Build, launch, and probe the local runner + Web UI OCI container (`podman` or `docker`).
 container-up *ARGS:
-    uv run scripts/containers/deploy.py {{ARGS}}
+    cargo xtask container-up {{ARGS}}
 
 # Stop and remove the local runner OCI container (pass `--purge-volume` / `--purge-image` as needed).
 container-down *ARGS:
-    uv run scripts/containers/teardown.py {{ARGS}}
+    cargo xtask container-down {{ARGS}}
 
 # Build the blessed `node` tool runtime image (P4.9) with Podman or Docker.
 tool-runtime-image:
