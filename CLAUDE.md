@@ -52,7 +52,7 @@ API keys: `fnox.toml` in project root (via `FnoxFileSecretResolver`). LLM test m
 | baml-rt-api | HTTP API surface |
 | baml-rt-builder | Agent build pipeline |
 | baml-agent-runner | A2A host library (boot via `karak serve`) |
-| karakara | Unified platform + developer SDK binary |
+| karakara-os | Unified platform + developer SDK binary (`karak`) |
 
 Full crate tree and runtime flows: [`README.md`](README.md).
 

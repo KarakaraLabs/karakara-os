@@ -6,6 +6,8 @@ labels: bug
 assignees: ""
 ---
 
+<!-- Use a scoped Conventional Commit title: `fix(<scope>): <imperative summary>` -->
+
 ## Describe the bug
 
 A clear and concise description of what the bug is.
@@ -30,7 +32,7 @@ What actually happened. Include error messages and relevant log output
 
 ## Environment
 
-- Affected crate(s) / binary:
+- Affected crate(s) / binary (`karak --version`):
 - Version or commit (`git rev-parse HEAD`):
 - OS and architecture:
 - Rust toolchain (`rustc --version`):

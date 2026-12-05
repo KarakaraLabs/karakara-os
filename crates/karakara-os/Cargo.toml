@@ -1,8 +1,19 @@
+# SPDX-FileCopyrightText: 2026 Semiotic AI, Inc.
+# SPDX-FileCopyrightText: 2026 Karakara Labs
+#
+# SPDX-License-Identifier: Apache-2.0
+
 [package]
 name = "karakara-os"
 version = { workspace = true }
 edition = { workspace = true }
 authors = { workspace = true }
+license = { workspace = true }
+repository = { workspace = true }
+homepage = { workspace = true }
+readme = { workspace = true }
+keywords = { workspace = true }
+categories = { workspace = true }
 publish = false
 description = "Karakara OS — unified platform host and developer SDK"
 

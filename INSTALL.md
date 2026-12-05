@@ -19,7 +19,7 @@ Prebuilt release tarballs ship a single Linux binary:
 sudo apt install -y libdbus-1-3 libcap-ng0 ca-certificates
 ```
 
-`libcap-ng0` is required for the microVM sandbox provider (`sandbox-provider` feature). Confirm linkage with `ldd ./karakara | grep -E 'dbus|cap'`.
+`libcap-ng0` is required for the microVM sandbox provider (`sandbox-provider` feature). Confirm linkage with `ldd ./karak | grep -E 'dbus|cap'`.
 
 ### Publishing agents — Node.js 22+ and TypeScript 6
 
@@ -48,10 +48,10 @@ just check-host
 4. Extract and install:
 
 ```bash
-VERSION=v0.1.1   # replace with your release
+VERSION=v0.1.0   # replace with your release
 ARCH="$(uname -m)"
 tar -xzf "karakara-os-${VERSION}-${ARCH}-unknown-linux-gnu.tar.gz"
-sudo install -m 755 karakara /usr/local/bin/
+sudo install -m 755 karak /usr/local/bin/
 ```
 
 5. Confirm version:
@@ -68,7 +68,7 @@ Requires Rust and [build prerequisites](#build-from-source-cargo-install-local-c
 
 ```bash
 cargo install --git https://github.com/KarakaraLabs/karakara-os --tag vX.Y.Z \
-  --features http-tools,memory,sandbox-provider,dev-tools karakara
+  --features http-tools,memory,sandbox-provider,dev-tools karakara-os
 ```
 
 Ensure `~/.cargo/bin` is on your `PATH`.

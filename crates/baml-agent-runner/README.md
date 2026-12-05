@@ -1,10 +1,10 @@
 # baml-agent-runner
 
-CLI for the A2A host: embedded repository, deploy-by-hash, QuickJS + BAML execution.
+A2A host library booted in production via `karak serve` (with a test-only `baml-agent-runner` binary entrypoint): embedded repository, deploy-by-hash, and QuickJS + BAML execution.
 
 **Authoring agents:** [`docs/assertions/how-to-write-agents.md`](../../docs/assertions/how-to-write-agents.md) — manifests, BAML, and how turns surface to operators (`StructuredReply`, citations).
 
-**Deploy path:** `baml-agent-builder publish` (to `/repository`) then `POST /deploy` with the content hash, or restore from `--state-dir`. The CLI does not accept positional package paths.
+**Deploy path:** `karak install agent` or `POST /repository/publish` (to `/repository`), then `POST /deploy` with the content hash, or restore from `--state-dir`. The host does not accept positional package paths.
 
 **Deployment state vs provenance:** `--state-dir` (default `./.runner-state`, file `state.db`) stores which packages are deployed and is what startup restore and `GET /agents` use. `--provenance-db` is only the task/provenance graph. Clearing or wiping the provenance database does **not** undeploy agents; use `POST /undeploy`, delete `state.db`, or remove the whole `--state-dir` while the runner is stopped.
 
