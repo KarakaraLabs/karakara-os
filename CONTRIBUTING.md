@@ -44,6 +44,9 @@ in the project root locally. The model used by LLM tests is controlled by the
 ## Build
 
 ```bash
+just check-host          # verify host build prerequisites
+just build               # release karak + baml-tool-supervisor (alias: just build-release)
+just build-debug         # debug build
 cargo build              # nightly pinned via rust-toolchain.toml
 cargo build --release
 ```
@@ -77,9 +80,13 @@ just test-crate <crate>             # a single crate's tests
 Run these before committing — CI enforces them:
 
 ```bash
-cargo clippy --all-targets --all-features -- -D warnings
+just fmt                                            # cargo fmt --all
+just clippy                                         # cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo fmt --check
 bash scripts/check-shell-hygiene.sh
+bash scripts/check-doc-links.sh
+bash scripts/check-doc-claims.sh
+python3 scripts/check-doc-mermaid.py
 ```
 
 ## Pre-commit hooks
@@ -113,29 +120,79 @@ settings (branch protection, runner groups, secrets).
 
 ## Branching, commit, and PR conventions
 
-Karakara OS follows **Trunk-Based Development (TBD)** with `main` as the single
-source of truth:
+Karakara OS strictly follows **[Trunk-Based Development (TBD)](https://trunkbaseddevelopment.com/)** with `main` as the single source of truth:
 
-- **Short-lived topic branches:** Branch directly from `main` using a
-  Conventional Commit prefix (`feat/<slug>`, `fix/<slug>`, `chore/<slug>`,
-  `docs/<slug>`, `refactor/<slug>`). Keep branches small and focused on a single
-  vertical slice (ideally merged within 1–2 days). Use Cargo features or runtime
-  config flags to gate larger multi-step work instead of long-lived branches.
-- **Conventional Commits:** Use
-  [Conventional Commits](https://www.conventionalcommits.org/) for commit
-  subjects and PR titles (`feat:`, `fix:`, `refactor:`, `test:`, `docs:`,
-  `chore:`).
-- **Squash and Merge (linear history):** Pull requests are integrated into
-  `main` via **Squash and Merge** so that one PR produces one atomic
-  Conventional Commit on `main` and a clean Release Please changelog entry. Head
-  branches are deleted automatically on merge.
-- **Documentation style:** Keep documentation user-focused, not
-  implementation-focused, and describe current behavior (no version-history
-  notes in comments).
-- **Pull request checklist:** Open your pull request against `main`, fill in the
-  [pull request template](.github/PULL_REQUEST_TEMPLATE.md), link any issue the
-  PR resolves (`Closes #N`), and verify that the build, tests, clippy,
-  `cargo fmt --check`, and `reuse lint` pass before merging.
+- **Single source of truth:** `main` is always stable, deployable, and up to date.
+- **Short-lived topic branches:** Branch directly from fresh `main` using a lowercase kebab-case prefix (`<type>/<short-slug>`). Keep branches small and focused on a single vertical slice (merged within 1–2 days). Use Cargo features or runtime config flags to gate larger multi-step work instead of long-lived feature branches.
+- **Issue-first workflow:** Ensure a GitHub Issue exists before opening a pull request, and link it in the PR body with `Closes #<NUMBER>`.
+- **Scoped Conventional Commits:** Format **every** commit subject, pull request title, and GitHub Issue title as `<type>(<scope>): <imperative summary>` following [Conventional Commits](https://www.conventionalcommits.org/) — always include a concise `(<scope>)` (for example `feat(cli): ...`, `fix(a2a): ...`, `docs(repo): ...`, `refactor(tools): ...`, `test(provenance): ...`, `chore(ci): ...`).
+- **Squash and Merge (linear history):** Pull requests are integrated into `main` via **Squash and Merge** so that one PR produces one atomic Conventional Commit on `main` and a clean Release Please changelog entry. Remote head branches are deleted automatically on merge.
+
+### Workflow at a glance
+
+```mermaid
+flowchart LR
+  Main(["main (fresh)"]) --> Branch["Topic branch<br/>type/short-slug"]
+  Branch --> Verify["Local checks<br/>fmt, clippy, tests, reuse"]
+  Verify --> Commit["Scoped Conventional Commit<br/>type(scope): summary"]
+  Commit --> PR["Pull request<br/>Closes #N"]
+  PR --> Gate{"Checks<br/>green?"}
+  Gate -->|"fail"| Rework{{"Fix on branch"}}
+  Rework --> Verify
+  Gate -->|"pass"| Squash(["Squash and merge"])
+  Squash --> Cleanup["Reset local main<br/>switch, pull, delete branch"]
+  Cleanup --> Main
+
+  classDef ok stroke:#0072B2,stroke-width:2px
+  classDef deny stroke:#D55E00,stroke-width:2px
+  class Main,Squash ok
+  class Rework deny
+```
+
+### Branch naming prefixes
+
+- `feat/<short-slug>` — new feature or runtime capability
+- `fix/<short-slug>` — bug fix or regression fix
+- `docs/<short-slug>` — documentation, diagrams, or runbooks
+- `refactor/<short-slug>` — code restructuring without behavioral change
+- `test/<short-slug>` — authority E2E, snapshot, or matrix tests
+- `chore/<short-slug>` — tooling, dependencies, CI, or repository hygiene
+
+### Step-by-step contributor lifecycle
+
+1. **Start from fresh `main`:**
+   ```bash
+   git switch main
+   git pull --ff-only origin main
+   ```
+2. **Create a short-lived topic branch:**
+   ```bash
+   git switch -c feat/short-slug
+   ```
+3. **Develop and verify locally:**
+   ```bash
+   just fmt
+   just clippy
+   just test-crate <affected-crate>   # or just test-unit
+   reuse lint
+   ```
+4. **Commit with a scoped Conventional Commit, push, and open a PR:**
+   ```bash
+   git add <files>
+   git commit -m "feat(scope): summarize change imperatively"
+   git push -u origin feat/short-slug
+   ```
+   Open your pull request against `main`, complete [`.github/PULL_REQUEST_TEMPLATE.md`](.github/PULL_REQUEST_TEMPLATE.md), and link the issue with `Closes #<NUMBER>`.
+5. **Post-merge local cleanup (after Squash and Merge):**
+   ```bash
+   git switch main && git pull --ff-only origin main && git branch -d feat/short-slug
+   ```
+   *(If `git branch -d` warns that the squash-merged branch is not ancestor-merged, use `git branch -D feat/short-slug`.)*
+
+### Documentation & style guidelines
+
+- Keep documentation user-focused, describe current behavior (no version-history notes in comments), and avoid decorative emojis in code, scripts, and commit messages.
+- Follow [`docs/assertions/accessibility.md`](docs/assertions/accessibility.md) for all Mermaid diagrams (theme-native fills, redundant shapes and edge labels, Okabe–Ito stroke accents).
 
 ## Licensing
 

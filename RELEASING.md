@@ -6,10 +6,11 @@ Releases are driven by Release Please. One SemVer must stay consistent across:
 - `Cargo.lock` workspace package entries
 - `operations/deployment/helm/karakara-os/Chart.yaml` `version` and `appVersion`
 - `.release-please-manifest.json`
+- `CHANGELOG.md` release headings
 
 ## Normal release flow
 
-1. Merge feature/fix PRs to `main` using Conventional Commits (`feat:`, `fix:`, etc.).
+1. Merge feature/fix PRs to `main` using scoped Conventional Commits (`feat(<scope>):`, `fix(<scope>):`, etc.).
 2. Release Please opens or updates a release PR.
 3. Release PR postprocess workflow updates `Cargo.lock` on that PR.
 4. Verify release PR CI is green.

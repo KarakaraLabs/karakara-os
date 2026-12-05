@@ -6,6 +6,8 @@ labels: enhancement
 assignees: ""
 ---
 
+<!-- Use a scoped Conventional Commit title: `feat(<scope>): <imperative summary>` -->
+
 ## Problem
 
 What problem are you trying to solve? What's missing or painful today?

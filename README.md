@@ -47,10 +47,15 @@ Expanded thesis: [`docs/assertions/karakara-runtime-thesis.md`](docs/assertions/
 
 - **Prebuilt Linux binaries (`karak`):** [`INSTALL.md`](INSTALL.md)
 - **Build from source, demos, tests & observability:** [`docs/runbooks/getting-started.md`](docs/runbooks/getting-started.md)
+- **Local OCI container (Podman / Docker + Web UI):** [`docs/runbooks/local-containers.md`](docs/runbooks/local-containers.md)
 
 ```bash
-just check-host && just build-release   # build karakara from source
+# Option 1: Build and run natively from source
+just check-host && just build-release   # build karak from source
 just runner                             # HTTP A2A on http://127.0.0.1:18080
+
+# Option 2: Build and launch the standalone OCI container + Web UI
+just container-up                       # tear down with: just container-down
 ```
 
 ---
@@ -64,7 +69,9 @@ just runner                             # HTTP A2A on http://127.0.0.1:18080
 | Agent authors | [`docs/assertions/how-to-write-agents.md`](docs/assertions/how-to-write-agents.md) |
 | Runtime thesis | [`docs/assertions/karakara-runtime-thesis.md`](docs/assertions/karakara-runtime-thesis.md) |
 | Full documentation index | [`docs/README.md`](docs/README.md) |
-| Contributing | [`CONTRIBUTING.md`](CONTRIBUTING.md) |
+| Contributing & TBD workflow | [`CONTRIBUTING.md`](CONTRIBUTING.md) |
+| Changelog & releases | [`CHANGELOG.md`](CHANGELOG.md), [`RELEASING.md`](RELEASING.md) |
+| Security policy | [`SECURITY.md`](SECURITY.md) |
 
 ## License
 

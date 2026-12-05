@@ -1,8 +1,17 @@
+# SPDX-FileCopyrightText: 2026 Semiotic AI, Inc.
+# SPDX-FileCopyrightText: 2026 Karakara Labs
+#
+# SPDX-License-Identifier: Apache-2.0
+
 [package]
 name = "baml-rt"
 version = { workspace = true }
 edition = { workspace = true }
 authors = { workspace = true }
+description = { workspace = true }
+license = { workspace = true }
+repository = { workspace = true }
+homepage = { workspace = true }
 publish = false
 
 [package.metadata.cargo-machete]

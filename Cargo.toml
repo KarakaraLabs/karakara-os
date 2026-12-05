@@ -1,3 +1,8 @@
+# SPDX-FileCopyrightText: 2026 Semiotic AI, Inc.
+# SPDX-FileCopyrightText: 2026 Karakara Labs
+#
+# SPDX-License-Identifier: Apache-2.0
+
 [workspace]
 members = [
     "crates/baml-agent-runner",
@@ -70,6 +75,9 @@ description = "Karakara OS — a Rust runtime for executing BAML functions, runn
 license = "Apache-2.0"
 repository = "https://github.com/KarakaraLabs/karakara-os"
 homepage = "https://karakara.dev"
+readme = "README.md"
+keywords = ["ai", "agents", "baml", "a2a", "provenance"]
+categories = ["asynchronous", "command-line-utilities", "development-tools"]
 
 [workspace.dependencies]
 # Core
