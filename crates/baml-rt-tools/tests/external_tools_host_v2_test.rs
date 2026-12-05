@@ -18,7 +18,7 @@ use std::{
 use baml_rt_tools::{
     external_tools::{
         CapabilityRequest, HostPort, SecretBinding, SecretRequest,
-        host::{PoolPolicy, ToolPolicy, TrustDomain, VmBudget, VmPool},
+        host::{CapabilityDiff, PoolPolicy, ToolPolicy, TrustDomain, VmBudget, VmPool},
     },
     tool_fsm::ToolStep,
     tools::ToolHandler,
@@ -494,6 +494,7 @@ fn reveal_request() -> CapabilityRequest {
         secrets: vec![SecretRequest {
             name: SECRET.into(),
             binding: SecretBinding::Reveal,
+            header: None,
         }],
     }
 }
@@ -582,5 +583,173 @@ async fn pool_start_sweeps_its_own_leftovers_and_owns_new_vms() {
     assert_eq!(
         *f.vm.owners.lock().unwrap(),
         vec!["test-runner".to_string()]
+    );
+}
+
+fn egress_request_with_header(header: Option<&str>) -> CapabilityRequest {
+    CapabilityRequest {
+        net: vec![HostPort {
+            host: "api.example.com".into(),
+            port: 443,
+        }],
+        secrets: vec![SecretRequest {
+            name: SECRET.into(),
+            binding: SecretBinding::EgressBound,
+            header: header.map(str::to_owned),
+        }],
+    }
+}
+
+/// Issue #35: an egress-bound secret may restrict substitution to a single
+/// declared credential header. Invalid header names and headers on `reveal`
+/// secrets are rejected, and changing the header changes `grant_class`.
+#[tokio::test]
+async fn egress_secret_credential_header_grant_matrix() {
+    use baml_rt_tools::external_tools::{
+        ExternalToolSnapshot,
+        host::{HostPolicy, ToolHost},
+    };
+
+    let ctx = session_ctx("s3cret");
+    let auth_req = egress_request_with_header(Some("Authorization"));
+    let lower_auth_req = egress_request_with_header(Some("authorization"));
+    let unrestricted_req = egress_request_with_header(None);
+    let api_key_req = egress_request_with_header(Some("X-Api-Key"));
+
+    let make_bundle_snapshot = |req: CapabilityRequest| {
+        let bytes = bundle(&descriptor(TOOL), req.clone());
+        let audited = baml_rt_tools::external_tools::audit_ktool_bundle(&bytes).unwrap();
+        let snapshot = ExternalToolSnapshot::from_v2_bundle(
+            descriptor(TOOL),
+            req,
+            audited.bundle_digest,
+            audited.tool_digest,
+            audited.manifest.runtime_image,
+            "operator",
+            "2026-01-01T00:00:00Z",
+        )
+        .unwrap();
+        (bytes, snapshot, audited.tool_digest)
+    };
+
+    let (auth_bytes, auth_snap, auth_digest) = make_bundle_snapshot(auth_req.clone());
+    let (lower_bytes, lower_snap, lower_digest) = make_bundle_snapshot(lower_auth_req.clone());
+    let (any_bytes, any_snap, any_digest) = make_bundle_snapshot(unrestricted_req.clone());
+    let (api_bytes, api_snap, api_digest) = make_bundle_snapshot(api_key_req.clone());
+
+    // Register all four bundles on ONE ToolHost (sharing one fingerprint_key)
+    // so grant_class comparisons isolate header scope alone.
+    let mut host_policy = HostPolicy::default();
+    host_policy.tools.insert(
+        (ctx.agent_id.to_string(), auth_digest),
+        policy(auth_req.clone()),
+    );
+    // Approve `lower_snap` against mixed-case `auth_req` policy to verify RFC 9110
+    // case-insensitivity in CapabilityDiff and grant_class.
+    host_policy.tools.insert(
+        (ctx.agent_id.to_string(), lower_digest),
+        policy(auth_req.clone()),
+    );
+    host_policy.tools.insert(
+        (ctx.agent_id.to_string(), any_digest),
+        policy(unrestricted_req.clone()),
+    );
+    host_policy.tools.insert(
+        (ctx.agent_id.to_string(), api_digest),
+        policy(api_key_req.clone()),
+    );
+    let (f_base, _) = fixture(auth_req.clone(), policy(auth_req.clone()), "s3cret");
+    let pool = VmPool::new(f_base.vm.clone(), "test-runner", PoolPolicy::default());
+    let shared_host = ToolHost::new(pool, host_policy, resolver()).unwrap();
+
+    // 1. Valid mixed-case header is canonicalized to lowercase ASCII on the grant.
+    let auth_grant = shared_host
+        .authorize(&auth_snap, &auth_bytes, &ctx)
+        .await
+        .expect("valid credential header should be granted");
+    assert_eq!(auth_grant.egress_secrets().len(), 1);
+    assert_eq!(
+        auth_grant.egress_secrets()[0].header.as_deref(),
+        Some("authorization")
+    );
+
+    // 2. Changing the credential header (None vs Authorization vs X-Api-Key) on
+    //    the same ToolHost must produce distinct grant classes so VMs with
+    //    broader or different substitution scopes are never reused.
+    let any_grant = shared_host
+        .authorize(&any_snap, &any_bytes, &ctx)
+        .await
+        .unwrap();
+    assert_eq!(any_grant.egress_secrets()[0].header, None);
+    assert_ne!(auth_grant.key().grant_class, any_grant.key().grant_class);
+
+    let api_grant = shared_host
+        .authorize(&api_snap, &api_bytes, &ctx)
+        .await
+        .unwrap();
+    assert_eq!(
+        api_grant.egress_secrets()[0].header.as_deref(),
+        Some("x-api-key")
+    );
+    assert_ne!(auth_grant.key().grant_class, api_grant.key().grant_class);
+    assert_ne!(any_grant.key().grant_class, api_grant.key().grant_class);
+
+    // 3. HTTP header names are ASCII case-insensitive (RFC 9110): mixed-case
+    //    and lowercase declarations produce the exact same grant_class on the
+    //    same ToolHost and do not widen CapabilityDiff.
+    let lower_grant = shared_host
+        .authorize(&lower_snap, &lower_bytes, &ctx)
+        .await
+        .expect("case-equivalent header should satisfy policy");
+    assert_eq!(auth_grant.key().grant_class, lower_grant.key().grant_class);
+    assert!(
+        !CapabilityDiff::between(&auth_req, &lower_auth_req).widens(),
+        "ASCII case difference in header name must not widen policy"
+    );
+    assert!(
+        CapabilityDiff::between(&auth_req, &api_key_req).widens(),
+        "switching credential header must widen policy"
+    );
+    assert!(
+        CapabilityDiff::between(&auth_req, &unrestricted_req).widens(),
+        "removing credential header restriction must widen policy"
+    );
+
+    // 4. Invalid HTTP header field names and Reveal-tier header declarations
+    //    are rejected at bundle audit before a snapshot can ever be approved.
+    for bad_header in [
+        "",
+        "X-Bad: Header",
+        "Authorization\r\nX-Inject: 1",
+        "bad space",
+    ] {
+        let bad_bytes = bundle(
+            &descriptor(TOOL),
+            egress_request_with_header(Some(bad_header)),
+        );
+        let err = baml_rt_tools::external_tools::audit_ktool_bundle(&bad_bytes).expect_err(
+            &format!("header {bad_header:?} should be rejected by bundle audit"),
+        );
+        assert!(
+            err.to_string().contains("credential header"),
+            "unexpected error for {bad_header:?}: {err}"
+        );
+    }
+
+    let bad_reveal = CapabilityRequest {
+        net: vec![],
+        secrets: vec![SecretRequest {
+            name: SECRET.into(),
+            binding: SecretBinding::Reveal,
+            header: Some("Authorization".into()),
+        }],
+    };
+    let bad_reveal_bytes = bundle(&descriptor(TOOL), bad_reveal);
+    let err = baml_rt_tools::external_tools::audit_ktool_bundle(&bad_reveal_bytes)
+        .expect_err("reveal secret with credential header must be rejected");
+    assert!(
+        err.to_string()
+            .contains("must not declare an egress credential header"),
+        "unexpected error: {err}"
     );
 }

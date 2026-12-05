@@ -107,6 +107,7 @@ pub fn full_request() -> CapabilityRequest {
         secrets: vec![SecretRequest {
             name: SECRET.into(),
             binding: SecretBinding::EgressBound,
+            header: None,
         }],
     }
 }

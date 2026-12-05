@@ -168,7 +168,9 @@ never grants access; the operator decides.
 {
   name: "support/create_task",
   net: ["api.clickup.com:443"],
-  secrets: { CLICKUP_API_KEY: "egress-bound" },
+  secrets: {
+    CLICKUP_API_KEY: { binding: "egress-bound", header: "Authorization" },
+  },
   // input and output schemas omitted here
 }
 ```
@@ -232,7 +234,7 @@ flowchart TB
   subgraph MEET["WHERE THEY MEET — on the network, outside the guest"]
     direction TB
     FETCH["tool: fetch(api.clickup.com, Authorization: $MSB_CLICKUP_API_KEY)"]
-    CHECK{"host network layer:<br/>DNS identity + verified TLS<br/>for api.clickup.com?"}
+    CHECK{"host network layer:<br/>DNS identity + verified TLS<br/>+ declared header (Authorization)<br/>for api.clickup.com?"}
     API(["api.clickup.com"])
     DROP{{"cut connection"}}
     FETCH -->|"TLS from guest"| CHECK
@@ -273,9 +275,13 @@ short-lived credentials (e.g. AWS STS) over long-lived keys.
 
 Caveats:
 
-- Header substitution applies to every request header. An API that echoes a
-  request header back would return the real value to the tool. Send the
-  placeholder only in the header the API expects.
+- **Restrict header substitution to the credential header:** Declare `header`
+  on an `egress_bound` secret (`{ binding: "egress-bound", header: "Authorization" }`
+  in the TS SDK, or `header = "Authorization"` in `karakara.toml`) so the host
+  substitutes the placeholder **only** in that HTTP header field (matched ASCII
+  case-insensitively). Without `header`, substitution applies to every request
+  header, which risks echo-back exposure if an upstream API reflects arbitrary
+  request headers in its response.
 - The real value also exists on the host: in fnox, the runner's memory, and
   today in microsandbox's local state (`$MSB_HOME`). Keep that directory on
   memory-backed storage in deployments, and run the runner as its own OS user

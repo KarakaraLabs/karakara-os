@@ -207,7 +207,7 @@ export default defineTool(
     output: Output,
     net: ["api.example.com:443"],
     secrets: {
-      API_TOKEN: "egress-bound",
+      API_TOKEN: { binding: "egress-bound", header: "Authorization" },
     },
   },
   async (input, ctx) => {
@@ -224,7 +224,8 @@ export default defineTool(
 
 For an egress-bound secret, `ctx.secrets.API_TOKEN` is only a placeholder inside
 the Sandbox. The host replaces it on an approved TLS connection to the bound
-destination.
+destination, restricted to the declared `header` (`Authorization`, matched
+case-insensitively) when specified.
 
 Secret values do not belong in the tool source or manifest.
 

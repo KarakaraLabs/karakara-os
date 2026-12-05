@@ -219,6 +219,9 @@ impl MicrosandboxProvider {
                         .value(secret.value.as_str())
                         .require_tls_identity(true)
                         .violation_action(microsandbox::SecretViolationAction::Block);
+                    if let Some(header) = &secret.header {
+                        s = s.substitute_in_header_fields([header.as_str()]);
+                    }
                     for host in &secret.hosts {
                         s = s.allow(host);
                     }

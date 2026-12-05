@@ -119,6 +119,9 @@ pub struct CidrGrant {
 pub struct EgressSecret {
     pub name: String,
     pub hosts: Vec<String>,
+    /// Canonical lowercase HTTP header field name restricting egress substitution,
+    /// when declared in the toolset descriptor.
+    pub header: Option<String>,
     pub value: ToolSecretValue,
 }
 
@@ -240,10 +243,13 @@ fn grant_secrets(
 ) -> Result<GrantedSecrets> {
     let mut secrets = BTreeMap::new();
     let mut reveal = BTreeMap::new();
-    for SecretRequest { name, binding } in &requested.secrets {
-        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
-            return Err(invalid("invalid secret environment name"));
-        }
+    for request @ SecretRequest {
+        name,
+        binding,
+        header,
+    } in &requested.secrets
+    {
+        request.validate().map_err(invalid)?;
         if *binding == SecretBinding::Reveal {
             // P4 supervisor delivers the value over a sealed memfd to exactly
             // one worker. It does not need an egress host binding, but it is
@@ -262,6 +268,10 @@ fn grant_secrets(
             );
             continue;
         }
+        let canonical_header = match header {
+            Some(raw) => Some(validate_header_name(name, raw)?),
+            None => None,
+        };
         let mut hosts = policy
             .secret_hosts
             .get(name)
@@ -293,6 +303,7 @@ fn grant_secrets(
             EgressSecret {
                 name: name.clone(),
                 hosts,
+                header: canonical_header,
                 value,
             },
         );
@@ -337,6 +348,7 @@ pub(super) async fn grant(
             (
                 &s.name,
                 &s.hosts,
+                &s.header,
                 blake3::keyed_hash(fingerprint_key, s.value.as_str().as_bytes())
                     .to_hex()
                     .to_string(),
@@ -393,6 +405,20 @@ fn split_secret_hosts<'a>(
     (hosts, dns_hosts.into_iter().collect())
 }
 
+fn validate_header_name(secret_name: &str, raw: &str) -> Result<String> {
+    if raw.is_empty() {
+        return Err(invalid(format!(
+            "secret '{secret_name}' credential header must not be empty"
+        )));
+    }
+    let parsed = http::header::HeaderName::from_bytes(raw.as_bytes()).map_err(|_| {
+        invalid(format!(
+            "secret '{secret_name}' has invalid HTTP credential header '{raw}'"
+        ))
+    })?;
+    Ok(parsed.as_str().to_owned())
+}
+
 fn validate_host(host: &str) -> Result<()> {
     if host.is_empty()
         || host != host.to_ascii_lowercase()
@@ -440,5 +466,95 @@ pub fn public_ip(ip: IpAddr) -> bool {
                 && !(s[0] == 0x2001 && (s[1] < 0x200 || s[1] == 0xdb8))
                 && !(s[0] == 0x3fff && s[1] < 0x1000)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use baml_rt_core::ids::{AgentId, ContextId, UuidId};
+
+    use super::*;
+    use crate::{
+        ToolName,
+        tool_fsm::ToolSessionId,
+        tools::{SecretRequest as ToolSecretRequest, ToolSecretResolver, ToolSecrets},
+    };
+
+    struct StaticSecret;
+    impl ToolSecretResolver for StaticSecret {
+        fn resolve_tool_secret(&self, _name: &str) -> Option<ToolSecretValue> {
+            Some(ToolSecretValue::new("s3cret".to_string()))
+        }
+    }
+
+    fn dummy_ctx() -> ToolSessionContext {
+        ToolSessionContext {
+            session_id: ToolSessionId::random(),
+            tool_name: ToolName::parse("support/probe").unwrap(),
+            context_id: ContextId::new(1, 1),
+            agent_id: AgentId::from_uuid(UuidId::new(uuid::Uuid::new_v4())),
+            config: None,
+            config_version: None,
+            secrets: ToolSecrets::scoped(
+                Some(Arc::new(StaticSecret)),
+                &[ToolSecretRequest::api_key("API_KEY", "test", "test")],
+            ),
+            task_id: None,
+            execution_classifier: None,
+        }
+    }
+
+    #[test]
+    fn grant_secrets_defense_in_depth_rejects_invalid_headers_and_reveal_headers() {
+        let ctx = dummy_ctx();
+        let policy = ToolPolicy {
+            trust_domain: TrustDomain::ThirdParty,
+            capabilities: CapabilityRequest::default(),
+            secret_hosts: BTreeMap::from([(
+                "API_KEY".to_string(),
+                vec!["api.example.com".to_string()],
+            )]),
+        };
+
+        for bad in [
+            "",
+            "X-Bad: Header",
+            "Authorization\r\nX-Inject: 1",
+            "bad space",
+        ] {
+            let req = CapabilityRequest {
+                net: vec![HostPort {
+                    host: "api.example.com".into(),
+                    port: 443,
+                }],
+                secrets: vec![SecretRequest {
+                    name: "API_KEY".into(),
+                    binding: SecretBinding::EgressBound,
+                    header: Some(bad.into()),
+                }],
+            };
+            let err = grant_secrets(&ctx, &req, &policy).unwrap_err();
+            assert!(
+                err.to_string().contains("credential header"),
+                "{bad:?}: {err}"
+            );
+        }
+
+        let reveal_req = CapabilityRequest {
+            net: vec![],
+            secrets: vec![SecretRequest {
+                name: "API_KEY".into(),
+                binding: SecretBinding::Reveal,
+                header: Some("Authorization".into()),
+            }],
+        };
+        let err = grant_secrets(&ctx, &reveal_req, &policy).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("must not declare an egress credential header"),
+            "{err}"
+        );
     }
 }

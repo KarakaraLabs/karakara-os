@@ -200,6 +200,7 @@ fn egress_capabilities() -> CapabilityRequest {
         secrets: vec![KtoolSecretRequest {
             name: SECRET.into(),
             binding: SecretBinding::EgressBound,
+            header: Some(PROBE_HEADER.into()),
         }],
     }
 }
@@ -431,14 +432,14 @@ async fn real_vm_supervisor_runs_the_isolation_matrix() {
             "an ungranted name resolved in the guest: {lookups}"
         );
 
-        // 6. The bound host receives the real value; an allowed but unbound host
-        //    is reachable, yet a request carrying the placeholder to it is blocked.
-        let probe = |url: String, secret: bool| {
-            if secret {
-                json!({"url": url, "header": PROBE_HEADER, "secret": SECRET})
-            } else {
-                json!({"url": url})
-            }
+        // 6. The bound host receives the real value ONLY in the declared
+        //    credential header (`PROBE_HEADER`), never in an undeclared header;
+        //    an allowed but unbound host is reachable, yet a request carrying
+        //    the placeholder to it is blocked.
+        let other_header = "X-Other-Header";
+        let probe = |url: String, header: Option<&str>| match header {
+            Some(h) => json!({"url": url, "header": h, "secret": SECRET}),
+            None => json!({"url": url}),
         };
         let egress = invoke(
             &host,
@@ -446,9 +447,10 @@ async fn real_vm_supervisor_runs_the_isolation_matrix() {
             &bytes,
             &ctx,
             json!({"fetch": [
-                probe(format!("https://{BOUND_HOST}/get"), true),
-                probe(format!("https://{UNBOUND_HOST}/"), false),
-                probe(format!("https://{UNBOUND_HOST}/"), true),
+                probe(format!("https://{BOUND_HOST}/get"), Some(PROBE_HEADER)),
+                probe(format!("https://{BOUND_HOST}/get"), Some(other_header)),
+                probe(format!("https://{UNBOUND_HOST}/"), None),
+                probe(format!("https://{UNBOUND_HOST}/"), Some(PROBE_HEADER)),
             ]}),
             30_000,
         )
@@ -459,19 +461,37 @@ async fn real_vm_supervisor_runs_the_isolation_matrix() {
         assert_eq!(bound["status"], 200, "bound host request failed: {bound}");
         let echoed: Value =
             serde_json::from_str(bound["body"].as_str().expect("echo body")).expect("echo json");
-        // The echo carries the substituted value back into the guest. That is the
-        // echo-back exposure of header substitution, accepted here because the
-        // value is fake; it is how the test observes what the bound host received.
+        // The echo carries the substituted value back into the guest for the
+        // declared credential header (`PROBE_HEADER`).
         assert_eq!(
             echoed["headers"][PROBE_HEADER], real_secret,
-            "the bound host did not receive the substituted secret"
+            "the bound host did not receive the substituted secret in {PROBE_HEADER}"
         );
-        let control = &results[1];
+        let wrong_header = &results[1];
+        assert!(
+            !wrong_header.to_string().contains(&real_secret),
+            "placeholder in non-credential header {other_header} must not receive the real secret: {wrong_header}"
+        );
+        assert_eq!(
+            wrong_header["status"], 200,
+            "allowed host request with placeholder in non-credential header failed: {wrong_header}"
+        );
+        let echoed_wrong: Value = serde_json::from_str(
+            wrong_header["body"]
+                .as_str()
+                .expect("non-credential header echo body"),
+        )
+        .expect("non-credential header echo json");
+        assert_eq!(
+            echoed_wrong["headers"][other_header], placeholder,
+            "non-credential header {other_header} must keep the raw placeholder untouched"
+        );
+        let control = &results[2];
         assert_eq!(
             control["status"], 200,
             "unbound host is not reachable without the secret: {control}"
         );
-        let leak = &results[2];
+        let leak = &results[3];
         assert!(
             leak.get("error").is_some(),
             "a placeholder sent to an unbound host must be blocked: {leak}"
