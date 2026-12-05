@@ -130,6 +130,15 @@ async fn agent_prompt_read_keeps_latest_task_archive_read() {
     let task_id = TaskId::from_external(ExternalId::new("task-archive-tail".to_string()));
     let count = DEFAULT_LLM_CONTEXT_ITEM_CAP;
 
+    store
+        .add_event(baml_rt_provenance::ProvEvent::agent_booted(
+            agent_id.clone(),
+            baml_rt_provenance::AgentType::new("test-agent").expect("valid agent type"),
+            "0.1.0".to_string(),
+            "test-agent@0.1.0".to_string(),
+        ))
+        .await
+        .expect("agent_booted");
     seed_task_messages(&store, &ctx, &task_id, &agent_id, count, "task status").await;
     store
         .add_event(baml_rt_provenance::ProvEvent::tool_session_step(
