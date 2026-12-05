@@ -423,6 +423,11 @@ with log_path.open("a", encoding="utf-8") as fh:
                 root = Path(tmp)
                 (root / "operations" / "observability").mkdir(parents=True, exist_ok=True)
                 bin_dir = root / "bin"
+                bin_dir.mkdir(parents=True, exist_ok=True)
+                for tool in ("bash", "dirname", "env", "python3"):
+                    resolved = shutil.which(tool)
+                    if resolved is not None:
+                        (bin_dir / tool).symlink_to(resolved)
                 for b in available_bins:
                     _make_executable(bin_dir / b, stub_engine)
                 _make_executable(bin_dir / "cargo", stub_cargo)
@@ -433,7 +438,7 @@ with log_path.open("a", encoding="utf-8") as fh:
                 env.pop("CONTAINER_RUNTIME", None)
                 env["KARAKARA_ROOT_DIR"] = str(root)
                 env["MOCK_CONTAINER_LOG"] = str(log_file)
-                env["PATH"] = f"{bin_dir}:/usr/bin:/bin"
+                env["PATH"] = str(bin_dir)
 
                 otel_res = subprocess.run(
                     ["/bin/bash", str(SCRIPTS_DIR / "otel-stack.sh"), "up"],
