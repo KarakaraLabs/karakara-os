@@ -353,6 +353,9 @@ pub fn audit_ktool_bundle(bytes: &[u8]) -> KtoolResult<AuditedKtoolBundle> {
             "tool names must use the manifest toolset name as their bundle prefix",
         ));
     }
+    for secret in &manifest.requested.secrets {
+        secret.validate().map_err(invalid)?;
+    }
 
     let bundle_digest = compute_bundle_digest(bytes);
     let tool_digest = compute_tool_digest_v2(bytes, manifest.runtime_image.digest);
@@ -984,6 +987,41 @@ mod tests {
         let tampered = append_symlink(&bytes, "code/link", "/etc/passwd");
         let err = audit_ktool_bundle(&tampered).unwrap_err();
         assert!(err.to_string().contains("regular files"), "{err}");
+    }
+
+    #[test]
+    fn rejects_invalid_secret_request_headers() {
+        use crate::descriptor::{SecretBinding, SecretRequest};
+
+        let bytes = bundle();
+        for bad_header in ["", "X-Bad: Header", "Authorization\r\nX-Inject: 1"] {
+            let tampered = rewrite_manifest(&bytes, |manifest| {
+                manifest.requested.secrets = vec![SecretRequest {
+                    name: "API_KEY".into(),
+                    binding: SecretBinding::EgressBound,
+                    header: Some(bad_header.into()),
+                }];
+            });
+            let err = audit_ktool_bundle(&tampered).unwrap_err();
+            assert!(
+                err.to_string().contains("credential header"),
+                "{bad_header:?}: {err}"
+            );
+        }
+
+        let reveal_with_header = rewrite_manifest(&bytes, |manifest| {
+            manifest.requested.secrets = vec![SecretRequest {
+                name: "SIGNING_KEY".into(),
+                binding: SecretBinding::Reveal,
+                header: Some("Authorization".into()),
+            }];
+        });
+        let err = audit_ktool_bundle(&reveal_with_header).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("must not declare an egress credential header"),
+            "{err}"
+        );
     }
 
     fn uuid_like() -> u128 {

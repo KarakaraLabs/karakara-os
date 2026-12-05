@@ -472,6 +472,20 @@ async fn real_vm_supervisor_runs_the_isolation_matrix() {
             !wrong_header.to_string().contains(&real_secret),
             "placeholder in non-credential header {other_header} must not receive the real secret: {wrong_header}"
         );
+        assert_eq!(
+            wrong_header["status"], 200,
+            "allowed host request with placeholder in non-credential header failed: {wrong_header}"
+        );
+        let echoed_wrong: Value = serde_json::from_str(
+            wrong_header["body"]
+                .as_str()
+                .expect("non-credential header echo body"),
+        )
+        .expect("non-credential header echo json");
+        assert_eq!(
+            echoed_wrong["headers"][other_header], placeholder,
+            "non-credential header {other_header} must keep the raw placeholder untouched"
+        );
         let control = &results[2];
         assert_eq!(
             control["status"], 200,

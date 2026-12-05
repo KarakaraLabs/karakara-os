@@ -382,10 +382,26 @@ fn print_review(
     } else {
         println!("  secrets:");
         for request in &requested.secrets {
-            println!("    - {} ({:?})", request.name, request.binding);
+            println!("    - {}", format_secret_review_line(request));
         }
     }
     println!("  bundle:      {}", bundle_path.display());
+}
+
+fn format_secret_review_line(request: &baml_rt_tools::external_tools::SecretRequest) -> String {
+    use baml_rt_tools::external_tools::SecretBinding;
+    match (request.binding, request.header.as_deref()) {
+        (SecretBinding::EgressBound, Some(header)) => {
+            format!(
+                "{} ({:?}, header: {})",
+                request.name, request.binding, header
+            )
+        }
+        (SecretBinding::EgressBound, None) => {
+            format!("{} ({:?}, header: any)", request.name, request.binding)
+        }
+        (SecretBinding::Reveal, _) => format!("{} ({:?})", request.name, request.binding),
+    }
 }
 
 #[cfg(test)]
@@ -400,6 +416,36 @@ mod tests {
         assert_eq!(
             render_archive(files.clone()).unwrap(),
             render_archive(files).unwrap()
+        );
+    }
+
+    #[test]
+    fn secret_review_line_displays_header_scope() {
+        use baml_rt_tools::external_tools::{SecretBinding, SecretRequest};
+
+        assert_eq!(
+            format_secret_review_line(&SecretRequest {
+                name: "API_TOKEN".into(),
+                binding: SecretBinding::EgressBound,
+                header: Some("Authorization".into()),
+            }),
+            "API_TOKEN (EgressBound, header: Authorization)"
+        );
+        assert_eq!(
+            format_secret_review_line(&SecretRequest {
+                name: "LEGACY_TOKEN".into(),
+                binding: SecretBinding::EgressBound,
+                header: None,
+            }),
+            "LEGACY_TOKEN (EgressBound, header: any)"
+        );
+        assert_eq!(
+            format_secret_review_line(&SecretRequest {
+                name: "SIGNING_KEY".into(),
+                binding: SecretBinding::Reveal,
+                header: None,
+            }),
+            "SIGNING_KEY (Reveal)"
         );
     }
 }

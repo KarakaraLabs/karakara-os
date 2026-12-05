@@ -63,6 +63,9 @@ pub(crate) fn build_toolset(dir: &Path, force_rebuild: bool) -> Result<BuiltTool
     }
     let listed = extract_tools_json(dir)?;
     let config = resolve_toolset_config(dir, &listed)?;
+    for secret in &config.capabilities.secrets {
+        secret.validate().map_err(anyhow::Error::msg)?;
+    }
     let mut descriptors = finish_build(&listed, &config.name)?;
     // MCP tools/list has no toolset version field. The project declaration is
     // the version carried by the platform descriptor and snapshot identity.

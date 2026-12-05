@@ -121,11 +121,17 @@ export function defineTool<
           binding: specEntry === "egress-bound" ? "egress_bound" : specEntry,
         };
       }
+      if (specEntry.binding !== "egress-bound") {
+        throw new TypeError(
+          `secret "${name}" object form is only supported for binding "egress-bound"`,
+        );
+      }
       if (
         !specEntry.header ||
+        specEntry.header.length > 32766 ||
         !/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(specEntry.header)
       ) {
-        throw new Error(
+        throw new TypeError(
           `secret "${name}" header must be a valid HTTP header field name, got ${JSON.stringify(specEntry.header)}`,
         );
       }

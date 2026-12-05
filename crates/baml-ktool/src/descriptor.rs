@@ -65,7 +65,7 @@ pub enum SecretBinding {
 }
 
 /// A secret the tool requests, by name. Values are never in the descriptor.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SecretRequest {
     pub name: String,
     pub binding: SecretBinding,
@@ -75,6 +75,80 @@ pub struct SecretRequest {
     /// omitted, egress substitution applies to all request headers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub header: Option<String>,
+}
+
+impl PartialEq for SecretRequest {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name
+            && self.binding == other.binding
+            && match (&self.header, &other.header) {
+                (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+                (None, None) => true,
+                _ => false,
+            }
+    }
+}
+
+impl Eq for SecretRequest {}
+
+/// True when `raw` is a valid non-empty RFC 9110 §5.1 HTTP `field-name` (`1*tchar`).
+pub fn is_valid_http_header_name(raw: &str) -> bool {
+    !raw.is_empty()
+        && raw.len() <= 32_766
+        && raw.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(
+                    b,
+                    b'!' | b'#'
+                        | b'$'
+                        | b'%'
+                        | b'&'
+                        | b'\''
+                        | b'*'
+                        | b'+'
+                        | b'-'
+                        | b'.'
+                        | b'^'
+                        | b'_'
+                        | b'`'
+                        | b'|'
+                        | b'~'
+                )
+        })
+}
+
+impl SecretRequest {
+    /// Validate secret name syntax, binding compatibility, and RFC 9110 header syntax.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.name.is_empty()
+            || !self
+                .name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        {
+            return Err("invalid secret environment name".to_string());
+        }
+        match (self.binding, self.header.as_deref()) {
+            (SecretBinding::Reveal, Some(_)) => Err(format!(
+                "reveal secret '{}' must not declare an egress credential header",
+                self.name
+            )),
+            (SecretBinding::Reveal, None) | (SecretBinding::EgressBound, None) => Ok(()),
+            (SecretBinding::EgressBound, Some("")) => Err(format!(
+                "secret '{}' credential header must not be empty",
+                self.name
+            )),
+            (SecretBinding::EgressBound, Some(header)) => {
+                if !is_valid_http_header_name(header) {
+                    return Err(format!(
+                        "secret '{}' has invalid HTTP credential header '{header}'",
+                        self.name
+                    ));
+                }
+                Ok(())
+            }
+        }
+    }
 }
 
 /// Capabilities a *toolset* requests (data for operator approval, never grants).
@@ -385,5 +459,45 @@ mod tests {
             serde_json::from_value::<SecretRequest>(json_with).unwrap(),
             with_header
         );
+
+        // RFC 9110 HTTP header field names are ASCII case-insensitive.
+        let lower = SecretRequest {
+            name: "API_KEY".into(),
+            binding: SecretBinding::EgressBound,
+            header: Some("authorization".into()),
+        };
+        assert_eq!(with_header, lower);
+        assert_ne!(with_header, without_header);
+    }
+
+    #[test]
+    fn secret_request_validation_matrix() {
+        assert!(
+            SecretRequest {
+                name: "API_KEY".into(),
+                binding: SecretBinding::EgressBound,
+                header: Some("X-Api-Key".into()),
+            }
+            .validate()
+            .is_ok()
+        );
+        for bad in ["", "X-Bad: Header", "Auth\r\nInject: 1", "bad space"] {
+            let err = SecretRequest {
+                name: "API_KEY".into(),
+                binding: SecretBinding::EgressBound,
+                header: Some(bad.into()),
+            }
+            .validate()
+            .unwrap_err();
+            assert!(err.contains("credential header"), "{bad:?}: {err}");
+        }
+        let reveal_err = SecretRequest {
+            name: "SIGNING_KEY".into(),
+            binding: SecretBinding::Reveal,
+            header: Some("Authorization".into()),
+        }
+        .validate()
+        .unwrap_err();
+        assert!(reveal_err.contains("must not declare an egress credential header"));
     }
 }

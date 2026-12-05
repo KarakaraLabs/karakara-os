@@ -234,7 +234,7 @@ flowchart TB
   subgraph MEET["WHERE THEY MEET — on the network, outside the guest"]
     direction TB
     FETCH["tool: fetch(api.clickup.com, Authorization: $MSB_CLICKUP_API_KEY)"]
-    CHECK{"host network layer:<br/>DNS identity + verified TLS<br/>for api.clickup.com?"}
+    CHECK{"host network layer:<br/>DNS identity + verified TLS<br/>+ declared header (Authorization)<br/>for api.clickup.com?"}
     API(["api.clickup.com"])
     DROP{{"cut connection"}}
     FETCH -->|"TLS from guest"| CHECK
