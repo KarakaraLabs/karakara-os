@@ -64,6 +64,8 @@ pub enum SemanticEdge {
     WasSpawnedBy,
     WasBootstrappedBy,
     WasAssociatedWith,
+    /// `WAS_ATTRIBUTED_TO` — immutable attribution edge `SessionStep → AgentRuntimeInstance`.
+    WasAttributedTo,
     WasClassifiedBy,
     /// `A2A_TASK_MESSAGE` — derived edge `Task → Message` with `direction`
     /// attribute. Single canonical label; the older speculative
@@ -135,6 +137,7 @@ impl SemanticEdge {
             Self::WasSpawnedBy => semantic_labels::WAS_SPAWNED_BY,
             Self::WasBootstrappedBy => semantic_labels::WAS_BOOTSTRAPPED_BY,
             Self::WasAssociatedWith => crate::vocabulary::prov_relations::WAS_ASSOCIATED_WITH,
+            Self::WasAttributedTo => semantic_labels::WAS_ATTRIBUTED_TO,
             Self::WasClassifiedBy => semantic_labels::WAS_CLASSIFIED_BY,
             Self::A2aTaskMessage => EDGE_A2A_TASK_MESSAGE,
             Self::A2aTaskCall => a2a_relations::TASK_CALL,
@@ -304,6 +307,10 @@ mod tests {
         assert_eq!(
             SemanticEdge::WasAssociatedWith.as_rel_str(),
             "WAS_ASSOCIATED_WITH"
+        );
+        assert_eq!(
+            SemanticEdge::WasAttributedTo.as_rel_str(),
+            "WAS_ATTRIBUTED_TO"
         );
         assert_eq!(
             SemanticEdge::A2aTaskArtifact.as_rel_str(),
