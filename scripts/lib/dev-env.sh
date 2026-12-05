@@ -10,7 +10,7 @@
 
 SCRIPTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ROOT_DIR="${KARAKARA_ROOT_DIR:-$(cd "${SCRIPTS_DIR}/.." && pwd)}"
-cd "${ROOT_DIR}"
+cd "${ROOT_DIR}" || exit 1
 
 # Preserve explicit caller overrides across `.env` sourcing (matching `just`'s
 # `set dotenv-load` precedence where caller env wins over `.env`).
