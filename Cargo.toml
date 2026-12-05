@@ -45,6 +45,7 @@ members = [
     "crates/tools/memory",
     "crates/baml-rt-mcp",
     "crates/baml-tool-derive",
+    "crates/xtask",
 ]
 default-members = [
     "crates/baml-rt-citation",
