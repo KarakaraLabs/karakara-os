@@ -95,7 +95,7 @@ Co-located with implementation; linked from reference or assertions as needed.
 
 | Role | Start here |
 |------|------------|
-| AI agent in repo | [CLAUDE.md](../CLAUDE.md) → assertions |
+| AI agent in repo | [AGENTS.md](../AGENTS.md) → assertions |
 | Agent author | [how-to-write-agents.md](assertions/how-to-write-agents.md) → [agent-patterns.md](assertions/agent-patterns.md) |
 | TypeScript tool author | [how-to-write-a-typescript-tool-with-the-karakara-sdk-and-karak-cli.md](runbooks/how-to-write-a-typescript-tool-with-the-karakara-sdk-and-karak-cli.md) |
 | Rust tool author | [host-tool-guide.md](reference/host-tool-guide.md) → [tool-mvp-checklist.md](assertions/tool-mvp-checklist.md) |

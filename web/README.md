@@ -62,7 +62,7 @@ Other scripts (from `package.json`):
 
 From the repo root, `just web-build` runs `npm ci && npm run build` so the runner can serve the produced `dist/`.
 
-To start a runner that the UI can talk to, see the project root `CLAUDE.md` and `operations/deployment/helm/karakara-os/README.md`. Locally:
+To start a runner that the UI can talk to, see the project root `AGENTS.md` and `operations/deployment/helm/karakara-os/README.md`. Locally:
 
 ```bash
 cargo run -p karakara-os -- serve   # serves HTTP on 127.0.0.1:18080 by default
@@ -70,7 +70,7 @@ cargo run -p karakara-os -- serve   # serves HTTP on 127.0.0.1:18080 by default
 
 ## Authentication
 
-The runner splits its HTTP surface into public routes (used by the Chat and Dashboard views — agent discovery, A2A JSON-RPC + SSE, conversation history) and operator routes (used by the Settings view — config, deploy/undeploy, repository mutation, migration). In cluster mode the runner gates operator routes behind an `X-Runner-Token` header. The full route table lives in `docs/reference/agent-runner.md` ("HTTP API Authentication") and the project root `CLAUDE.md`.
+The runner splits its HTTP surface into public routes (used by the Chat and Dashboard views — agent discovery, A2A JSON-RPC + SSE, conversation history) and operator routes (used by the Settings view — config, deploy/undeploy, repository mutation, migration). In cluster mode the runner gates operator routes behind an `X-Runner-Token` header. The full route table lives in `docs/reference/agent-runner.md` ("HTTP API Authentication") and the project root `AGENTS.md`.
 
 The UI does not inject the runner token itself, so the Settings view only works against **local development runners** or **pilot deployments fronted by a proxy that supplies the token**. Do not expose the operator routes — or this UI without an auth proxy in front — to untrusted networks.
 

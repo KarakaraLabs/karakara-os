@@ -246,7 +246,7 @@ reuse lint
 ## Where to look next
 
 - `README.md` — workspace architecture and runtime flow.
-- `CLAUDE.md` — pointer hub for build commands and doc map entry.
+- `AGENTS.md` — pointer hub for build commands, crate map, and doc map entry.
 - `docs/README.md` — documentation map (assertions, reference, runbooks).
 - `docs/` — design notes, agent-authoring guides, and testing documentation.
 

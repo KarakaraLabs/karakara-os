@@ -207,7 +207,7 @@ jobs:
           # list; `--all-features` is explicitly forbidden (see comment there)
           # because `sandbox-e2e-kvm` needs /dev/kvm and runs locally via
           # `just test-kvm`. Catches workspace-clippy regressions like #419 on every
-          # PR — the bar `CLAUDE.md` and the pre-commit hook prescribe.
+          # PR — the bar `AGENTS.md` and the pre-commit hook prescribe.
           cargo clippy --workspace --all-targets --locked \
             --features "${{ env.CI_FEATURES_TRUSTED }}" \
             -- -D warnings
