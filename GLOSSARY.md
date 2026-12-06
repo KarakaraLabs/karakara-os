@@ -33,7 +33,7 @@ _Avoid_: Server, daemon, engine
 ### Execution Scope & Ownership
 
 **Context (`ContextId`)**:
-A shared execution and correlation window that can span ingress, multiple Tasks, and multiple participating Agents.
+The single execution and correlation window of one complete business operation, opened at ingress and shared by every Task and participating Agent the operation causes. Delegation and Choreography never leave it, so the whole operation is traced and audited as one unit.
 _Avoid_: Conversation, thread, chat session
 
 **Task (`TaskId`)**:
@@ -151,7 +151,7 @@ Synchronous, request-response invocation of another Agent that preserves the cal
 _Avoid_: Sub-call, RPC, forwarding
 
 **Choreography**:
-Asynchronous, event-driven coordination where an Agent emits a typed domain event onto the Host Event Spine and subscribed Specialists react in isolated per-subscriber Tasks under the same `ContextId`.
+Asynchronous, event-driven coordination where an Agent emits a typed domain event onto the Host Event Spine and subscribed Specialists react in isolated per-subscriber Tasks, always under the emitter's `ContextId`. Each subscriber receives the event at least once and must tolerate redelivery.
 _Avoid_: Flow, pipeline, pub/sub workflow
 
 **Structured Reply**:
