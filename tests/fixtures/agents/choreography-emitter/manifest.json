@@ -1,0 +1,18 @@
+{
+  "version": "1.0.0",
+  "name": "choreography-emitter",
+  "entry_point": "src/index.ts",
+  "signature": "choreography-emitter@1.0.0",
+  "tools": [
+    "system/emit_event"
+  ],
+  "discovery": {
+    "description": "Fixture: emits a typed domain event onto the host event spine from deterministic TypeScript",
+    "capabilities": [
+      "choreography:emit"
+    ]
+  },
+  "tags": [
+    "fixture"
+  ]
+}

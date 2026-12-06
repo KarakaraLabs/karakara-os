@@ -73,6 +73,7 @@ impl ToolSecretResolver for FixedSecret {
 
 pub fn session_ctx(value: &str) -> ToolSessionContext {
     ToolSessionContext {
+        agent_package: None,
         session_id: ToolSessionId::random(),
         tool_name: ToolName::parse(TOOL).unwrap(),
         context_id: ContextId::new(1, 1),

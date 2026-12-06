@@ -491,6 +491,7 @@ mod tests {
 
     fn dummy_ctx() -> ToolSessionContext {
         ToolSessionContext {
+            agent_package: None,
             session_id: ToolSessionId::random(),
             tool_name: ToolName::parse("support/probe").unwrap(),
             context_id: ContextId::new(1, 1),

@@ -70,6 +70,7 @@ async fn setup_coordinator_agent() -> (baml_rt::A2aAgent, Arc<SurrealProvenanceS
     let allowlist: HashSet<String> = [
         "system/internal_a2a",
         "system/callback",
+        "system/emit_event",
         "system/discover_agents",
         "system/discover_tools",
     ]

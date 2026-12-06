@@ -76,6 +76,7 @@ async fn setup_slack_source_ingress_agent_unlocked(
         "support/slack",
         // SystemBundle registers the callback tool; include it so the allowlist does not block it.
         "system/callback",
+        "system/emit_event",
         "system/internal_a2a",
         "system/discover_agents",
         "system/discover_tools",

@@ -19,6 +19,7 @@ pub mod callback_producer;
 pub mod callback_store;
 mod discover_bundle;
 mod discover_session_tools;
+pub mod emit_event;
 mod event_source_type;
 pub mod metadata;
 mod provenance_bundle;
@@ -28,15 +29,16 @@ pub mod tools;
 pub use a2a_session::A2aSessionBundle;
 pub use bundle::{System, SystemBundle};
 pub use callback_bundle::CallbackBundle;
+pub use emit_event::EmitEventBundle;
 pub use provenance_bundle::ProvenanceBundle;
 pub use tools::{
     AgentCardDto, AgentEventSubscriptionDto, CallbackCancelInput, CallbackCancelledOutput,
     CallbackContinuationMode, CallbackScheduleInput, CallbackScheduledOutput, CallbackToolInput,
     CallbackToolOutput, ConversationChunk, ConversationMessage, ConversationPart,
     DiscoverAgentsNextOutput, DiscoverAgentsOpenInput, DiscoverAgentsSendInput,
-    DiscoverToolsNextOutput, DiscoverToolsOpenInput, DiscoverToolsSendInput, InternalA2aCompletion,
-    InternalA2aNextOutput, InternalA2aOpenInput, InternalA2aSendInput, InternalA2aTarget,
-    ProvenanceAgentRefDto, ProvenanceContextHistoryPageDto, ProvenanceContextHistoryRowDto,
-    ProvenanceQueryNextOutput, ProvenanceQueryOpenInput, ProvenanceQuerySendInput,
-    ToolDiscoveryRecordDto,
+    DiscoverToolsNextOutput, DiscoverToolsOpenInput, DiscoverToolsSendInput, EmitEventInput,
+    EmitEventOutput, InternalA2aCompletion, InternalA2aNextOutput, InternalA2aOpenInput,
+    InternalA2aSendInput, InternalA2aTarget, ProvenanceAgentRefDto,
+    ProvenanceContextHistoryPageDto, ProvenanceContextHistoryRowDto, ProvenanceQueryNextOutput,
+    ProvenanceQueryOpenInput, ProvenanceQuerySendInput, ToolDiscoveryRecordDto,
 };

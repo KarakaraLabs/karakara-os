@@ -156,7 +156,7 @@ impl EventProducer for GrafanaAlertEventProducer {
         }
 
         let reclaimed = store
-            .requeue_stale(now_ms.saturating_sub(RETRY_AFTER_MS))
+            .requeue_stale(&self.source_kinds, now_ms.saturating_sub(RETRY_AFTER_MS))
             .await?;
         if reclaimed > 0 {
             warn!(

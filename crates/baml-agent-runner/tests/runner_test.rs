@@ -379,6 +379,7 @@ async fn setup_tool_discovery_demo_agent() -> baml_rt::A2aAgent {
         "system/discover_agents",
         "system/internal_a2a",
         "system/callback",
+        "system/emit_event",
         "support/calculate",
     ]
     .into_iter()

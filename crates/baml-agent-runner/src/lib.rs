@@ -11,6 +11,7 @@
 
 #![recursion_limit = "256"]
 
+mod agent_event_lane;
 mod agent_package;
 mod builder;
 mod callback_delivery;
@@ -241,6 +242,10 @@ async fn run_inner(cli: Cli) -> anyhow::Result<()> {
     // Trait/object type: `baml_rt_core::CallbackStore`; process-wide slot: `baml_tools_system::callback_store`.
     baml_tools_system::callback_store::install_callback_store(
         deployment_state.clone() as Arc<dyn CallbackStore>
+    );
+    // `system/emit_event` enqueues through the process-wide ingress store slot.
+    baml_rt_tools::install_ingress_store(
+        deployment_state.clone() as Arc<dyn baml_rt_core::IngressStore>
     );
     // Project this binary's linked static (compiled-in) tool inventory into the
     // wire catalog and inject it so `GET /repository/static-tools/snapshots`
@@ -741,6 +746,23 @@ async fn run_inner(cli: Cli) -> anyhow::Result<()> {
         }
     };
 
+    // --- Agent event lane ---
+    //
+    // Agent-emitted events are delivered here, concurrently, rather than by the
+    // serial producer poll loop above. Started after deployments are restored so
+    // events recovered from a previous boot find their subscribers.
+    let agent_event_lane_handle = {
+        let lane = agent_event_lane::AgentEventLane::new(
+            Arc::clone(&ingress_store),
+            ready.registry() as Arc<dyn baml_rt_a2a::AgentRegistry>,
+            Arc::clone(&host_publish),
+        );
+        let sweep_interval = config
+            .event_poll_interval
+            .unwrap_or(AGENT_EVENT_LANE_DEFAULT_SWEEP);
+        tokio::spawn(lane.run(sweep_interval))
+    };
+
     readyz.store(true, Ordering::Release);
     tracing::info!("readyz probe: ready (event producers loaded)");
 
@@ -826,6 +848,7 @@ async fn run_inner(cli: Cli) -> anyhow::Result<()> {
     if let Some(handle) = dispatcher_handle {
         handle.abort();
     }
+    agent_event_lane_handle.abort();
     result?;
 
     info!("Agent Runner completed successfully");
@@ -990,6 +1013,10 @@ async fn open_repository_store_with_retry(
         )),
     }
 }
+
+/// How often the agent event lane retries failed deliveries when no event poll
+/// interval is configured. New emissions never wait on it: they wake the lane.
+const AGENT_EVENT_LANE_DEFAULT_SWEEP: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Background poll loop for registered event producers.
 ///
@@ -1631,6 +1658,275 @@ globalThis.onChatMessage = async function(_message) {
             revision_lease.boot_event_id.as_str(),
             "prov-boot-a",
             "rejected takeover must leave the prior holder in place"
+        );
+    }
+
+    async fn build_dispatch_test_agent() -> baml_rt_a2a::A2aAgent {
+        build_dispatch_test_agent_with(
+            r#"
+globalThis.onDispatch = async function(_request) {
+  return { accepted: true, detail: "ran" };
+};
+"#,
+        )
+        .await
+    }
+
+    async fn build_dispatch_test_agent_with(code: &str) -> baml_rt_a2a::A2aAgent {
+        let manager = BamlRuntimeManager::builder()
+            .build()
+            .expect("create runtime manager");
+        // Isolated: the shared in-memory store is torn down by whichever test ends first.
+        let store = SurrealStoreBuilder::in_memory_isolated()
+            .build()
+            .await
+            .expect("in-memory store for test agent");
+        baml_rt_a2a::A2aAgent::builder()
+            .with_runtime_manager(manager)
+            .with_init_js(code)
+            .with_effect_emitter(Arc::new(BusWithEffects::new()))
+            .with_host_store(baml_rt::HostRuntimeStore::new(store))
+            .build()
+            .await
+            .expect("build dispatch test agent")
+    }
+
+    fn register_test_agent(
+        runner: &AgentRunner,
+        agent: &baml_rt_a2a::A2aAgent,
+        booted: BootedAgent,
+    ) -> baml_rt_core::AgentRouteKey {
+        let name = booted.manifest.name.clone();
+        let route_key = baml_rt_core::AgentRouteKey::new(
+            baml_rt_core::AgentPackageName::parse(&name).expect("package name"),
+        );
+        let mut routed = runner.routed_agents.write().expect("RwLock poison");
+        routed.insert(route_key.clone(), agent.clone());
+        let mut agents = runner.agents.write().expect("RwLock poison");
+        agents.insert(name, booted);
+        route_key
+    }
+
+    fn agent_event_dispatch(
+        context_id: &baml_rt_core::ids::ContextId,
+        message_id: &str,
+    ) -> baml_rt_core::AgentDispatchRequest {
+        baml_rt_core::AgentDispatchRequest {
+            routing_key: baml_rt_core::AgentDispatchRoutingKey::parse("agent:event").unwrap(),
+            message_type: baml_rt_core::EventSchemaVersion::parse("incident.diagnosed.v1").unwrap(),
+            messages: vec![json!({ "incident": "checkout-5xx" })],
+            context_id: Some(context_id.clone()),
+            task_id: None,
+            message_id: Some(message_id.to_string()),
+            source_kind: Some(baml_rt_core::EventSourceKind::parse("agent").unwrap()),
+            source_key: Some(
+                baml_rt_core::event_subscription::EventSourceKey::parse("agent:emitter").unwrap(),
+            ),
+            producer_key: None,
+            metadata: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn abandoned_dispatch_still_releases_the_pair_lease() {
+        let runner = make_runner(
+            test_provenance_config().await,
+            test_deployment_state().await,
+        );
+        let agent = build_dispatch_test_agent_with(
+            "globalThis.onDispatch = function(_request) { return new Promise(() => {}); };",
+        )
+        .await;
+        let route_key = register_test_agent(
+            &runner,
+            &agent,
+            make_booted(agent.clone(), "lease-abandoned"),
+        );
+        let context_id = baml_rt_core::ids::ContextId::from("ctx-dispatch-abandoned");
+
+        // The caller gives up while `onDispatch` is still running.
+        let abandoned = tokio::time::timeout(
+            std::time::Duration::from_millis(300),
+            runner.handle_dispatch_by_key(
+                &route_key,
+                agent_event_dispatch(&context_id, "agent-event:abandoned"),
+            ),
+        )
+        .await;
+        assert!(
+            abandoned.is_err(),
+            "dispatch should still have been running"
+        );
+
+        let other_boot = baml_rt_core::ids::ActivityAnchorId::from("prov-other-boot");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let acquired = runner
+                .provenance_config()
+                .store()
+                .acquire_context_agent_lease(baml_rt_provenance::ContextAgentLeaseRequest::new(
+                    context_id.clone(),
+                    agent.agent_id().clone(),
+                    other_boot.clone(),
+                    "runner-other",
+                    baml_rt_core::now_unix_ms(baml_rt_core::clock_events::PROVENANCE_EVENT),
+                ))
+                .await
+                .expect("acquire after abandoned dispatch");
+            if matches!(
+                acquired,
+                baml_rt_provenance::LeaseAcquisition::Acquired { .. }
+            ) {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "abandoned dispatch never released the pair lease: {acquired:?}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn dispatch_claims_the_pair_lease_and_releases_it_when_done() {
+        let runner = make_runner(
+            test_provenance_config().await,
+            test_deployment_state().await,
+        );
+        let agent = build_dispatch_test_agent().await;
+        let route_key = register_test_agent(
+            &runner,
+            &agent,
+            make_booted(agent.clone(), "lease-subscriber"),
+        );
+        let context_id = baml_rt_core::ids::ContextId::from("ctx-dispatch-lease");
+
+        let ack = runner
+            .handle_dispatch_by_key(
+                &route_key,
+                agent_event_dispatch(&context_id, "agent-event:1"),
+            )
+            .await
+            .expect("dispatch runs on the owning boot");
+        assert!(ack.accepted, "onDispatch should run: {ack:?}");
+
+        // Another boot can take the pair once the dispatch finished: the claim was made
+        // (otherwise there would be nothing to hand over) and then released.
+        let other_boot = baml_rt_core::ids::ActivityAnchorId::from("prov-other-boot");
+        let acquired = runner
+            .provenance_config()
+            .store()
+            .acquire_context_agent_lease(baml_rt_provenance::ContextAgentLeaseRequest::new(
+                context_id.clone(),
+                agent.agent_id().clone(),
+                other_boot.clone(),
+                "runner-other",
+                baml_rt_core::now_unix_ms(baml_rt_core::clock_events::PROVENANCE_EVENT),
+            ))
+            .await
+            .expect("acquire after dispatch");
+        let baml_rt_provenance::LeaseAcquisition::Acquired { lease, transition } = acquired else {
+            panic!("released pair must be acquirable by another boot, got {acquired:?}");
+        };
+        assert_eq!(lease.boot_event_id, other_boot);
+        assert_eq!(
+            transition,
+            baml_rt_provenance::LeaseTransition::Reacquired,
+            "the dispatch must have held and then released the pair lease"
+        );
+    }
+
+    #[tokio::test]
+    async fn dispatch_for_pair_leased_by_another_boot_does_not_run_locally() {
+        let runner = make_runner(
+            test_provenance_config().await,
+            test_deployment_state().await,
+        );
+        let agent = build_dispatch_test_agent().await;
+        let route_key = register_test_agent(
+            &runner,
+            &agent,
+            make_booted(agent.clone(), "leased-elsewhere"),
+        );
+        let context_id = baml_rt_core::ids::ContextId::from("ctx-dispatch-non-owner");
+        let other_boot = baml_rt_core::ids::ActivityAnchorId::from("prov-other-boot");
+        runner
+            .provenance_config()
+            .store()
+            .acquire_context_agent_lease(
+                baml_rt_provenance::ContextAgentLeaseRequest::new(
+                    context_id.clone(),
+                    agent.agent_id().clone(),
+                    other_boot.clone(),
+                    "runner-other",
+                    baml_rt_core::now_unix_ms(baml_rt_core::clock_events::PROVENANCE_EVENT),
+                )
+                .with_endpoint("http://runner-other:18080"),
+            )
+            .await
+            .expect("seed foreign lease");
+
+        let error = runner
+            .handle_dispatch_by_key(
+                &route_key,
+                agent_event_dispatch(&context_id, "agent-event:2"),
+            )
+            .await
+            .expect_err("a boot that does not own the pair must not run onDispatch");
+        let BamlRtError::Conflict(message) = error else {
+            panic!("expected retryable conflict, got {error:?}");
+        };
+        assert!(
+            message.contains("owned by boot"),
+            "conflict should name lease ownership, got: {message}"
+        );
+        let lease = runner
+            .provenance_config()
+            .store()
+            .read_context_agent_lease(&context_id, agent.agent_id())
+            .await
+            .expect("read lease")
+            .expect("lease still present");
+        assert_eq!(lease.boot_event_id, other_boot);
+    }
+
+    #[tokio::test]
+    async fn dispatch_into_context_pinned_to_another_revision_is_rejected() {
+        let runner = make_runner(
+            test_provenance_config().await,
+            test_deployment_state().await,
+        );
+        let agent = build_dispatch_test_agent().await;
+        let mut booted = make_booted(agent.clone(), "pinned-subscriber");
+        booted.provenance = crate::agent_package::DeploymentProvenance::Repository {
+            content_hash: "a".repeat(64).parse().expect("content hash"),
+            artifact_hash: baml_rt_core::ArtifactHash::from_bytes(b"artifact-b"),
+            version: 1,
+        };
+        let route_key = register_test_agent(&runner, &agent, booted);
+        let context_id = baml_rt_core::ids::ContextId::from("ctx-dispatch-pinned");
+        runner
+            .provenance_config()
+            .store()
+            .resolve_context_route_binding(baml_rt_provenance::ContextRouteBindingRequest::new(
+                context_id.clone(),
+                "pinned-subscriber",
+                agent.agent_id().clone(),
+                baml_rt_core::ArtifactHash::from_bytes(b"artifact-a"),
+            ))
+            .await
+            .expect("pin context to revision a");
+
+        let error = runner
+            .handle_dispatch_by_key(
+                &route_key,
+                agent_event_dispatch(&context_id, "agent-event:3"),
+            )
+            .await
+            .expect_err("dispatch must not run under a revision the context is not pinned to");
+        assert!(
+            matches!(error, BamlRtError::ContextBindingConflict(_)),
+            "expected the conversational path's binding conflict, got {error:?}"
         );
     }
 

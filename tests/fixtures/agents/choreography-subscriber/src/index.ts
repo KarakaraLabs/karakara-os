@@ -1,0 +1,73 @@
+/// <reference path="./baml-runtime.d.ts" />
+/**
+ * Fixture: choreography-subscriber
+ * --------------------------------
+ * Subscribes to `choreography.probe.v1` by schema version alone, so it is agnostic
+ * to who emitted the event.
+ *
+ * Each dispatch first records a receipt: a `system/discover_tools` call whose query
+ * spells out the addressing the host stamped on the request, so runner tests can read
+ * what the subscriber actually received from the Context's history. When the payload
+ * carries `holdMs`, the turn is then kept open for at least that long by awaiting host
+ * tool sessions (the JS thread is not blocked), so deliveries can overlap in time.
+ */
+import type { DispatchRunContext, HostDispatchAck, SessionResult } from "./baml-runtime";
+
+type ProbePayload = {
+  token?: unknown;
+  holdMs?: unknown;
+};
+
+async function probeHost(query: string): Promise<void> {
+  const session = await openToolSession("system/discover_tools", {
+    reason: "choreography hold",
+  });
+  try {
+    await session.send({ query, limit: 1 });
+    for (let step = 0; step < 8; step += 1) {
+      const next = await session.continue();
+      if (next.status === "streaming") continue;
+      break;
+    }
+    await session.finish();
+  } catch (error) {
+    try {
+      await session.abort(error instanceof Error ? error.message : String(error));
+    } catch {
+      // Ignore abort failures while already handling the upstream error.
+    }
+    throw error;
+  }
+}
+
+__chat_register({
+  run: async (): Promise<SessionResult> => {
+    return { message: "choreography-subscriber only handles dispatched events" };
+  },
+
+  onDispatch: async (ctx: DispatchRunContext): Promise<HostDispatchAck> => {
+    const [payload] = extractDispatchMessages<ProbePayload>(ctx.request);
+    const token = payload && typeof payload.token === "string" ? payload.token : "";
+    const holdMs = payload && typeof payload.holdMs === "number" ? payload.holdMs : 0;
+    // `source_kind` / `source_key` travel on the wire but are not in the typed request yet.
+    const request = ctx.request as typeof ctx.request & {
+      source_kind?: string;
+      source_key?: string;
+    };
+    await probeHost(
+      `receipt token=${token} message_id=${request.message_id} task_id=${request.task_id} ` +
+        `context_id=${request.context_id} routing_key=${request.routing_key} ` +
+        `source_kind=${request.source_kind} source_key=${request.source_key}`,
+    );
+    const startedAt = Date.now();
+    while (Date.now() - startedAt < holdMs) {
+      await probeHost(`hold token=${token}`);
+    }
+    return {
+      accepted: true,
+      detail: `message_type=${ctx.request.message_type} token=${token} held_ms=${
+        Date.now() - startedAt
+      }`,
+    };
+  },
+});

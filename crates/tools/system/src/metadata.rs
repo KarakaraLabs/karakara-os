@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use baml_rt_core::{BamlRtError, EventSourceKind, Result};
+use baml_rt_core::{AGENT_EVENT_SOURCE_KIND, BamlRtError, EventSourceKind, Result};
 use baml_rt_tools::{
     SessionPolicy, ToolCapability, ToolHandler, parse_tool_name_and_class, register_tool,
     tool_schema::ToolType,
@@ -16,8 +16,9 @@ use baml_rt_tools::{
 use crate::tools::{
     CallbackToolInput, CallbackToolOutput, DiscoverAgentsNextOutput, DiscoverAgentsOpenInput,
     DiscoverAgentsSendInput, DiscoverToolsNextOutput, DiscoverToolsOpenInput,
-    DiscoverToolsSendInput, InternalA2aNextOutput, InternalA2aOpenInput, InternalA2aSendInput,
-    ProvenanceQueryNextOutput, ProvenanceQueryOpenInput, ProvenanceQuerySendInput,
+    DiscoverToolsSendInput, EmitEventInput, EmitEventOutput, InternalA2aNextOutput,
+    InternalA2aOpenInput, InternalA2aSendInput, ProvenanceQueryNextOutput,
+    ProvenanceQueryOpenInput, ProvenanceQuerySendInput,
 };
 
 fn system_tool_build_unused() -> Result<Arc<dyn ToolHandler>> {
@@ -68,6 +69,30 @@ pub fn system_callback_metadata() -> ToolFunctionMetadata {
     .with_access(ToolAccess::Write)
     .with_event_sources(vec![
         EventSourceKind::parse("system/callback").expect("system/callback is a valid source kind"),
+    ])
+    .build_metadata()
+}
+
+/// Karakara Gate tier tag for internal event signaling: passes an enforced gate without a
+/// Parse Artifact, while the subscribers' own mutating tools stay behind Tier 2 / Tier 3.
+const EMIT_EVENT_GATE_TIER_TAG: &str = "karakara:tier=1";
+
+pub fn system_emit_event_metadata() -> ToolFunctionMetadata {
+    let (name, class_name) =
+        parse_tool_name_and_class("system/emit_event").expect("static tool name");
+    TypeBasedMetadataBuilder::<(), EmitEventInput, EmitEventOutput>::new(
+        name,
+        class_name,
+        "Emits one typed domain event onto the host event spine. Agents subscribed to the event's `schemaVersion` each receive it in their own task under the current context. Returns as soon as the event is durably enqueued; it does not wait for subscribers.".to_string(),
+    )
+    .with_tags(vec![
+        "system".to_string(),
+        "event".to_string(),
+        EMIT_EVENT_GATE_TIER_TAG.to_string(),
+    ])
+    .with_access(ToolAccess::Write)
+    .with_event_sources(vec![
+        EventSourceKind::parse(AGENT_EVENT_SOURCE_KIND).expect("agent is a valid source kind"),
     ])
     .build_metadata()
 }
@@ -168,6 +193,7 @@ register_tool!(system_discover_tools_metadata, system_tool_build_unused);
 register_tool!(system_introspection_metadata, system_tool_build_unused);
 register_tool!(system_extrospection_metadata, system_tool_build_unused);
 register_tool!(system_callback_metadata, system_tool_build_unused);
+register_tool!(system_emit_event_metadata, system_tool_build_unused);
 
 #[cfg(test)]
 mod tests {

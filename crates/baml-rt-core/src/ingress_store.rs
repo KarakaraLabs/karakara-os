@@ -84,7 +84,9 @@ pub struct IngressItem {
 /// - `list_pending`: returns items that are pending and not yet emitted
 /// - `mark_emitted`: claims pending items for emission (returns only successfully claimed IDs)
 /// - `mark_delivered`: confirms delivery of emitted items
-/// - `requeue_stale`: returns emitted-but-unconfirmed items to pending after a timeout
+/// - `requeue_stale`: returns emitted-but-unconfirmed items of the given source kinds to pending
+///   after a timeout; other kinds are untouched, so one producer's retry window never hands
+///   another source's in-flight items back out
 ///
 /// Delivery is intentionally at-least-once. Consuming agents should treat payloads as idempotent.
 #[async_trait]
@@ -97,7 +99,11 @@ pub trait IngressStore: Send + Sync {
         limit: usize,
     ) -> Result<Vec<IngressItem>>;
 
-    async fn requeue_stale(&self, emitted_before_unix_ms: u64) -> Result<usize>;
+    async fn requeue_stale(
+        &self,
+        source_kinds: &[EventSourceKind],
+        emitted_before_unix_ms: u64,
+    ) -> Result<usize>;
 
     async fn mark_emitted(
         &self,

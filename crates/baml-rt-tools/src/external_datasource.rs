@@ -354,7 +354,7 @@ impl EventProducer for RawDatasourceProducer {
                 .await?;
         }
         self.store
-            .requeue_stale(now_ms.saturating_sub(60_000))
+            .requeue_stale(&self.source_kinds, now_ms.saturating_sub(60_000))
             .await?;
 
         let pending = self.store.list_pending(&self.source_kinds, 100).await?;

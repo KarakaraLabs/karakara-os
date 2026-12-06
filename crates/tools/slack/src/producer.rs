@@ -221,7 +221,10 @@ impl EventProducer for SlackInboxEventProducer {
         }
 
         let reclaimed = store
-            .requeue_stale(now_unix_ms.saturating_sub(SLACK_INGRESS_RETRY_AFTER_MS))
+            .requeue_stale(
+                &self.source_kinds,
+                now_unix_ms.saturating_sub(SLACK_INGRESS_RETRY_AFTER_MS),
+            )
             .await?;
         if reclaimed > 0 {
             warn!(

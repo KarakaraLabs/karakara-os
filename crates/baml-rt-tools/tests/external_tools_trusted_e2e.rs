@@ -121,6 +121,7 @@ fn echo_bundle() -> Vec<u8> {
 
 fn session_ctx() -> ToolSessionContext {
     ToolSessionContext {
+        agent_package: None,
         session_id: ToolSessionId::random(),
         tool_name: ToolName::parse(TOOL).unwrap(),
         context_id: ContextId::new(1, 1),

@@ -19,8 +19,8 @@ use std::{
 use async_trait::async_trait;
 use baml_derive::BamlType;
 use baml_rt_core::{
-    BamlFunctionId, BamlPromptName, BamlRtError, ContextId, EventSourceKind, Result,
-    SessionLifecycleError, VariantPhase,
+    AgentPackageName, BamlFunctionId, BamlPromptName, BamlRtError, ContextId, EventSourceKind,
+    Result, SessionLifecycleError, VariantPhase,
     ids::{AgentId, TaskId},
 };
 use dashmap::DashMap;
@@ -1638,6 +1638,9 @@ pub struct ToolSessionContext {
     pub context_id: ContextId,
     /// Invocation scope agent_id; used for workspace resolution and attribution.
     pub agent_id: AgentId,
+    /// Agent Package the calling agent is deployed under, when the host bound one to this
+    /// agent's registry. Host-owned: tools use it for addressing the caller, never caller input.
+    pub agent_package: Option<AgentPackageName>,
     /// Resolved config at session open; None if tool has no config schema or no config stored.
     pub config: Option<Value>,
     /// Config version when config was resolved; used for provenance linkage.
@@ -2026,6 +2029,7 @@ struct ToolRegistryInner {
     tools: HashMap<ToolName, (ToolFunctionMetadata, Arc<dyn ToolHandler>)>,
     bundles: HashMap<BundleName, ToolBundleMetadata>,
     allowlist: Option<HashSet<ToolName>>,
+    agent_package: Option<AgentPackageName>,
     config_resolver: Option<Arc<dyn ConfigResolver>>,
     secret_resolver: Option<Arc<dyn ToolSecretResolver>>,
 }
@@ -2506,6 +2510,7 @@ impl ToolRegistry {
                 tools: HashMap::new(),
                 bundles: HashMap::new(),
                 allowlist: None,
+                agent_package: None,
                 config_resolver: None,
                 secret_resolver: None,
             }),
@@ -2528,6 +2533,12 @@ impl ToolRegistry {
         let mut inner = self.inner.lock().unwrap();
         inner.allowlist = Some(parsed);
         Ok(())
+    }
+
+    /// Bind the Agent Package this registry serves, surfaced to tools on every session.
+    pub fn set_agent_package(&self, agent_package: AgentPackageName) {
+        let mut inner = self.inner.lock().unwrap();
+        inner.agent_package = Some(agent_package);
     }
 
     pub fn clear_allowlist(&self) {
@@ -2938,7 +2949,7 @@ impl ToolRegistry {
         let session_id = ToolSessionId::random();
 
         let result = async {
-            let (metadata, handler, secret_resolver) = {
+            let (metadata, handler, secret_resolver, agent_package) = {
                 let inner = self.inner.lock().unwrap();
                 let (metadata, handler) = inner.tools.get(&parsed).ok_or_else(|| {
                     BamlRtError::FunctionNotFound(format!("Tool '{}' not found", parsed))
@@ -2956,6 +2967,7 @@ impl ToolRegistry {
                     metadata.clone(),
                     handler.clone(),
                     inner.secret_resolver.clone(),
+                    inner.agent_package.clone(),
                 )
             };
 
@@ -2985,6 +2997,7 @@ impl ToolRegistry {
                 tool_name: metadata.name.clone(),
                 context_id: context_id.clone(),
                 agent_id: agent_id.clone(),
+                agent_package,
                 config,
                 config_version,
                 secrets: ToolSecrets::scoped(secret_resolver, &metadata.secret_requests),
@@ -4132,6 +4145,7 @@ pub mod test_support {
     /// Build a minimal [`ToolSessionContext`] for direct `BamlTool::execute` calls in tests.
     pub fn tool_session_context(tool_name: &ToolName) -> ToolSessionContext {
         ToolSessionContext {
+            agent_package: None,
             session_id: ToolSessionId::random(),
             tool_name: tool_name.clone(),
             context_id: ContextId::new(1, 1),

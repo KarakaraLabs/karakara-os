@@ -333,6 +333,15 @@ impl AgentPackage {
             )
             .await?;
 
+        match baml_rt_core::AgentPackageName::parse(&self.manifest.name) {
+            Some(agent_package) => runtime_manager.set_tool_agent_package(agent_package),
+            None => warn!(
+                agent = %self.manifest.name,
+                "manifest name is not a valid agent package name; \
+                 tools that need the caller's package (system/emit_event) will fail"
+            ),
+        }
+
         info!(
             agent = %self.manifest.name,
             manifest_tool_count = manifest_tool_names.len(),
