@@ -50,7 +50,7 @@ jobs:
           while IFS= read -r f; do
             [ -z "$f" ] && continue
             case "$f" in
-              CLAUDE.md|docs/README.md|docs/reference/*|docs/runbooks/*) ;;
+              AGENTS.md|docs/README.md|docs/reference/*|docs/runbooks/*) ;;
               *) NON_DOC_ONLY=1; break ;;
             esac
           done <<< "$CHANGED_FILES"
@@ -103,16 +103,16 @@ jobs:
           HELM_DIFF=$(git diff HEAD^1..HEAD -- operations/deployment/helm/karakara-os/ 2>/dev/null) || true
           [ -z "$HELM_DIFF" ] && HELM_DIFF="No changes"
 
-          CLAUDE_DIFF=$(git diff HEAD^1..HEAD -- CLAUDE.md 2>/dev/null) || true
-          [ -z "$CLAUDE_DIFF" ] && CLAUDE_DIFF="None"
+          AGENTS_DIFF=$(git diff HEAD^1..HEAD -- AGENTS.md 2>/dev/null) || true
+          [ -z "$AGENTS_DIFF" ] && AGENTS_DIFF="None"
 
-          CURRENT_CLAUDE=$(cat CLAUDE.md)
+          CURRENT_AGENTS=$(cat AGENTS.md)
 
           cat > /tmp/system_prompt.txt << 'SYSPROMPT'
           You maintain Karakara OS documentation after merges to main.
 
           Responsibilities (ONLY these paths):
-          - CLAUDE.md — slim pointer hub (~100 lines max): build commands, doc map entry, crate one-liners. Never restore long architecture prose (defer to README.md and docs/README.md).
+          - AGENTS.md — slim pointer hub: build commands, doc map entry, crate one-liners. Never restore long architecture prose (defer to README.md and docs/README.md).
           - docs/reference/** — factual system-as-is reference
           - docs/runbooks/** — install, demo, ops steps
 
@@ -125,7 +125,7 @@ jobs:
           - crates/baml-rt-mcp/**, repository MCP routes → docs/reference/karakara-mcp-support.md
           - **/metrics.rs, effect_metrics.rs → docs/reference/metrics-inventory.md
           - operations/deployment/helm/karakara-os/** → docs/runbooks/k8s-pilot-operator-guide.md
-          - New top-level crate dir → CLAUDE.md crate table (+ docs/README.md if needed)
+          - New top-level crate dir → AGENTS.md crate table (+ docs/README.md if needed)
 
           Canonical facts to preserve:
           - A2A SSE on POST .../a2a only (no /a2a/sse route)
@@ -135,7 +135,7 @@ jobs:
 
           Output format:
           - JSON object mapping relative file paths to full file contents for ONLY changed files, e.g.
-            {"CLAUDE.md":"...", "docs/reference/agent-runner.md":"..."}
+            {"AGENTS.md":"...", "docs/reference/agent-runner.md":"..."}
           - If no updates needed, output exactly: NO_CHANGES_NEEDED
           - Output ONLY that JSON object or NO_CHANGES_NEEDED — no preamble, no markdown fences, no commentary.
           SYSPROMPT
@@ -148,8 +148,8 @@ jobs:
             printf 'API/runner/CLI changes\n\n%s\n\n' "$API_DIFF"
             printf 'Metrics changes\n\n%s\n\n' "$METRICS_DIFF"
             printf 'Helm changes\n\n%s\n\n' "$HELM_DIFF"
-            printf 'Direct CLAUDE.md edits in this merge\n\n%s\n\n' "$CLAUDE_DIFF"
-            printf 'Current CLAUDE.md\n\n%s\n' "$CURRENT_CLAUDE"
+            printf 'Direct AGENTS.md edits in this merge\n\n%s\n\n' "$AGENTS_DIFF"
+            printf 'Current AGENTS.md\n\n%s\n' "$CURRENT_AGENTS"
           } > /tmp/user_message.txt
 
           jq -n \
@@ -214,7 +214,7 @@ jobs:
           while IFS= read -r path; do
             [ -z "$path" ] && continue
             case "$path" in
-              CLAUDE.md|docs/reference/*|docs/runbooks/*) ;;
+              AGENTS.md|docs/reference/*|docs/runbooks/*) ;;
               *)
                 echo "::error::Refusing to write disallowed path: $path"
                 exit 1
@@ -250,14 +250,14 @@ jobs:
             echo "::notice::Updating existing PR #${EXISTING_PR} on branch ${EXISTING_BRANCH}"
             git fetch origin "$EXISTING_BRANCH" 2>/dev/null || true
             git checkout -B "$EXISTING_BRANCH" HEAD
-            git add CLAUDE.md docs/reference docs/runbooks
+            git add AGENTS.md docs/reference docs/runbooks
             git commit -m "docs: sync reference docs with ${COMMIT_SHA:0:7}"
             git push origin "$EXISTING_BRANCH" --force-with-lease
           else
             BRANCH_NAME="auto/doc-sync-${SHA_SHORT}"
             echo "::notice::Creating branch ${BRANCH_NAME}"
             git checkout -b "$BRANCH_NAME"
-            git add CLAUDE.md docs/reference docs/runbooks
+            git add AGENTS.md docs/reference docs/runbooks
             git commit -m "docs: sync reference docs with ${COMMIT_SHA:0:7}"
             git push origin "$BRANCH_NAME"
 

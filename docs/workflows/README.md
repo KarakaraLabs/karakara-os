@@ -65,7 +65,7 @@ All active workflows share a unified architectural pattern: structured header do
      - **Trusted lane (`nextest`):** Targets `arc-runner-set`, generates `fnox.toml` from repository secrets (`OPENROUTER_API_KEY`, etc.), runs `cargo +nightly fmt --check`, `cargo clippy`, and `cargo nextest run` with `CI_FEATURES_TRUSTED` (includes `llm-tests`).
      - **Untrusted lane (`nextest-untrusted`):** Targets free `ubuntu-latest` for fork PRs without secrets using `CI_FEATURES_UNTRUSTED` (omits `llm-tests`).
 6. **[`claude-md-sync.yml`](../../.github/workflows/claude-md-sync.yml) (`Doc Sync`):**
-   - Calls OpenRouter (`anthropic/claude-sonnet-4` via `OPENROUTER_API_KEY`) on `arc-runner-set` after merges to `main` to propose updates to `CLAUDE.md`, `docs/reference/**`, and `docs/runbooks/**` via an `auto/doc-sync-<sha>` PR.
+   - Calls OpenRouter (`anthropic/claude-sonnet-4` via `OPENROUTER_API_KEY`) on `arc-runner-set` after merges to `main` to propose updates to `AGENTS.md`, `docs/reference/**`, and `docs/runbooks/**` via an `auto/doc-sync-<sha>` PR.
 
 *(Note: `k8s-pilot-validation.yml` was retired under Issue `#44` when the local k3d/Argo CD pilot harness was pruned; cluster-free Helm probe rendering runs via `./scripts/test-helm-runner-probes.sh` / `just helm-probe-check`.)*
 
