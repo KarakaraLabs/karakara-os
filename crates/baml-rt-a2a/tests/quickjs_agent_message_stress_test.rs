@@ -17,7 +17,7 @@
 //!
 //! Env:
 //! - `QUICKJS_STRESS_N` — concurrent streams (default `8`).
-//! - `QUICKJS_STRESS_YIELDS` — `__chat_yield` iterations per stream before `final` (default `8`).
+//! - `QUICKJS_STRESS_YIELDS` — `host.yield` iterations per stream before `final` (default `8`).
 
 use std::time::{Duration, Instant};
 
@@ -30,14 +30,14 @@ use tokio::time::timeout;
 
 /// Same shape as `quickjs_invoker_send_requirement_test` (known-good on minimal agent).
 const STRESS_ON_CHAT: &str = r#"
-globalThis.onChatMessage = async function(message) {
+globalThis.onChatMessage = async function(message, host) {
     const text = (message && message.parts && message.parts[0] && message.parts[0].text) || "";
     const match = /^stress:(\d+)$/.exec(text);
     const n = match ? parseInt(match[1], 10) : 8;
     for (let i = 0; i < n; i++) {
-        __chat_yield({ message: { parts: [{ text: "s-" + i }] } });
+        host.yield({ message: { parts: [{ text: "s-" + i }] } });
     }
-    __chat_yield({ final: true });
+    host.yield({ final: true });
 };
 "#;
 

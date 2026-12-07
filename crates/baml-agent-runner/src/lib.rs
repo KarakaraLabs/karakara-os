@@ -1236,9 +1236,9 @@ mod tests {
             .await
             .expect("in-memory store for test agent");
         let code = r#"
-globalThis.onChatMessage = async function(_message) {
-  __chat_yield({ message: { parts: [{ text: "ok" }] } });
-  __chat_yield({ final: true });
+globalThis.onChatMessage = async function(_message, host) {
+  host.yield({ message: { parts: [{ text: "ok" }] } });
+  host.yield({ final: true });
 };
 "#;
         baml_rt_a2a::A2aAgent::builder()
@@ -1664,7 +1664,7 @@ globalThis.onChatMessage = async function(_message) {
     async fn build_dispatch_test_agent() -> baml_rt_a2a::A2aAgent {
         build_dispatch_test_agent_with(
             r#"
-globalThis.onDispatch = async function(_request) {
+globalThis.onDispatch = async function(_request, host) {
   return { accepted: true, detail: "ran" };
 };
 "#,
@@ -1734,7 +1734,7 @@ globalThis.onDispatch = async function(_request) {
             test_deployment_state().await,
         );
         let agent = build_dispatch_test_agent_with(
-            "globalThis.onDispatch = function(_request) { return new Promise(() => {}); };",
+            "globalThis.onDispatch = function(_request, host) { return new Promise(() => {}); };",
         )
         .await;
         let route_key = register_test_agent(
@@ -2782,8 +2782,7 @@ globalThis.onDispatch = async function(_request) {
             flate2::Compression::default(),
         ));
         let manifest = json!({ "name": name, "version": "1", "entry_point": "dist/index.js" });
-        let js =
-            "globalThis.onChatMessage = async function(_m) { __chat_yield({ final: true }); };\n";
+        let js = "globalThis.onChatMessage = async function(_m, host) { host.yield({ final: true }); };\n";
         let files: [(&str, Vec<u8>); 4] = [
             ("manifest.json", manifest.to_string().into_bytes()),
             ("src/index.ts", js.as_bytes().to_vec()),

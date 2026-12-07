@@ -4,6 +4,7 @@
  * Sequenced like slack-agent `runSlackStructuredPlan` / how-to-write-agents §3.6.
  */
 import type {
+  HostInvocation,
   ClickUpInput,
   ClickUpIntent,
   ClickUpItem,
@@ -562,8 +563,8 @@ function statusKey(value: string): string {
   return value.toLocaleLowerCase().replace(/[^a-z0-9]+/g, "");
 }
 
-async function callClickUp(input: ClickUpInput): Promise<ClickUpOutput> {
-  const session = await openToolSession("support/clickup");
+async function callClickUp(host: HostInvocation, input: ClickUpInput): Promise<ClickUpOutput> {
+  const session = await host.openToolSession("support/clickup");
   try {
     await session.send(input);
     for (let reads = 0; reads < 8; reads++) {
@@ -608,6 +609,7 @@ function exactItem(
 }
 
 async function chooseDiscoveryItem(
+  host: HostInvocation,
   stage: "team" | "space" | "list",
   intent: ClickUpPriorityIntent,
   candidates: ClickUpItem[],
@@ -625,7 +627,7 @@ async function chooseDiscoveryItem(
     ...itemCriteria(candidates),
     none: "No candidate clearly matches the user goal",
   };
-  const outcome = await invokeTool("typesafe/system_one", {
+  const outcome = await host.invokeTool("typesafe/system_one", {
     state: {
       user_goal: intent.intent,
       scope_hint: intent.scope_hint ?? null,
@@ -695,8 +697,8 @@ async function mapWithConcurrency<T, R>(
 const CLICKUP_FANOUT_CONCURRENCY = 4;
 
 /** Every list reachable through teams and spaces. A hint is applied before the list safety gate. */
-async function collectAllLists(scopeHint: string | null = null): Promise<ClickUpItem[]> {
-  const teams = (await callClickUp({})).items ?? [];
+async function collectAllLists(host: HostInvocation, scopeHint: string | null = null): Promise<ClickUpItem[]> {
+  const teams = (await callClickUp(host, {})).items ?? [];
   if (teams.length > MAX_ALL_TEAMS && !scopeHint) {
     throw new Error(
       "There are too many teams to search safely. Name a workspace, space, or list.",
@@ -705,7 +707,7 @@ async function collectAllLists(scopeHint: string | null = null): Promise<ClickUp
 
   const spaces = (
     await mapWithConcurrency(teams, CLICKUP_FANOUT_CONCURRENCY, async (team) =>
-      (await callClickUp({ team_id: team.id })).items ?? [],
+      (await callClickUp(host, { team_id: team.id })).items ?? [],
     )
   ).flat();
   if (spaces.length > MAX_ALL_SPACES && !scopeHint) {
@@ -716,7 +718,7 @@ async function collectAllLists(scopeHint: string | null = null): Promise<ClickUp
 
   const lists = (
     await mapWithConcurrency(spaces, CLICKUP_FANOUT_CONCURRENCY, async (space) =>
-      (await callClickUp({ space_id: space.id })).items ?? [],
+      (await callClickUp(host, { space_id: space.id })).items ?? [],
     )
   ).flat();
   const hintMatches = scopeHint ? matchingLists(lists, scopeHint) : [];
@@ -730,13 +732,14 @@ async function collectAllLists(scopeHint: string | null = null): Promise<ClickUp
 }
 
 async function collectAllTasks(
+  host: HostInvocation,
   limits: TraversalLimits = PRIORITY_TRAVERSAL,
 ): Promise<ClickUpTaskSummary[]> {
-  const lists = await collectAllLists();
+  const lists = await collectAllLists(host);
   const taskPages = await mapWithConcurrency(
     lists,
     CLICKUP_FANOUT_CONCURRENCY,
-    async (list) => (await callClickUp({ list_id: list.id })).tasks ?? [],
+    async (list) => (await callClickUp(host, { list_id: list.id })).tasks ?? [],
   );
   const tasks = taskPages.flat();
   if (tasks.length > limits.maxTasks) {
@@ -748,38 +751,43 @@ async function collectAllTasks(
 }
 
 async function collectScopedTasks(
+  host: HostInvocation,
   intent: ClickUpPriorityIntent,
   limits: TraversalLimits = PRIORITY_TRAVERSAL,
 ): Promise<ClickUpTaskSummary[]> {
-  if (intent.scope === "all_accessible") return collectAllTasks(limits);
+  if (intent.scope === "all_accessible") return collectAllTasks(host, limits);
 
   const team = await chooseDiscoveryItem(
+    host,
     "team",
     intent,
-    (await callClickUp({})).items ?? [],
+    (await callClickUp(host, {})).items ?? [],
   );
   if (team === null)
     throw new Error(
       "I could not identify one workspace. Name the team, space, or list.",
     );
   const space = await chooseDiscoveryItem(
+    host,
     "space",
     intent,
-    (await callClickUp({ team_id: team.id })).items ?? [],
+    (await callClickUp(host, { team_id: team.id })).items ?? [],
   );
   if (space === null)
     throw new Error("I could not identify one space. Name the space or list.");
   const list = await chooseDiscoveryItem(
+    host,
     "list",
     intent,
-    (await callClickUp({ space_id: space.id })).items ?? [],
+    (await callClickUp(host, { space_id: space.id })).items ?? [],
   );
   if (list === null)
     throw new Error("I could not identify one list. Name the list.");
-  return (await callClickUp({ list_id: list.id })).tasks ?? [];
+  return (await callClickUp(host, { list_id: list.id })).tasks ?? [];
 }
 
 async function prioritizeTasks(
+  host: HostInvocation,
   intent: ClickUpPriorityIntent,
   tasks: ClickUpTaskSummary[],
   scopeNote: string | null = null,
@@ -818,7 +826,7 @@ async function prioritizeTasks(
     candidates.map((task) => [task.id, taskState(task)]),
   );
   criteria.none = "The task records do not support a recommendation.";
-  const outcome = await invokeTool("typesafe/system_one", {
+  const outcome = await host.invokeTool("typesafe/system_one", {
     state: {
       // The scope note tells Jev which set the user is looking at, so it can prefer a task outside
       // that set when the records justify it instead of hedging.
@@ -931,14 +939,12 @@ export function describePriorityAbstain(
  * and formats the response; TypeScript owns ClickUp traversal and Jev policy.
  */
 export async function runClickUpPriorityWorkflow(
+  host: HostInvocation,
   intent: ClickUpPriorityIntent,
   scopeNote: string | null = null,
 ): Promise<SessionResult> {
   const prioritySlug = slugGoal(intent.intent);
-  const executionSession =
-    typeof openA2aExecutionSession === "function"
-      ? await openA2aExecutionSession(`clickup-priority-${prioritySlug}`)
-      : null;
+  const executionSession = await host.openA2aExecutionSession();
   const intentId = `intent-clickup-priority-${prioritySlug}`;
   const intentPhase = executionSession
     ? await executionSession.submitIntent({
@@ -978,11 +984,11 @@ export async function runClickUpPriorityWorkflow(
 
   try {
     await executable?.startStep?.("discover-clickup-scope");
-    const tasks = await collectScopedTasks(intent);
+    const tasks = await collectScopedTasks(host, intent);
     await executable?.completeStep?.("discover-clickup-scope");
 
     await executable?.startStep?.("evaluate-priority");
-    const decision = await prioritizeTasks(intent, tasks, scopeNote);
+    const decision = await prioritizeTasks(host, intent, tasks, scopeNote);
     await executable?.completeStep?.("evaluate-priority");
 
     if (decision.outcome === "abstain") {
@@ -1000,7 +1006,7 @@ export async function runClickUpPriorityWorkflow(
     }
 
     await executable?.startStep?.("format-priority-result");
-    const formatted = await FormatClickUpPrioritization({
+    const formatted = await host.baml.FormatClickUpPrioritization({
       intent: intent.intent,
       decision_json: JSON.stringify(decision),
     });
@@ -1034,16 +1040,14 @@ export async function runClickUpPriorityWorkflow(
  * a step-scoped executor stops after navigation and reports "no tasks".
  */
 export async function runClickUpTaskQueryWorkflow(
+  host: HostInvocation,
   intent: ClickUpIntent,
 ): Promise<SessionResult> {
   const action = intent.action === "count_tasks" ? "count_tasks" : "list_tasks";
   const filters = taskFiltersFromIntent(intent);
   const querySlug = slugGoal(intent.intent);
 
-  const executionSession =
-    typeof openA2aExecutionSession === "function"
-      ? await openA2aExecutionSession(`clickup-query-${querySlug}`)
-      : null;
+  const executionSession = await host.openA2aExecutionSession();
   const intentId = `intent-clickup-query-${querySlug}`;
   const intentPhase = executionSession
     ? await executionSession.submitIntent({
@@ -1087,7 +1091,7 @@ export async function runClickUpTaskQueryWorkflow(
   let tasks: ClickUpTaskSummary[];
   try {
     await executable?.startStep?.("discover-clickup-scope");
-    tasks = await collectScopedTasksForRead(intent, filters);
+    tasks = await collectScopedTasksForRead(host, intent, filters);
     await executable?.completeStep?.("discover-clickup-scope");
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
@@ -1140,13 +1144,11 @@ type UpdateOutcome =
  * ReAct loop — the model is not on this path at all.
  */
 export async function runClickUpWriteWorkflow(
+  host: HostInvocation,
   spec: ClickUpUpdateSpec,
 ): Promise<SessionResult> {
   const slug = slugGoal(spec.intent);
-  const executionSession =
-    typeof openA2aExecutionSession === "function"
-      ? await openA2aExecutionSession(`clickup-update-${slug}`)
-      : null;
+  const executionSession = await host.openA2aExecutionSession();
   const intentId = `intent-clickup-update-${slug}`;
   const intentPhase = executionSession
     ? await executionSession.submitIntent({ intentId, description: spec.intent })
@@ -1182,7 +1184,7 @@ export async function runClickUpWriteWorkflow(
 
   try {
     await executable?.startStep?.("resolve-update-targets");
-    const resolution = await resolveWriteTargets(spec, "update");
+    const resolution = await resolveWriteTargets(host, spec, "update");
     await executable?.completeStep?.("resolve-update-targets");
 
     // Nothing matched, or the filter was too broad to apply without an id: answer deterministically
@@ -1200,7 +1202,7 @@ export async function runClickUpWriteWorkflow(
     const outcomes: UpdateOutcome[] = [];
     for (const task of resolution.targets) {
       try {
-        outcomes.push(await applyTaskUpdate(task, spec));
+        outcomes.push(await applyTaskUpdate(host, task, spec));
       } catch (error) {
         outcomes.push({
           kind: "failed",
@@ -1233,6 +1235,7 @@ type UpdateResolution =
 
 /** Resolve the tasks a write applies to: exact id, or typed-filter selection over the scope. */
 async function resolveWriteTargets(
+  host: HostInvocation,
   spec: Pick<ClickUpUpdateSpec, "intent" | "task_id" | "filters" | "scope_hint">,
   verb: "update" | "delete",
 ): Promise<UpdateResolution> {
@@ -1244,7 +1247,7 @@ async function resolveWriteTargets(
   }
 
   if (spec.task_id) {
-    const out = await callClickUp({ task_id: spec.task_id });
+    const out = await callClickUp(host, { task_id: spec.task_id });
     const task = (out.tasks ?? [])[0];
     if (!task) {
       return {
@@ -1263,7 +1266,7 @@ async function resolveWriteTargets(
     status_filter: null,
     statuses: null,
   };
-  const scopeTasks = await collectScopedTasks(scopeIntent, READ_TRAVERSAL);
+  const scopeTasks = await collectScopedTasks(host, scopeIntent, READ_TRAVERSAL);
   const { matching, statusMiss } = applyWriteTaskFilters(scopeTasks, spec.filters);
 
   if (matching.length === 0) {
@@ -1371,6 +1374,7 @@ type DeleteResolution =
 
 /** Resolve a delete to exactly one task. Unlike an update, a delete never applies to a bulk match. */
 async function resolveDeleteTarget(
+  host: HostInvocation,
   spec: ClickUpDeleteSpec,
 ): Promise<DeleteResolution> {
   if (!spec.task_id && !spec.filters.text) {
@@ -1379,7 +1383,7 @@ async function resolveDeleteTarget(
       message: "Tell me the name or id of the single ClickUp task to delete; I did not delete anything.",
     };
   }
-  const resolution = await resolveWriteTargets(spec, "delete");
+  const resolution = await resolveWriteTargets(host, spec, "delete");
   if (resolution.kind === "message") return resolution;
   if (resolution.targets.length > 1) {
     return {
@@ -1398,14 +1402,12 @@ async function resolveDeleteTarget(
  * until the user responds and returns their text.
  */
 export async function runClickUpDeleteWorkflow(
+  host: HostInvocation,
   spec: ClickUpDeleteSpec,
   awaitReply: (prompt: string) => Promise<string>,
 ): Promise<SessionResult> {
   const slug = slugGoal(spec.intent);
-  const executionSession =
-    typeof openA2aExecutionSession === "function"
-      ? await openA2aExecutionSession(`clickup-delete-${slug}`)
-      : null;
+  const executionSession = await host.openA2aExecutionSession();
   const intentId = `intent-clickup-delete-${slug}`;
   const intentPhase = executionSession
     ? await executionSession.submitIntent({ intentId, description: spec.intent })
@@ -1452,7 +1454,7 @@ export async function runClickUpDeleteWorkflow(
 
   try {
     await executable?.startStep?.("resolve-delete-target");
-    const resolution = await resolveDeleteTarget(spec);
+    const resolution = await resolveDeleteTarget(host, spec);
     await executable?.completeStep?.("resolve-delete-target");
     if (resolution.kind === "message") {
       return await finishWithoutDeleting(
@@ -1476,7 +1478,7 @@ export async function runClickUpDeleteWorkflow(
     }
 
     await executable?.startStep?.("apply-delete");
-    await callClickUp({ task_id: task.id, confirm_delete: true });
+    await callClickUp(host, { task_id: task.id, confirm_delete: true });
     await executable?.completeStep?.("apply-delete");
     await executable?.finish?.();
     return { message: textReply(`Deleted task ${task.id} (${task.name}).`) };
@@ -1628,14 +1630,12 @@ export function cleanNameList(values: unknown): string[] {
  * is worse than a question.
  */
 export async function runClickUpCreateWorkflow(
+  host: HostInvocation,
   spec: ClickUpCreateSpec,
   awaitReply: (prompt: string) => Promise<string>,
 ): Promise<SessionResult> {
   const slug = slugGoal(spec.intent);
-  const executionSession =
-    typeof openA2aExecutionSession === "function"
-      ? await openA2aExecutionSession(`clickup-create-${slug}`)
-      : null;
+  const executionSession = await host.openA2aExecutionSession();
   const intentId = `intent-clickup-create-${slug}`;
   const intentPhase = executionSession
     ? await executionSession.submitIntent({ intentId, description: spec.intent })
@@ -1662,7 +1662,7 @@ export async function runClickUpCreateWorkflow(
 
   try {
     await executable?.startStep?.("resolve-list");
-    const lists = await collectAllLists(spec.scope_hint);
+    const lists = await collectAllLists(host, spec.scope_hint);
     if (lists.length === 0) {
       return await finishWithoutCreating(
         `I found no ClickUp lists to put "${spec.name}" in, so I did not create it.`,
@@ -1676,7 +1676,7 @@ export async function runClickUpCreateWorkflow(
     await executable?.completeStep?.("resolve-list");
 
     await executable?.startStep?.("create-task");
-    const out = await callClickUp({
+    const out = await callClickUp(host, {
       list_id: list.id,
       name: spec.name,
       ...(spec.description !== null ? { description: spec.description } : {}),
@@ -1733,14 +1733,12 @@ export function clickUpMultiCreateSpecFromIntent(
  * attempts, each reported, and a shared description/priority applies to all.
  */
 export async function runClickUpMultiCreateWorkflow(
+  host: HostInvocation,
   spec: ClickUpMultiCreateSpec,
   awaitReply: (prompt: string) => Promise<string>,
 ): Promise<SessionResult> {
   const slug = slugGoal(spec.intent);
-  const executionSession =
-    typeof openA2aExecutionSession === "function"
-      ? await openA2aExecutionSession(`clickup-create-many-${slug}`)
-      : null;
+  const executionSession = await host.openA2aExecutionSession();
   const intentId = `intent-clickup-create-many-${slug}`;
   const intentPhase = executionSession
     ? await executionSession.submitIntent({ intentId, description: spec.intent })
@@ -1766,7 +1764,7 @@ export async function runClickUpMultiCreateWorkflow(
 
   try {
     await executable?.startStep?.("resolve-list");
-    const lists = await collectAllLists(spec.scope_hint);
+    const lists = await collectAllLists(host, spec.scope_hint);
     if (lists.length === 0) {
       return await finishWithoutCreating(
         `I found no ClickUp lists to create ${spec.names.length} task(s) in, so I created nothing.`,
@@ -1784,7 +1782,7 @@ export async function runClickUpMultiCreateWorkflow(
     const failed: string[] = [];
     for (const name of spec.names) {
       try {
-        const out = await callClickUp({
+        const out = await callClickUp(host, {
           list_id: list.id,
           name,
           ...(spec.description !== null ? { description: spec.description } : {}),
@@ -1819,6 +1817,7 @@ export async function runClickUpMultiCreateWorkflow(
 
 /** Apply the spec's change to one task, skipping a status write that is already satisfied. */
 async function applyTaskUpdate(
+  host: HostInvocation,
   task: ClickUpTaskSummary,
   spec: ClickUpUpdateSpec,
 ): Promise<UpdateOutcome> {
@@ -1842,7 +1841,7 @@ async function applyTaskUpdate(
     input.priority = PRIORITY_TO_NUMBER[spec.target_priority];
   }
 
-  const out = await callClickUp(input);
+  const out = await callClickUp(host, input);
   const updated = (out.tasks ?? [])[0] ?? task;
   return { kind: "updated", task: updated };
 }
@@ -1888,6 +1887,7 @@ function renderUpdateConfirmation(
  * does not contain can be reported against the statuses that do exist, instead of coming back empty.
  */
 async function collectScopedTasksForRead(
+  host: HostInvocation,
   intent: ClickUpIntent,
   _filters: ClickUpTaskFilters,
 ): Promise<ClickUpTaskSummary[]> {
@@ -1899,7 +1899,7 @@ async function collectScopedTasksForRead(
     status_filter: null,
     statuses: null,
   };
-  return collectScopedTasks(scopeIntent, READ_TRAVERSAL);
+  return collectScopedTasks(host, scopeIntent, READ_TRAVERSAL);
 }
 
 /**
@@ -2087,13 +2087,11 @@ export function clickUpMultiDeleteSpecFromIntent(
  * the wrong task). Every resolved task is deleted in one pass and the outcome of each is reported.
  */
 export async function runClickUpMultiDeleteWorkflow(
+  host: HostInvocation,
   spec: ClickUpMultiDeleteSpec,
 ): Promise<SessionResult> {
   const slug = slugGoal(spec.intent);
-  const executionSession =
-    typeof openA2aExecutionSession === "function"
-      ? await openA2aExecutionSession(`clickup-delete-many-${slug}`)
-      : null;
+  const executionSession = await host.openA2aExecutionSession();
   const intentId = `intent-clickup-delete-many-${slug}`;
   const intentPhase = executionSession
     ? await executionSession.submitIntent({ intentId, description: spec.intent })
@@ -2116,7 +2114,7 @@ export async function runClickUpMultiDeleteWorkflow(
     const ambiguous: string[] = [];
 
     for (const id of spec.task_ids) {
-      const out = await callClickUp({ task_id: id });
+      const out = await callClickUp(host, { task_id: id });
       const task = (out.tasks ?? [])[0];
       if (task) targets.push(task);
       else notFound.push(`id ${id}`);
@@ -2131,7 +2129,7 @@ export async function runClickUpMultiDeleteWorkflow(
         status_filter: null,
         statuses: null,
       };
-      const scopeTasks = await collectScopedTasks(scopeIntent, READ_TRAVERSAL);
+      const scopeTasks = await collectScopedTasks(host, scopeIntent, READ_TRAVERSAL);
       for (const name of spec.names) {
         const wanted = name.trim().toLocaleLowerCase();
         const exact = scopeTasks.filter((task) => task.name.trim().toLocaleLowerCase() === wanted);
@@ -2150,7 +2148,7 @@ export async function runClickUpMultiDeleteWorkflow(
     const failed: string[] = [];
     for (const task of unique) {
       try {
-        await callClickUp({ task_id: task.id, confirm_delete: true });
+        await callClickUp(host, { task_id: task.id, confirm_delete: true });
         deleted.push(`${task.name} (id: ${task.id})`);
       } catch (error) {
         failed.push(`${task.name} (id: ${task.id}): ${error instanceof Error ? error.message : String(error)}`);
@@ -2393,6 +2391,7 @@ function escapeTableCell(value: string): string {
  * Call from chat (`index.ts`) or dispatch (`withTask` + unit-scoped session label).
  */
 export async function runClickUpStructuredPlan(
+  host: HostInvocation,
   sessionLabel: string,
   structured: ClickUpStructuredPlan,
   validatedIntent: string,
@@ -2402,10 +2401,7 @@ export async function runClickUpStructuredPlan(
   const goal = structured.objective.trim() || validatedIntent;
   const intentSlug = slugGoal(structured.intent_description || goal);
 
-  const executionSession =
-    typeof openA2aExecutionSession === "function"
-      ? await openA2aExecutionSession(sessionLabel)
-      : null;
+  const executionSession = await host.openA2aExecutionSession();
   const intentId = "intent-clickup-" + intentSlug;
   const intentPhase = executionSession
     ? await executionSession.submitIntent({
@@ -2440,7 +2436,7 @@ export async function runClickUpStructuredPlan(
       if (executable) await executable.startStep?.(stepId);
 
       if (pkg === PKG_CLICKUP_EXECUTE) {
-        const run = await runGeneratedStepExecutor(
+        const run = await host.runGeneratedStepExecutor(
           "ChooseClickUpAction",
           {
             goal,

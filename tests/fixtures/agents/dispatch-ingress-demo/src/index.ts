@@ -88,9 +88,9 @@ async function onIngressDispatch(ctx: DispatchRunContext): Promise<HostDispatchA
   const seenKeys: string[] = [];
   try {
     for (const unit of units) {
-      await ctx.withTask({ unitKey: unit.unitKey, records: unit.records }, async () => {
+      await ctx.withTask({ unitKey: unit.unitKey, records: unit.records }, async (unitCtx) => {
         seenKeys.push(unit.unitKey);
-        const classified = await ClassifyIngressUnit({});
+        const classified = await unitCtx.baml.ClassifyIngressUnit({});
         if (isIngressNotRelevant(classified)) {
           return;
         }

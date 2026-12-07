@@ -91,13 +91,13 @@ export interface SupportCalculateSessionPlan { step: SupportCalculateOpenStep | 
  }
 
 
-/** BAML functions: call these from your agent (e.g. await MyFunction(args)). Declared in global scope so they are visible when this file is used as a module. */
+/** BAML functions: call these through the invocation your entrypoint receives (e.g. await ctx.baml.MyFunction(args)), so the call belongs to that invocation. */
 
-declare global {
+export interface BamlFunctions {
 
-declare function ChooseCalcTool(args: { user_message: string; session_context: SessionContext | null } & { __baml_invocation_token?: string }): Promise<SupportCalculateSessionPlan>;
+ChooseCalcTool(args: { user_message: string; session_context: SessionContext | null }): Promise<SupportCalculateSessionPlan>;
 
-declare function ChooseCalcToolStream(args: { user_message: string } & { __baml_invocation_token?: string }): Promise<string>;
+ChooseCalcToolStream(args: { user_message: string }): Promise<string>;
 
 }
 
@@ -157,7 +157,7 @@ export type JsonPrimitive = string | number | boolean | null;
 export type JsonObject = { [key: string]: JsonValue };
 export type JsonArray = JsonValue[];
 export type JsonValue = JsonPrimitive | JsonObject | JsonArray;
-/** A chunk emitted via __chat_yield. Must be a JSON-serializable object following A2A wire format. */
+/** A chunk emitted via `host.yield`. Must be a JSON-serializable object following A2A wire format. */
 export type YieldChunk =
   | { message: { parts: Part[]; role?: string; [key: string]: JsonValue | undefined }; [key: string]: JsonValue | undefined }
   | { task: { id?: string; contextId?: string; status?: { state?: A2aTaskState; [key: string]: JsonValue | undefined }; [key: string]: JsonValue | undefined }; [key: string]: JsonValue | undefined }
@@ -258,12 +258,12 @@ export interface A2aExecutionSessionExecutable {
 }
 /**
  * Bootstrap-generated: handler types. Incoming message (parts only; IDs/context are host-managed).
- * Session lifecycle: host invokes onChatMessage(message); agent uses session(message).run(...) to run work and emit outcomes.
+ * Session lifecycle: host invokes onChatMessage(message, host); agent uses session(message, host).run(...) to run work and emit outcomes.
  */
 export interface Part { text?: string; data?: JsonValue; [key: string]: JsonValue | undefined; }
 export interface Message {
   parts: Part[];
-  /** First text part. Present on messages from awaitInput(); for the initial message use session(message).text(). */
+  /** First text part. Present on messages from awaitInput(); for the initial message use session(message, host).text(). */
   text?(): string;
 }
 export type ChatMessage = Message;
@@ -305,7 +305,7 @@ export interface SessionEmitter {
   awaitInput(prompt?: string): Promise<ChatMessage>;
 }
 /**
- * Fluent session builder. Entrypoint for agent logic: session(message).run(async () => ...).
+ * Fluent session builder. Entrypoint for agent logic: session(message, host).run(async () => ...).
  * - .text() returns the first text part of the message (no manual extraction).
  * - .run(fn) runs fn(); if it returns { message }, runtime emits that and completed; if { error }, runtime emits failed.
  * - .run(emit => fn(emit)) receives an emitter for intermediate message/artifact/status and await-input suspension.
@@ -327,11 +327,32 @@ export interface SessionBuilder {
   run(fn: () => Promise<SessionResult>): Promise<void>;
 }
 /**
- * Context passed to the run entrypoint when using __chat_register({ run }).
- * The real entrypoint is run(ctx): you receive text, message, and emit; return SessionResult.
+ * BAML functions of this agent, bound to one invocation (`ctx.baml.MyFunction(args)`).
+ * Members are generated per agent.
  */
-export interface RunContext {
-  /** First text part of the message (same as session(message).text()). */
+export interface BamlFunctions {}
+/**
+ * Host calls that belong to one invocation of this agent: a chat turn, a dispatch,
+ * a `withTask` unit, or a JS tool call. The host passes it to every entrypoint, and it
+ * is the only way to reach the host: tool sessions, one-shot tools, BAML functions and
+ * execution sessions are recorded under this invocation's Context and Task. Pass it on
+ * to your own helpers. Tool and step-executor members are generated per agent.
+ */
+export interface HostInvocation {
+  /** BAML functions, run under this invocation. */
+  readonly baml: BamlFunctions;
+  /** Emit a stream chunk following A2A wire format on this invocation's stream. */
+  yield(chunk: YieldChunk): void;
+  /** Open an execution session (intent, plan, steps) for this invocation's Task. */
+  openA2aExecutionSession(): Promise<A2aExecutionSessionAwaitIntent>;
+}
+/**
+ * Context passed to the run entrypoint when using __chat_register({ run }).
+ * The real entrypoint is run(ctx): you receive text, message, emit and the host calls of
+ * this invocation; return SessionResult.
+ */
+export interface RunContext extends HostInvocation {
+  /** First text part of the message (same as session(message, host).text()). */
   text: string;
   /** Inbound message (parts, optional .text() from awaitInput). */
   message: ChatMessage;
@@ -379,11 +400,12 @@ export interface DispatchWorkUnit {
   readonly unitKey: string;
   readonly records: JsonObject[];
 }
-export interface DispatchUnitContext extends DispatchScopeIds {
+/** One `withTask` unit: its own invocation, so its host calls belong to the unit's Task. */
+export interface DispatchUnitContext extends DispatchScopeIds, HostInvocation {
   readonly unitKey: string;
   readonly unitHistoryRef: '#1';
 }
-export interface DispatchRunContext extends DispatchScopeIds {
+export interface DispatchRunContext extends DispatchScopeIds, HostInvocation {
   readonly request: HostDispatchRequest;
   readonly batch: HostSourceRecordsBatch;
   readonly pollHistoryRef: '#1';
@@ -400,10 +422,11 @@ export interface BamlAgent {
   /** Optional: run(ctx) is the entrypoint; runtime wraps it into onChatMessage. Prefer this over onChatMessage. */
   run?(ctx: RunContext): Promise<SessionResult>;
   /** Optional: raw handler when run is not used. */
-  onChatMessage?(message: ChatMessage): Promise<void>;
-  /** Optional: dispatch ingress handler (`ctx` from `dispatch(request).run`). */
+  onChatMessage?(message: ChatMessage, host: HostInvocation): Promise<void>;
+  /** Optional: dispatch ingress handler (`ctx` from `dispatch(request, host).run`). */
   onDispatch?(ctx: DispatchRunContext): Promise<HostDispatchAck>;
-  tools?: Record<string, (args: JsonObject) => Promise<JsonValue>>;
+  /** JS tools; `host` is the invocation the tool was called from. */
+  tools?: Record<string, (args: JsonObject, host: HostInvocation) => Promise<JsonValue>>;
 }
 declare global {
   /** Minimal console interface matching the QuickJS sandbox polyfill (log, info, warn, error, debug). */
@@ -421,19 +444,16 @@ declare global {
   type ChatMessage = Message;
   /**
    * First text part of a message. Use for any ChatMessage (e.g. from awaitInput).
-   * For the initial message you can also use session(message).text().
+   * For the initial message you can also use session(message, host).text().
    */
   function messageText(message: ChatMessage | null | undefined): string;
   /**
    * Start a session for this message. Use the returned builder to get .text(), then .run(async () => ...).
    * Legal transitions and emission are handled by the runtime; you only return success or error from run().
    */
-  function session(message: ChatMessage | null | undefined): SessionBuilder;
+  function session(message: ChatMessage | null | undefined, host: HostInvocation): SessionBuilder;
   function __chat_register(agent: BamlAgent): void;
-  /** Emit a stream chunk following A2A wire format. */
-  function __chat_yield(chunk: YieldChunk): void;
   function openA2aTaskSession<I = Record<string, unknown>>(token: string): Promise<A2aSessionAwaitingInput<I>>;
-  function openA2aExecutionSession(token: string): Promise<A2aExecutionSessionAwaitIntent>;
   /**
    * Extract typed messages from a HostDispatchRequest.
    * Returns the messages array cast to T[]; each element's schema matches message_type.
@@ -441,12 +461,8 @@ declare global {
   function extractDispatchMessages<T = JsonObject>(request: HostDispatchRequest): T[];
   /** Parse `host.source-records.v1` batch from dispatch `messages[0]`, or null. */
   function parseHostSourceRecordsBatch(request: HostDispatchRequest): HostSourceRecordsBatch | null;
-  /** Host dispatch DSL: `dispatch(request).run(ctx => …)`. */
-  function dispatch(request: HostDispatchRequest): DispatchSession;
-  /** Enter a forked unit task scope (host prelude); used by `withTask`. */
-  function __dispatch_enter_unit_task(unitKey: string, recordsJson: string): Promise<DispatchUnitContext>;
-  /** Exit the innermost unit task scope; used by `withTask`. */
-  function __dispatch_exit_unit_task(): Promise<null>;
+  /** Host dispatch DSL: `dispatch(request, host).run(ctx => …)`. */
+  function dispatch(request: HostDispatchRequest, host: HostInvocation): DispatchSession;
 }
 export type ErrorDisposition =
     | "host_retriable"
@@ -505,8 +521,8 @@ export type ToolOutcome<O> =
   | { status: "done"; result: O }
   | { status: "error"; error: ToolFailure };
 
-declare global {
-  function invokeTool<T extends OneShotToolName>(
+export interface HostInvocation {
+  invokeTool<T extends OneShotToolName>(
     toolName: T,
     input: ToolInput<T>
   ): Promise<ToolOutcome<ToolOutput<T>>>;
@@ -541,8 +557,8 @@ export interface ToolSession<I, O> {
   abort(reason?: string): Promise<void>;
 }
 
-declare global {
-  function openToolSession<T extends ToolName>(
+export interface HostInvocation {
+  openToolSession<T extends ToolName>(
     toolName: T,
     ...args: ToolOpenArgs<T>
   ): Promise<ToolSession<ToolInput<T>, ToolOutput<T>>>;
@@ -610,14 +626,14 @@ export type StepExecutorRunEnvelope<R = unknown> = { outcome: "completed", last:
 export type StepExecutorRunResult<R = unknown> = StepExecutorRunEnvelope<R>;
 
 export interface StepExecutorFunctionMap {
-  ChooseCalcTool: { args: Parameters<typeof ChooseCalcTool>[0] & StepExecutorStateInput; result: Awaited<ReturnType<typeof ChooseCalcTool>>; };
-  ChooseCalcTool__active__support_calculate: { args: Parameters<typeof ChooseCalcTool__active__support_calculate>[0] & StepExecutorStateInput; result: Awaited<ReturnType<typeof ChooseCalcTool__active__support_calculate>>; };
-  ChooseCalcTool__consume__support_calculate: { args: Parameters<typeof ChooseCalcTool__consume__support_calculate>[0] & StepExecutorStateInput; result: Awaited<ReturnType<typeof ChooseCalcTool__consume__support_calculate>>; };
-  ChooseCalcTool__entry: { args: Parameters<typeof ChooseCalcTool__entry>[0] & StepExecutorStateInput; result: Awaited<ReturnType<typeof ChooseCalcTool__entry>>; };
+  ChooseCalcTool: { args: Parameters<BamlFunctions["ChooseCalcTool"]>[0] & StepExecutorStateInput; result: Awaited<ReturnType<BamlFunctions["ChooseCalcTool"]>>; };
+  ChooseCalcTool__active__support_calculate: { args: Parameters<BamlFunctions["ChooseCalcTool__active__support_calculate"]>[0] & StepExecutorStateInput; result: Awaited<ReturnType<BamlFunctions["ChooseCalcTool__active__support_calculate"]>>; };
+  ChooseCalcTool__consume__support_calculate: { args: Parameters<BamlFunctions["ChooseCalcTool__consume__support_calculate"]>[0] & StepExecutorStateInput; result: Awaited<ReturnType<BamlFunctions["ChooseCalcTool__consume__support_calculate"]>>; };
+  ChooseCalcTool__entry: { args: Parameters<BamlFunctions["ChooseCalcTool__entry"]>[0] & StepExecutorStateInput; result: Awaited<ReturnType<BamlFunctions["ChooseCalcTool__entry"]>>; };
 }
 
-declare global {
-  function runGeneratedStepExecutor<F extends StepExecutorFunctionName>(
+export interface HostInvocation {
+  runGeneratedStepExecutor<F extends StepExecutorFunctionName>(
     stepExecutor: F,
     args: Omit<StepExecutorFunctionMap[F]["args"], keyof StepExecutorStateInput>,
     options?: StepExecutorRunOptions

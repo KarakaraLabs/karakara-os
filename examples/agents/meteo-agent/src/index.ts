@@ -7,7 +7,7 @@ __chat_register({
   run: async (ctx: RunContext): Promise<SessionResult> => {
     const userText = typeof ctx.text === "string" && ctx.text.length > 0 ? ctx.text : "unknown";
 
-    const meteoRun = await runGeneratedStepExecutor(
+    const meteoRun = await ctx.runGeneratedStepExecutor(
       "ChooseMeteoAgentAction",
       {
         user_message: userText,
@@ -23,7 +23,7 @@ __chat_register({
       };
     }
 
-    const message = await PresentMeteoAgentReply({ user_message: userText });
+    const message = await ctx.baml.PresentMeteoAgentReply({ user_message: userText });
     return { message };
   },
 });

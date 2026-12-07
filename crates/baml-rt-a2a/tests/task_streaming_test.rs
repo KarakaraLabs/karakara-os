@@ -45,25 +45,25 @@ async fn collect_responses(
 
 fn fixture_js_code() -> String {
     r#"
-    globalThis.onChatMessage = async function(message) {
+    globalThis.onChatMessage = async function(message, host) {
         const text = message?.parts?.[0]?.text || "";
 
         if (text.startsWith("long-rite-subscribe:")) {
             const messageId = message?.messageId || "stream";
             const taskId = `task-${messageId}`;
             // Explicit id variant used by subscribe-path test to avoid task-id ambiguity.
-            __chat_yield({
+            host.yield({
                 task: {
                     id: taskId,
                     metadata: { agent: "test-agent" },
                     status: { state: "TASK_STATE_SUBMITTED" }
                 }
             });
-            __chat_yield({
+            host.yield({
                 statusUpdate: { status: { state: "TASK_STATE_WORKING" } }
             });
             // Emit a terminal state so the stream collector can complete deterministically.
-            __chat_yield({
+            host.yield({
                 statusUpdate: { status: { state: "TASK_STATE_COMPLETED" } }
             });
             return;
@@ -71,17 +71,17 @@ fn fixture_js_code() -> String {
 
         if (text.startsWith("long-rite:")) {
             // First status must be SUBMITTED per FSM; then WORKING so subscribe sees status updates
-            __chat_yield({
+            host.yield({
                 task: {
                     metadata: { agent: "test-agent" },
                     status: { state: "TASK_STATE_SUBMITTED" }
                 }
             });
-            __chat_yield({
+            host.yield({
                 statusUpdate: { status: { state: "TASK_STATE_WORKING" } }
             });
             // Emit a terminal state so the stream collector can complete deterministically.
-            __chat_yield({
+            host.yield({
                 statusUpdate: { status: { state: "TASK_STATE_COMPLETED" } }
             });
             return;
@@ -89,44 +89,44 @@ fn fixture_js_code() -> String {
         // Deliberately perverse: yield SUBMITTED + WORKING then never yield terminal and never return.
         // Handler blocks so the yield channel stays open; server idle timeout cancels the stream.
         if (text.startsWith("idle-timeout-test:")) {
-            __chat_yield({
+            host.yield({
                 task: {
                     metadata: { agent: "test-agent" },
                     status: { state: "TASK_STATE_SUBMITTED" }
                 }
             });
-            __chat_yield({
+            host.yield({
                 statusUpdate: { status: { state: "TASK_STATE_WORKING" } }
             });
             await new Promise(() => {});
         }
         if (text.startsWith("tool-call:")) {
             try {
-                const session = await openToolSession("test/add_numbers");
+                const session = await host.openToolSession("test/add_numbers");
                 await session.send({ a: 2, b: 3 });
                 await session.continue();
-                __chat_yield({ __session: message.__session, message: { parts: [{ text: "sum=5" }] } });
+                host.yield({ message: { parts: [{ text: "sum=5" }] } });
             } catch (e) {
-                __chat_yield({ __session: message.__session, message: { parts: [{ text: `tool_error=${String(e)}` }] } });
+                host.yield({ message: { parts: [{ text: `tool_error=${String(e)}` }] } });
             }
-            __chat_yield({ __session: message.__session, statusUpdate: { status: { state: "TASK_STATE_COMPLETED" } } });
+            host.yield({ statusUpdate: { status: { state: "TASK_STATE_COMPLETED" } } });
             return;
         }
         if (text.startsWith("baml-tool:")) {
             try {
-                const session = await openToolSession("support/calculate");
+                const session = await host.openToolSession("support/calculate");
                 await session.send({ expression: { left: 2, operation: "Add", right: 3 } });
                 await session.continue();
-                __chat_yield({ __session: message.__session, message: { parts: [{ text: "sum=5" }] } });
+                host.yield({ message: { parts: [{ text: "sum=5" }] } });
             } catch (e) {
-                __chat_yield({ __session: message.__session, message: { parts: [{ text: `tool_error=${String(e)}` }] } });
+                host.yield({ message: { parts: [{ text: `tool_error=${String(e)}` }] } });
             }
-            __chat_yield({ __session: message.__session, statusUpdate: { status: { state: "TASK_STATE_COMPLETED" } } });
+            host.yield({ statusUpdate: { status: { state: "TASK_STATE_COMPLETED" } } });
             return;
         }
-        __chat_yield({ statusUpdate: { status: { state: "TASK_STATE_WORKING" } } });
-        __chat_yield({ artifactUpdate: { artifact: { name: "rite-log", parts: [{ text: "sealed" }] } } });
-        __chat_yield({ statusUpdate: { status: { state: "TASK_STATE_COMPLETED" } } });
+        host.yield({ statusUpdate: { status: { state: "TASK_STATE_WORKING" } } });
+        host.yield({ artifactUpdate: { artifact: { name: "rite-log", parts: [{ text: "sealed" }] } } });
+        host.yield({ statusUpdate: { status: { state: "TASK_STATE_COMPLETED" } } });
     };
     "#
     .to_string()

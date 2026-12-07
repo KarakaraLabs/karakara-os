@@ -47,8 +47,7 @@ impl std::fmt::Display for StreamSessionId {
 /// Active stream invocation session.
 ///
 /// Held in `QuickJSBridge::stream_sessions` for the lifetime of a single stream
-/// invocation. Native callbacks clone the `Arc` to capture the session and resolve
-/// scope, correlation id, and cancellation state. The permit is released when
+/// invocation. The permit is released when
 /// the session is removed from the map (drop). The context is exited in
 /// `finalize_a2a_stream_invocation` before removal.
 pub(crate) struct StreamInvocationSession {
@@ -58,7 +57,6 @@ pub(crate) struct StreamInvocationSession {
     )]
     pub(crate) id: StreamSessionId,
     pub(crate) scope: RuntimeScope,
-    pub(crate) correlation_id: Option<baml_rt_core::ids::CorrelationId>,
     pub(crate) cancel: tokio_util::sync::CancellationToken,
     pub(crate) closed: std::sync::atomic::AtomicBool,
     #[expect(

@@ -638,7 +638,7 @@ async fn imperative_quickjs_path_returns_production_disabled_envelope() {
     let script = format!(
         r#"
         (async () => {{
-            const session = await openToolSession("typesafe/system_one");
+            const session = await host.openToolSession("typesafe/system_one");
             await session.send({input});
             const step = await session.continue();
             await session.abort("expected disabled-tool failure");
@@ -678,7 +678,7 @@ async fn invoke_tool_bridge_returns_one_shot_error_envelope() {
     let script = format!(
         r#"
         (async () => {{
-            return await invokeTool("typesafe/system_one", {input});
+            return await host.invokeTool("typesafe/system_one", {input});
         }})()
         "#
     );
@@ -712,7 +712,7 @@ async fn invoke_tool_bridge_malformed_input_does_not_echo_sentinel() {
     ));
     let script = r#"
         (async () => {
-            return await invokeTool("typesafe/system_one", {
+            return await host.invokeTool("typesafe/system_one", {
                 state: "state",
                 questions: {
                     severity: {
@@ -824,7 +824,7 @@ async fn invoke_tool_egresses_only_contract_and_attributes_scope() {
 
     let input = serde_json::to_string(&retry_input()).expect("serialize input");
     let script = format!(
-        r#"(async () => {{ return await invokeTool("typesafe/system_one", {input}); }})()"#
+        r#"(async () => {{ return await host.invokeTool("typesafe/system_one", {input}); }})()"#
     );
 
     let context_id = ContextId::new(7, 1);
@@ -975,7 +975,7 @@ async fn invoke_tool_bridge_maps_transient_failure_to_error_envelope() {
     ));
     let input = serde_json::to_string(&retry_input()).expect("serialize input");
     let script = format!(
-        r#"(async () => {{ return await invokeTool("typesafe/system_one", {input}); }})()"#
+        r#"(async () => {{ return await host.invokeTool("typesafe/system_one", {input}); }})()"#
     );
 
     let envelope = bridge
@@ -1010,7 +1010,7 @@ async fn malformed_input_envelope_does_not_echo_the_bad_value() {
     ));
     let script = r#"
         (async () => {
-            const session = await openToolSession("typesafe/system_one");
+            const session = await host.openToolSession("typesafe/system_one");
             await session.send({
                 state: "state",
                 questions: {

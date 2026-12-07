@@ -61,8 +61,8 @@ export type ToolOutcome<O> =
   | { status: "done"; result: O }
   | { status: "error"; error: ToolFailure };
 
-declare global {
-  function invokeTool<T extends OneShotToolName>(
+export interface HostInvocation {
+  invokeTool<T extends OneShotToolName>(
     toolName: T,
     input: ToolInput<T>
   ): Promise<ToolOutcome<ToolOutput<T>>>;
@@ -97,8 +97,8 @@ export interface ToolSession<I, O> {
   abort(reason?: string): Promise<void>;
 }
 
-declare global {
-  function openToolSession<T extends ToolName>(
+export interface HostInvocation {
+  openToolSession<T extends ToolName>(
     toolName: T,
     ...args: ToolOpenArgs<T>
   ): Promise<ToolSession<ToolInput<T>, ToolOutput<T>>>;

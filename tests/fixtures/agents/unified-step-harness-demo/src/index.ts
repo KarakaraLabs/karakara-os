@@ -6,7 +6,7 @@
 __chat_register({
   run: async (ctx) => {
     const text = ctx.text || "";
-    const run = await runGeneratedStepExecutor(
+    const run = await ctx.runGeneratedStepExecutor(
       "UnifiedHarnessPick",
       { user_message: text },
       { max_steps: 8 },

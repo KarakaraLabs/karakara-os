@@ -1,5 +1,6 @@
 /// <reference path="./baml-runtime.d.ts" />
 import type {
+  HostInvocation,
   SystemOneInput,
   SystemOneOutput,
   SystemOneQuestion,
@@ -45,9 +46,10 @@ function buildGuardrailInput(state: DraftReviewState): SystemOneInput {
  * action and are validated against labeled examples, not documentation.
  */
 export async function reviewDraft(
+  host: HostInvocation,
   state: DraftReviewState,
 ): Promise<GuardrailDecision> {
-  const outcome: ToolOutcome<SystemOneOutput> = await invokeTool(
+  const outcome: ToolOutcome<SystemOneOutput> = await host.invokeTool(
     "typesafe/system_one",
     buildGuardrailInput(state),
   );

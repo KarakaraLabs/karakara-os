@@ -192,8 +192,8 @@ async fn entrypoint_stream_start_does_not_project() {
         guard
             .eval_sync(
                 r#"
-                globalThis.onChatMessage = async function(_args) {
-                    __chat_yield({ task: { status: { state: "TASK_STATE_COMPLETED" } }, payload: "done" });
+                globalThis.onChatMessage = async function(_args, host) {
+                    host.yield({ task: { status: { state: "TASK_STATE_COMPLETED" } }, payload: "done" });
                 };
                 "#,
             )

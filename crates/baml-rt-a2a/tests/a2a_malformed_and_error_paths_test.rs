@@ -82,7 +82,7 @@ async fn test_concurrent_stream_phase_matrix_regression_under_load() {
         .with_runtime_manager(BamlRuntimeManager::builder().build().unwrap())
         .with_init_js(
         r#"
-        globalThis.onChatMessage = async function(message) {
+        globalThis.onChatMessage = async function(message, host) {
             const payload = (message && message.parts && message.parts[0] && message.parts[0].text) || "alpha:4:final";
             const match = payload.match(/^([^:]+):(\d+):(.*)$/);
             const tag = match ? match[1] : "alpha";
@@ -90,21 +90,21 @@ async fn test_concurrent_stream_phase_matrix_regression_under_load() {
             const mode = match ? match[3] : "final";
 
             for (let i = 0; i < chunk_count; i++) {
-                __chat_yield({ message: { parts: [{ text: tag + "-chunk-" + i }] } });
+                host.yield({ message: { parts: [{ text: tag + "-chunk-" + i }] } });
                 if (i % 2 === 0) {
-                    __chat_yield({ statusUpdate: { status: { state: "TASK_STATE_WORKING" } } });
+                    host.yield({ statusUpdate: { status: { state: "TASK_STATE_WORKING" } } });
                 }
             }
 
             if (mode === "completed") {
-                __chat_yield({ statusUpdate: { status: { state: "TASK_STATE_COMPLETED" } } });
+                host.yield({ statusUpdate: { status: { state: "TASK_STATE_COMPLETED" } } });
             } else if (mode === "closed") {
                 // no terminal marker; rely on channel close after JS function returns
             } else if (mode === "input") {
-                __chat_yield({ task: { status: { state: "TASK_STATE_INPUT_REQUIRED" } } });
-                __chat_yield({ final: true });
+                host.yield({ task: { status: { state: "TASK_STATE_INPUT_REQUIRED" } } });
+                host.yield({ final: true });
             } else {
-                __chat_yield({ final: true });
+                host.yield({ final: true });
             }
         };
         "#,
@@ -255,17 +255,17 @@ async fn test_streaming_tool_failure_mid_stream() {
     let agent = A2aAgent::builder()
         .with_runtime_manager(runtime)
         .with_init_js(r#"
-            globalThis.onChatMessage = async function(message) {
-                __chat_yield({ statusUpdate: { status: { state: "TASK_STATE_WORKING" } } });
+            globalThis.onChatMessage = async function(message, host) {
+                host.yield({ statusUpdate: { status: { state: "TASK_STATE_WORKING" } } });
                 try {
-                    const session = await openToolSession("test/failing_tool");
+                    const session = await host.openToolSession("test/failing_tool");
                     await session.send({ msg: "fail" });
                     const step = await session.continue();
-                    __chat_yield({ message: { parts: [{ text: step && step.error ? step.error.message : "no error" }] } });
+                    host.yield({ message: { parts: [{ text: step && step.error ? step.error.message : "no error" }] } });
                 } catch (e) {
-                    __chat_yield({ message: { parts: [{ text: "err: " + String(e) }] } });
+                    host.yield({ message: { parts: [{ text: "err: " + String(e) }] } });
                 }
-                __chat_yield({ final: true });
+                host.yield({ final: true });
             };
         "#)
         .with_effect_emitter(Arc::new(baml_rt_core::bus::BusWithEffects::new()))
@@ -324,17 +324,17 @@ async fn test_allowlist_violation_during_stream() {
         .with_runtime_manager(runtime)
         .with_init_js(
             r#"
-            globalThis.onChatMessage = async function(message) {
-                __chat_yield({ statusUpdate: { status: { state: "TASK_STATE_WORKING" } } });
+            globalThis.onChatMessage = async function(message, host) {
+                host.yield({ statusUpdate: { status: { state: "TASK_STATE_WORKING" } } });
                 try {
-                    const session = await openToolSession("support/calculate");
+                    const session = await host.openToolSession("support/calculate");
                     await session.send({ expression: { left: 1, operation: "Add", right: 2 } });
                     const step = await session.continue();
-                    __chat_yield({ message: { parts: [{ text: "unexpected success" }] } });
+                    host.yield({ message: { parts: [{ text: "unexpected success" }] } });
                 } catch (e) {
-                    __chat_yield({ message: { parts: [{ text: "allowlist: " + String(e) }] } });
+                    host.yield({ message: { parts: [{ text: "allowlist: " + String(e) }] } });
                 }
-                __chat_yield({ final: true });
+                host.yield({ final: true });
             };
         "#,
         )

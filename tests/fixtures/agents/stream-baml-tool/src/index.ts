@@ -11,7 +11,7 @@
 __chat_register({
   run: async (ctx) => {
     const text = ctx.text || "unknown";
-    const run = await runGeneratedStepExecutor(
+    const run = await ctx.runGeneratedStepExecutor(
       "ChooseCalcTool",
       { user_message: text },
       { max_steps: 6 },

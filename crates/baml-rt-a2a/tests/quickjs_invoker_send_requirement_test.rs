@@ -101,7 +101,7 @@ async fn concurrent_stream_phase_matrix_regression_under_load() {
 
     let agent = build_minimal_a2a_agent_with_stream_idle_secs(
         r#"
-        globalThis.onChatMessage = async function(message) {
+        globalThis.onChatMessage = async function(message, host) {
             const text = (message && message.parts && message.parts[0] && message.parts[0].text) || "unknown";
             const match = /^([^:]+):(\d+)(?::(.*))?$/.exec(text);
             const tag = match ? match[1] : "unknown";
@@ -110,16 +110,16 @@ async fn concurrent_stream_phase_matrix_regression_under_load() {
 
             for (let i = 0; i < chunks; i++) {
                 if (i % 2 === 0) {
-                    __chat_yield({ message: { parts: [{ text: `${tag}-${i}` }] } });
+                    host.yield({ message: { parts: [{ text: `${tag}-${i}` }] } });
                 } else {
-                    __chat_yield({ statusUpdate: { status: { state: "TASK_STATE_WORKING" } } });
+                    host.yield({ statusUpdate: { status: { state: "TASK_STATE_WORKING" } } });
                 }
             }
 
             if (mode === "input") {
-                __chat_yield({ task: { status: { state: "TASK_STATE_INPUT_REQUIRED" } } });
+                host.yield({ task: { status: { state: "TASK_STATE_INPUT_REQUIRED" } } });
             }
-            __chat_yield({ final: true });
+            host.yield({ final: true });
         };
     "#,
         5,

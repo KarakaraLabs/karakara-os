@@ -93,10 +93,10 @@ async fn test_execution_session_wrong_phase_transitions() {
             ctx_ms: 60_001,
             js: r##"
               (async function() {
-                const r = await __execution_session_invoke(JSON.stringify({ action: "open" }));
+                const r = await __execution_session_invoke(host.__inv, JSON.stringify({ action: "open" }));
                 const { sessionId } = JSON.parse(r);
                 try {
-                  await __execution_session_invoke(JSON.stringify({
+                  await __execution_session_invoke(host.__inv, JSON.stringify({
                     action: "submit_plan",
                     session_id: sessionId,
                     plan: {
@@ -117,15 +117,15 @@ async fn test_execution_session_wrong_phase_transitions() {
             ctx_ms: 60_002,
             js: r##"
               (async function() {
-                const r = await __execution_session_invoke(JSON.stringify({ action: "open" }));
+                const r = await __execution_session_invoke(host.__inv, JSON.stringify({ action: "open" }));
                 const { sessionId } = JSON.parse(r);
-                await __execution_session_invoke(JSON.stringify({
+                await __execution_session_invoke(host.__inv, JSON.stringify({
                   action: "submit_intent",
                   session_id: sessionId,
                   intent: { intentId: "intent-x", description: "d", citations: ["#1"] }
                 }));
                 try {
-                  await __execution_session_invoke(JSON.stringify({
+                  await __execution_session_invoke(host.__inv, JSON.stringify({
                     action: "start_step",
                     session_id: sessionId,
                     step_id: "s1",
@@ -144,15 +144,15 @@ async fn test_execution_session_wrong_phase_transitions() {
             ctx_ms: 60_003,
             js: r##"
               (async function() {
-                const r = await __execution_session_invoke(JSON.stringify({ action: "open" }));
+                const r = await __execution_session_invoke(host.__inv, JSON.stringify({ action: "open" }));
                 const { sessionId } = JSON.parse(r);
-                await __execution_session_invoke(JSON.stringify({
+                await __execution_session_invoke(host.__inv, JSON.stringify({
                   action: "submit_intent",
                   session_id: sessionId,
                   intent: { intentId: "intent-x", description: "d", citations: ["#1"] }
                 }));
                 try {
-                  await __execution_session_invoke(JSON.stringify({
+                  await __execution_session_invoke(host.__inv, JSON.stringify({
                     action: "submit_intent",
                     session_id: sessionId,
                     intent: { intentId: "intent-y", description: "d2", citations: ["#1"] }
@@ -170,11 +170,11 @@ async fn test_execution_session_wrong_phase_transitions() {
             ctx_ms: 60_004,
             js: r##"
               (async function() {
-                const r = await __execution_session_invoke(JSON.stringify({ action: "open" }));
+                const r = await __execution_session_invoke(host.__inv, JSON.stringify({ action: "open" }));
                 const { sessionId } = JSON.parse(r);
-                await __execution_session_invoke(JSON.stringify({ action: "finish", session_id: sessionId }));
+                await __execution_session_invoke(host.__inv, JSON.stringify({ action: "finish", session_id: sessionId }));
                 try {
-                  await __execution_session_invoke(JSON.stringify({ action: "finish", session_id: sessionId }));
+                  await __execution_session_invoke(host.__inv, JSON.stringify({ action: "finish", session_id: sessionId }));
                   return { error: "no error raised" };
                 } catch(e) { return { error: e.toString() }; }
               })()
@@ -188,14 +188,14 @@ async fn test_execution_session_wrong_phase_transitions() {
             ctx_ms: 60_005,
             js: r##"
               (async function() {
-                const r = await __execution_session_invoke(JSON.stringify({ action: "open" }));
+                const r = await __execution_session_invoke(host.__inv, JSON.stringify({ action: "open" }));
                 const { sessionId } = JSON.parse(r);
-                await __execution_session_invoke(JSON.stringify({
+                await __execution_session_invoke(host.__inv, JSON.stringify({
                   action: "submit_intent",
                   session_id: sessionId,
                   intent: { intentId: "intent-x", description: "d", citations: ["#1"] }
                 }));
-                await __execution_session_invoke(JSON.stringify({
+                await __execution_session_invoke(host.__inv, JSON.stringify({
                   action: "submit_plan",
                   session_id: sessionId,
                   plan: {
@@ -204,7 +204,7 @@ async fn test_execution_session_wrong_phase_transitions() {
                   }
                 }));
                 try {
-                  await __execution_session_invoke(JSON.stringify({
+                  await __execution_session_invoke(host.__inv, JSON.stringify({
                     action: "start_step",
                     session_id: sessionId,
                     step_id: "ghost-step",
@@ -223,14 +223,14 @@ async fn test_execution_session_wrong_phase_transitions() {
             ctx_ms: 60_006,
             js: r##"
               (async function() {
-                const r = await __execution_session_invoke(JSON.stringify({ action: "open" }));
+                const r = await __execution_session_invoke(host.__inv, JSON.stringify({ action: "open" }));
                 const { sessionId } = JSON.parse(r);
-                await __execution_session_invoke(JSON.stringify({
+                await __execution_session_invoke(host.__inv, JSON.stringify({
                   action: "submit_intent",
                   session_id: sessionId,
                   intent: { intentId: "intent-x", description: "d", citations: ["#1"] }
                 }));
-                await __execution_session_invoke(JSON.stringify({
+                await __execution_session_invoke(host.__inv, JSON.stringify({
                   action: "submit_plan",
                   session_id: sessionId,
                   plan: {
@@ -238,12 +238,12 @@ async fn test_execution_session_wrong_phase_transitions() {
                     steps: [{ stepId: "s1", description: "d", order: 0, dependsOn: [] }]
                   }
                 }));
-                await __execution_session_invoke(JSON.stringify({
+                await __execution_session_invoke(host.__inv, JSON.stringify({
                   action: "start_step", session_id: sessionId,
                   step_id: "s1", citations: ["#1"]
                 }));
                 try {
-                  await __execution_session_invoke(JSON.stringify({
+                  await __execution_session_invoke(host.__inv, JSON.stringify({
                     action: "start_step", session_id: sessionId,
                     step_id: "s1", citations: ["#1"]
                   }));
@@ -260,14 +260,14 @@ async fn test_execution_session_wrong_phase_transitions() {
             ctx_ms: 60_007,
             js: r##"
               (async function() {
-                const r = await __execution_session_invoke(JSON.stringify({ action: "open" }));
+                const r = await __execution_session_invoke(host.__inv, JSON.stringify({ action: "open" }));
                 const { sessionId } = JSON.parse(r);
-                await __execution_session_invoke(JSON.stringify({
+                await __execution_session_invoke(host.__inv, JSON.stringify({
                   action: "submit_intent",
                   session_id: sessionId,
                   intent: { intentId: "intent-x", description: "d", citations: ["#1"] }
                 }));
-                await __execution_session_invoke(JSON.stringify({
+                await __execution_session_invoke(host.__inv, JSON.stringify({
                   action: "submit_plan",
                   session_id: sessionId,
                   plan: {
@@ -276,7 +276,7 @@ async fn test_execution_session_wrong_phase_transitions() {
                   }
                 }));
                 try {
-                  await __execution_session_invoke(JSON.stringify({
+                  await __execution_session_invoke(host.__inv, JSON.stringify({
                     action: "complete_step", session_id: sessionId,
                     step_id: "s1", citations: ["#1"]
                   }));
@@ -293,14 +293,14 @@ async fn test_execution_session_wrong_phase_transitions() {
             ctx_ms: 60_008,
             js: r##"
               (async function() {
-                const r = await __execution_session_invoke(JSON.stringify({ action: "open" }));
+                const r = await __execution_session_invoke(host.__inv, JSON.stringify({ action: "open" }));
                 const { sessionId } = JSON.parse(r);
-                await __execution_session_invoke(JSON.stringify({
+                await __execution_session_invoke(host.__inv, JSON.stringify({
                   action: "submit_intent",
                   session_id: sessionId,
                   intent: { intentId: "intent-x", description: "d", citations: ["#1"] }
                 }));
-                await __execution_session_invoke(JSON.stringify({
+                await __execution_session_invoke(host.__inv, JSON.stringify({
                   action: "submit_plan",
                   session_id: sessionId,
                   plan: {
@@ -312,7 +312,7 @@ async fn test_execution_session_wrong_phase_transitions() {
                   }
                 }));
                 try {
-                  await __execution_session_invoke(JSON.stringify({
+                  await __execution_session_invoke(host.__inv, JSON.stringify({
                     action: "start_step", session_id: sessionId,
                     step_id: "s2", citations: ["#1"]
                   }));
@@ -356,14 +356,14 @@ async fn test_execution_session_stale_epoch_rejected() {
     let js = r##"
       (async function() {
         // Session A: open → submitIntent → submitPlan (epoch 1)
-        const rA = await __execution_session_invoke(JSON.stringify({ action: "open" }));
+        const rA = await __execution_session_invoke(host.__inv, JSON.stringify({ action: "open" }));
         const sessionA = JSON.parse(rA).sessionId;
-        await __execution_session_invoke(JSON.stringify({
+        await __execution_session_invoke(host.__inv, JSON.stringify({
           action: "submit_intent",
           session_id: sessionA,
           intent: { intentId: "intent-a", description: "first", citations: ["#1"] }
         }));
-        await __execution_session_invoke(JSON.stringify({
+        await __execution_session_invoke(host.__inv, JSON.stringify({
           action: "submit_plan",
           session_id: sessionA,
           plan: {
@@ -373,9 +373,9 @@ async fn test_execution_session_stale_epoch_rejected() {
         }));
 
         // Session B: open → submitIntent with supersession=replaced_by (epoch advances to 2)
-        const rB = await __execution_session_invoke(JSON.stringify({ action: "open" }));
+        const rB = await __execution_session_invoke(host.__inv, JSON.stringify({ action: "open" }));
         const sessionB = JSON.parse(rB).sessionId;
-        await __execution_session_invoke(JSON.stringify({
+        await __execution_session_invoke(host.__inv, JSON.stringify({
           action: "submit_intent",
           session_id: sessionB,
           intent: {
@@ -386,7 +386,7 @@ async fn test_execution_session_stale_epoch_rejected() {
 
         // Session A tries to startStep — should fail with stale lineage
         try {
-          await __execution_session_invoke(JSON.stringify({
+          await __execution_session_invoke(host.__inv, JSON.stringify({
             action: "start_step",
             session_id: sessionA,
             step_id: "s1",
@@ -422,29 +422,29 @@ async fn test_execution_session_id_cannot_be_reused_after_finish() {
 
     let js = r##"
       (async function() {
-        const r = await __execution_session_invoke(JSON.stringify({ action: "open" }));
+        const r = await __execution_session_invoke(host.__inv, JSON.stringify({ action: "open" }));
         const { sessionId } = JSON.parse(r);
 
         // Complete the full lifecycle so Finish is permitted
-        await __execution_session_invoke(JSON.stringify({
+        await __execution_session_invoke(host.__inv, JSON.stringify({
           action: "submit_intent", session_id: sessionId,
           intent: { intentId: "i1", description: "d", citations: ["#1"] }
         }));
-        await __execution_session_invoke(JSON.stringify({
+        await __execution_session_invoke(host.__inv, JSON.stringify({
           action: "submit_plan", session_id: sessionId,
           plan: { intentId: "i1", planId: "p1", steps: [{ stepId: "s1", description: "d", order: 0, dependsOn: [] }] }
         }));
-        await __execution_session_invoke(JSON.stringify({
+        await __execution_session_invoke(host.__inv, JSON.stringify({
           action: "start_step", session_id: sessionId, step_id: "s1", citations: ["#1"]
         }));
-        await __execution_session_invoke(JSON.stringify({
+        await __execution_session_invoke(host.__inv, JSON.stringify({
           action: "complete_step", session_id: sessionId, step_id: "s1", citations: ["#1"]
         }));
-        await __execution_session_invoke(JSON.stringify({ action: "finish", session_id: sessionId }));
+        await __execution_session_invoke(host.__inv, JSON.stringify({ action: "finish", session_id: sessionId }));
 
         // Closed session — any subsequent operation must fail with not found
         try {
-          await __execution_session_invoke(JSON.stringify({
+          await __execution_session_invoke(host.__inv, JSON.stringify({
             action: "submit_intent",
             session_id: sessionId,
             intent: { intentId: "intent-replay", description: "d", citations: ["#1"] }

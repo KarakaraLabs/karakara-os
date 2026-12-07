@@ -187,8 +187,8 @@ async fn test_js_function_invocation_returns_actual_result() {
         .register_llm_interceptor(StubChooseCalcToolInterceptor)
         .await;
     let agent_code = r#"
-        async function getCalcPlan(args) {
-            return await ChooseCalcTool({
+        async function getCalcPlan(args, host) {
+            return await host.baml.ChooseCalcTool({
                 user_message: args.message || "compute 2+3"
             });
         }
@@ -282,8 +282,8 @@ async fn test_invoke_function_api_contract() {
         .register_llm_interceptor(StubChooseCalcToolInterceptor)
         .await;
     let agent_code = r#"
-        async function getCalcPlan(args) {
-            return await ChooseCalcTool({
+        async function getCalcPlan(args, host) {
+            return await host.baml.ChooseCalcTool({
                 user_message: args.message || "compute 2+3"
             });
         }
@@ -389,8 +389,8 @@ async fn test_loaded_agent_invoke_function_contract() {
     if !agent_code.contains("globalThis.getCalcPlan") {
         agent_code.push_str(
             r#"
-            async function getCalcPlan(args) {
-                return await ChooseCalcTool({
+            async function getCalcPlan(args, host) {
+                return await host.baml.ChooseCalcTool({
                     user_message: args.message || "compute 2+3"
                 });
             }

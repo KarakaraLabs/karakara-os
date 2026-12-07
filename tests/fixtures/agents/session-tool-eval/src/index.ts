@@ -1,14 +1,16 @@
 /// <reference path="./baml-runtime.d.ts" />
 
-declare function openToolSession(
-  toolName: string,
-  openInput?: Record<string, unknown>,
-): Promise<{
+// The planner chooses each input at run time, so the session is driven untyped.
+type LooseToolSession = {
   send(args: Record<string, unknown>): Promise<unknown>;
   continue(readInput?: Record<string, unknown>): Promise<unknown>;
   finish(): Promise<unknown>;
   abort(reason?: string): Promise<unknown>;
-}>;
+};
+type LooseOpenToolSession = (
+  toolName: string,
+  openInput?: Record<string, unknown>,
+) => Promise<LooseToolSession>;
 
 __chat_register({
   run: async (ctx) => {
@@ -16,12 +18,14 @@ __chat_register({
       (ctx.text || "").trim() ||
       "Find non_trivial_scope_cache_goal using efficient session reads.";
 
-    let handle: Awaited<ReturnType<typeof openToolSession>> | null = null;
+    const openToolSession = (ctx as unknown as { openToolSession: LooseOpenToolSession })
+      .openToolSession;
+    let handle: LooseToolSession | null = null;
 
     try {
       for (let hop = 0; hop < 24; hop++) {
         // LLM derives current state from ctx.tags['conversation_transcript'] — no op list passed.
-        const plan = await PlanSessionToolEvalStep({ objective });
+        const plan = await ctx.baml.PlanSessionToolEvalStep({ objective });
         const step = plan.plan_steps?.[0];
         if (!step) return { error: "planner returned no plan_steps[0]" };
 

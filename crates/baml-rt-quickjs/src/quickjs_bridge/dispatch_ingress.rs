@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-//! Host dispatch ingress natives: unit task scope push/pop around `withTask` preludes.
+//! Host dispatch ingress natives: unit task invocations opened and closed around `withTask`.
 
 use std::sync::atomic::Ordering;
 
@@ -10,7 +10,11 @@ use baml_rt_core::{BamlRtError, Result, dispatch_ingress::DispatchWorkUnit};
 use quickjs_runtime::values::JsValueFacade;
 use serde_json::{Value, json};
 
-use super::{QuickJSBridge, scope::resolve_scope_from_active_context, types::InFlightGuard};
+use super::{
+    QuickJSBridge,
+    scope::{InvocationCall, InvocationContextId, take_invocation},
+    types::InFlightGuard,
+};
 
 fn js_err(message: impl std::fmt::Display) -> quickjs_runtime::jsutils::JsError {
     quickjs_runtime::jsutils::JsError::new_str(&message.to_string())
@@ -20,9 +24,10 @@ fn rt_err(err: BamlRtError) -> quickjs_runtime::jsutils::JsError {
     js_err(err)
 }
 
-fn unit_ctx_json(prelude: &baml_rt_core::WithTaskPrelude) -> Value {
+fn unit_ctx_json(prelude: &baml_rt_core::WithTaskPrelude, unit_invocation: &str) -> Value {
     let scope = &prelude.scope;
     json!({
+        "inv": unit_invocation,
         "unitKey": prelude.unit_key,
         "contextId": scope.context_id().as_str(),
         "taskId": scope.task_id_opt().map(|t| t.as_str()),
@@ -61,12 +66,15 @@ fn parse_unit_key(
     Ok(key)
 }
 
-/// Register `__dispatch_enter_unit_task` / `__dispatch_exit_unit_task` for `withTask` scope nesting.
+/// Register `__dispatch_enter_unit_task(invocation, unitKey, recordsJson)` and
+/// `__dispatch_exit_unit_task(unitInvocation)` for `withTask`.
+///
+/// Entering a unit forks a new invocation under the caller's and returns its handle, so
+/// host calls made inside the unit name the unit's Task however units interleave.
 pub(super) async fn register_dispatch_ingress_helpers(bridge: &QuickJSBridge) -> Result<()> {
     let recorder = bridge.host_ingress_recorder().clone();
     let agent_id = bridge.agent_id().clone();
     let registry = bridge.invocation_context_registry().clone();
-    let unit_frames = bridge.dispatch_unit_frames().clone();
     let in_flight = bridge.in_flight_invoke_count_arc().clone();
 
     bridge
@@ -78,7 +86,8 @@ pub(super) async fn register_dispatch_ingress_helpers(bridge: &QuickJSBridge) ->
                 let recorder = recorder.clone();
                 let agent_id = agent_id.clone();
                 let registry = registry.clone();
-                let unit_frames = unit_frames.clone();
+                let InvocationCall { id: parent_id, frame: parent, args } =
+                    take_invocation(&registry, args)?;
                 let unit_key = parse_unit_key(&args)?;
                 let records = parse_records_arg(&args)?;
                 if records.is_empty() {
@@ -96,22 +105,15 @@ pub(super) async fn register_dispatch_ingress_helpers(bridge: &QuickJSBridge) ->
                         ));
                     };
                     let unit = DispatchWorkUnit::new(unit_key.clone(), records).map_err(rt_err)?;
-                    let parent_scope = resolve_scope_from_active_context(&registry)?;
                     let prelude = recorder
-                        .with_task_prelude(&parent_scope, agent_id, unit)
+                        .with_task_prelude(&parent.scope, agent_id, unit)
                         .await
                         .map_err(rt_err)?;
-                    {
-                        let mut guard = registry.lock().map_err(|_| {
-                            js_err("invocation context registry lock poisoned")
-                        })?;
-                        let frame_id = guard.enter(prelude.scope.clone(), None);
-                        let mut frames = unit_frames.lock().map_err(|_| {
-                            js_err("dispatch unit frame stack lock poisoned")
-                        })?;
-                        frames.push(frame_id);
-                    }
-                    Ok(value_to_js(&unit_ctx_json(&prelude)))
+                    let unit_id = registry
+                        .lock()
+                        .map_err(|_| js_err("invocation context registry lock poisoned"))?
+                        .enter_unit(&parent_id, prelude.scope.clone())?;
+                    Ok(value_to_js(&unit_ctx_json(&prelude, &unit_id.0)))
                 }))
             },
         )
@@ -121,7 +123,6 @@ pub(super) async fn register_dispatch_ingress_helpers(bridge: &QuickJSBridge) ->
         })?;
 
     let registry_exit = bridge.invocation_context_registry().clone();
-    let unit_frames_exit = bridge.dispatch_unit_frames().clone();
     let in_flight_exit = bridge.in_flight_invoke_count_arc().clone();
 
     bridge
@@ -129,23 +130,20 @@ pub(super) async fn register_dispatch_ingress_helpers(bridge: &QuickJSBridge) ->
         .set_function(
             &[],
             "__dispatch_exit_unit_task",
-            move |_realm, _args: Vec<JsValueFacade>| -> std::result::Result<JsValueFacade, quickjs_runtime::jsutils::JsError> {
+            move |_realm, args: Vec<JsValueFacade>| -> std::result::Result<JsValueFacade, quickjs_runtime::jsutils::JsError> {
                 let registry = registry_exit.clone();
-                let unit_frames = unit_frames_exit.clone();
+                if args.is_empty() || !args[0].is_string() {
+                    return Err(js_err("expected the unit invocation handle"));
+                }
+                let unit_id = InvocationContextId(args[0].get_str().to_string());
                 in_flight_exit.fetch_add(1, Ordering::Release);
                 let guard_counter = in_flight_exit.clone();
                 Ok(JsValueFacade::new_promise::<JsValueFacade, _, ()>(async move {
                     let _guard = InFlightGuard(guard_counter);
-                    let frame_id = {
-                        let mut frames = unit_frames.lock().map_err(|_| {
-                            js_err("dispatch unit frame stack lock poisoned")
-                        })?;
-                        frames.pop().ok_or_else(|| js_err("no active dispatch unit frame"))?
-                    };
                     let mut guard = registry.lock().map_err(|_| {
                         js_err("invocation context registry lock poisoned")
                     })?;
-                    guard.exit(&frame_id);
+                    guard.exit_unit(&unit_id);
                     Ok(JsValueFacade::Null)
                 }))
             },

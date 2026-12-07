@@ -13,8 +13,8 @@ A2A host library booted in production via `karak serve` (with a test-only `baml-
 - Fetch and boot agent packages from the repository blob store (built tar.gz with manifest, dist, baml_src).
 - Initialize QuickJS runtime, inject the A2A shim, and register BAML functions.
 - Handle A2A requests (stdio or HTTP when built with `baml-rt-api`); invoke
-  `onChatMessage(message)` so agent logic runs via the DSL (`run(ctx)` or
-  `session(message).run(...)`).
+  `onChatMessage(message, host)` so agent logic runs via the DSL (`run(ctx)` or
+  `session(message, host).run(...)`).
 - Uses stream-first A2A handling internally; stdio/HTTP adapters choose whether
   to collect stream responses or forward them as live events.
 

@@ -218,13 +218,13 @@ class UnusedContractProbe {
         );
     }
     assert!(
-        rendered.contains("function openToolSession<T extends ToolName>("),
-        "generic global openToolSession"
+        rendered.contains("  openToolSession<T extends ToolName>("),
+        "generic openToolSession on the invocation"
     );
     assert_eq!(
-        rendered.matches("function openToolSession").count(),
+        rendered.matches("  openToolSession<").count(),
         1,
-        "one global opener"
+        "one opener"
     );
 
     // One shared failure envelope with the seven runtime fields.

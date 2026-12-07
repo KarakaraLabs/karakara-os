@@ -162,7 +162,7 @@ Reference pseudocode:
 for (const step of plan.plan_steps) {
   await executable.startStep(step.step_id, `Starting ${step.step_id}`);
 
-  const run = await runGeneratedStepExecutor(
+  const run = await ctx.runGeneratedStepExecutor(
     "ExecutePlanStepWithDelegate",
     { plan, step },
     { max_steps: 8 }

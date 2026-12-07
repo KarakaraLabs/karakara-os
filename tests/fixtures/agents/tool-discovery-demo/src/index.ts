@@ -39,7 +39,7 @@ __chat_register({
     const text = ctx.text?.trim() || "";
     if (!text) return { message: "Send a message like: what tools do you have for Notion? or tell me about ClickUp." };
 
-    const run = await runGeneratedStepExecutor("ChooseDiscoverToolsQuery", { user_message: text }, { max_steps: 6 });
+    const run = await ctx.runGeneratedStepExecutor("ChooseDiscoverToolsQuery", { user_message: text }, { max_steps: 6 });
 
     if (run.outcome !== "completed") {
       if (run.outcome === "agent_correctable") {

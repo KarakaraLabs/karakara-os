@@ -14,7 +14,12 @@
  * `flaky-window`: `system/discover_tools` calls whose query carries the outcome, the
  * `task_id` the host handed over and the time the turn was open.
  */
-import type { DispatchRunContext, HostDispatchAck, SessionResult } from "./baml-runtime";
+import type {
+  DispatchRunContext,
+  HostDispatchAck,
+  HostInvocation,
+  SessionResult,
+} from "./baml-runtime";
 
 type ProbePayload = {
   token?: unknown;
@@ -23,8 +28,8 @@ type ProbePayload = {
   failUntilMs?: unknown;
 };
 
-async function probeHost(query: string): Promise<void> {
-  const session = await openToolSession("system/discover_tools", {
+async function probeHost(host: HostInvocation, query: string): Promise<void> {
+  const session = await host.openToolSession("system/discover_tools", {
     reason: "choreography hold",
   });
   try {
@@ -65,7 +70,7 @@ __chat_register({
         : startedAt < numberField(payload?.failUntilMs)
           ? "fail"
           : "accept";
-    await probeHost(
+    await probeHost(ctx,
       `flaky-receipt token=${token} outcome=${outcome} task_id=${ctx.request.task_id}`,
     );
     if (outcome === "reject") {
@@ -75,9 +80,9 @@ __chat_register({
       throw new Error(`token=${token} failed on demand`);
     }
     while (Date.now() - startedAt < holdMs) {
-      await probeHost(`hold token=${token}`);
+      await probeHost(ctx, `hold token=${token}`);
     }
-    await probeHost(`flaky-window token=${token} started_ms=${startedAt} ended_ms=${Date.now()}`);
+    await probeHost(ctx, `flaky-window token=${token} started_ms=${startedAt} ended_ms=${Date.now()}`);
     return { accepted: true, detail: `token=${token} held_ms=${Date.now() - startedAt}` };
   },
 });

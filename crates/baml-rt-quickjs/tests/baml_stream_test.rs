@@ -81,7 +81,7 @@ async fn test_js_stream_baml_function() {
     let js_code = r#"
         (function() {
             try {
-                const promise = ChooseCalcToolStream({ user_message: "add 2 and 3" });
+                const promise = host.baml.ChooseCalcToolStream({ user_message: "add 2 and 3" });
                 return __awaitAndStringify(promise);
             } catch (e) {
                 return JSON.stringify({ success: false, error: e.toString() });

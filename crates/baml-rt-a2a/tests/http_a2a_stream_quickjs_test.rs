@@ -86,18 +86,18 @@ fn status_update_event(su: &Value) -> Option<&Value> {
 /// we get WORKING chunks with tool metadata. Schema from stream-baml-tool; no LLM stub.
 fn tool_invoker_js() -> String {
     r#"
-    globalThis.onChatMessage = async function(message) {
+    globalThis.onChatMessage = async function(message, host) {
         const text = message?.parts?.[0]?.text || "";
         if (text.startsWith("tool-working-test:")) {
-            const session = await openToolSession("support/calculate");
+            const session = await host.openToolSession("support/calculate");
             await session.send({ expression: { left: 2, operation: "Add", right: 3 } });
             await session.continue();
-            __chat_yield({ __session: message.__session, message: { parts: [{ text: "sum=5" }] } });
-            __chat_yield({ __session: message.__session, final: true });
+            host.yield({ message: { parts: [{ text: "sum=5" }] } });
+            host.yield({ final: true });
             return;
         }
-        __chat_yield({ __session: message.__session, message: { parts: [{ text: "unknown" }] } });
-        __chat_yield({ __session: message.__session, final: true });
+        host.yield({ message: { parts: [{ text: "unknown" }] } });
+        host.yield({ final: true });
     };
     "#
     .to_string()
@@ -366,16 +366,12 @@ async fn test_a2a_stream_input_required_suspends_quickjs() {
 /// slow host call is in flight.
 const ASK_THEN_STAY_SILENT: &str = r#"
 let asked = false;
-globalThis.onChatMessage = async function(message) {
+globalThis.onChatMessage = async function(message, host) {
     if (!asked) {
         asked = true;
-        __chat_yield({
-            __session: message.__session,
-            task: { status: { state: "TASK_STATE_SUBMITTED" } }
+        host.yield({ task: { status: { state: "TASK_STATE_SUBMITTED" } }
         });
-        __chat_yield({
-            __session: message.__session,
-            statusUpdate: {
+        host.yield({ statusUpdate: {
                 status: {
                     state: "TASK_STATE_INPUT_REQUIRED",
                     message: { parts: [{ text: "continue?" }] }
@@ -602,7 +598,7 @@ async fn test_a2a_stream_input_required_resume_to_terminal_quickjs() {
 /// - Request: `message.sendStream` with a user message whose text starts with
 ///   `"tool-working-test:"`.
 /// - Agent: stream-baml-tool schema, inline JS (`tool_invoker_js()`), no LLM; JS calls
-///   `openToolSession("support/calculate")`, `session.send(...)`, `session.continue()`,
+///   `host.openToolSession("support/calculate")`, `session.send(...)`, `session.continue()`,
 ///   then yields a message and final.
 /// - Effect path: QuickJS `tool_session_send` → `EffectEmitter::start_tool` → effect bus →
 ///   `LiveStreamWorkingRelay::on_effect` → formatted chunk sent to the session’s
@@ -781,7 +777,7 @@ async fn test_a2a_stream_tool_working_quickjs_no_context_id() {
 /// **causal order** and **during** execution, not buffered or reordered.
 ///
 /// This test uses the same agent as `test_a2a_stream_tool_working_quickjs`: it invokes
-/// `openToolSession("support/calculate")`, then `session.send` / `session.continue()`,
+/// `host.openToolSession("support/calculate")`, then `session.send` / `session.continue()`,
 /// then yields a message "sum=5" and final. Causal order is:
 ///
 ///   1. SUBMITTED (task accepted)

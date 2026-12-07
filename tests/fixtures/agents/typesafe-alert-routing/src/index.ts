@@ -1,5 +1,6 @@
 /// <reference path="./baml-runtime.d.ts" />
 import type {
+  HostInvocation,
   SystemOneInput,
   SystemOneOutput,
   SystemOneQuestion,
@@ -61,10 +62,11 @@ function selectedCandidate(output: SystemOneOutput): string | null {
  * second `invokeTool` call with the earlier answer or new evidence in `state`.
  */
 export async function routeAlert(
+  host: HostInvocation,
   state: AlertRoutingState,
   allowedAgents: ReadonlySet<string>,
 ): Promise<RoutingDecision> {
-  const outcome: ToolOutcome<SystemOneOutput> = await invokeTool(
+  const outcome: ToolOutcome<SystemOneOutput> = await host.invokeTool(
     "typesafe/system_one",
     buildRoutingInput(state),
   );

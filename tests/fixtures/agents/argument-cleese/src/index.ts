@@ -31,12 +31,12 @@ __chat_register({
   run: async (ctx): Promise<SessionResult> => {
     const text = ctx.text || "It certainly is not.";
     try {
-      const firstLine = await ArgumentReply({ other_message: text });
+      const firstLine = await ctx.baml.ArgumentReply({ other_message: text });
       const myLine = typeof firstLine === "string" ? firstLine : "No it isn't.";
       ctx.emit.message(myLine);
 
       // Use step executor loop: Open → Send → Read → Finish
-      const chapmanRun = await runGeneratedStepExecutor(
+      const chapmanRun = await ctx.runGeneratedStepExecutor(
         "CleeseSendToChapman",
         { first_line: myLine },
         { max_steps: 6 },

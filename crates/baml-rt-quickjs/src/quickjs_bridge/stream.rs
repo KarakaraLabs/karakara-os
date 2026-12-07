@@ -23,7 +23,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     QuickJSBridge, StreamInvocationSession, StreamSessionId,
-    scope::{ClearPolicy, resolve_scope_from_active_context},
+    scope::{ClearPolicy, InvocationCall, take_invocation},
 };
 
 /// What a single drain of the yield channel observed. Bridge exposes; collector interprets.
@@ -45,12 +45,12 @@ impl QuickJSBridge {
         self.in_flight_invoke_count.load(Ordering::Acquire)
     }
 
-    /// Register the host `__baml_chat_yield_host(chunk_json)`.
-    /// Session is resolved from the active QuickJS invocation context.
+    /// Register the host `__baml_chat_yield_host(invocation, chunk_json)` and install the
+    /// `__host_invocation` factory that agent entrypoints receive their host calls from.
+    /// A chunk is routed to the stream session of the invocation that yielded it.
     /// Called once from `new_with_config`.
     pub(crate) async fn register_chat_yield_host(&mut self) -> Result<()> {
         let tx_by_session = self.a2a_yield_tx_by_session.clone();
-        let stream_sessions = self.stream_sessions.clone();
         let invocation_context_registry = self.invocation_context_registry.clone();
         self.runtime
             .set_function(
@@ -62,39 +62,31 @@ impl QuickJSBridge {
                     JsValueFacade,
                     quickjs_runtime::jsutils::JsError,
                 > {
+                    // A yield after the invocation ended has nowhere to go: drop it instead
+                    // of failing the handler.
+                    let InvocationCall { frame, args, .. } =
+                        match take_invocation(&invocation_context_registry, args) {
+                            Ok(call) => call,
+                            Err(e) => {
+                                tracing::error!(
+                                    error = %e,
+                                    "yield host: invocation is not active (chunk may be lost)"
+                                );
+                                return Ok(JsValueFacade::Undefined);
+                            }
+                        };
                     if args.is_empty() || !args[0].is_string() {
                         return Err(quickjs_runtime::jsutils::JsError::new_str(
-                            "Expected one JSON-string argument (chunk)",
+                            "Expected (invocation, chunk JSON string)",
                         ));
                     }
                     let chunk_json = args[0].get_str().to_string();
-                    let mut value: Value = serde_json::from_str(&chunk_json).map_err(|e| {
+                    let value: Value = serde_json::from_str(&chunk_json).map_err(|e| {
                         quickjs_runtime::jsutils::JsError::new_str(&format!("Invalid yield JSON: {}", e))
                     })?;
 
-                    // Resolve routing from host-owned state only: explicit __session tag first,
-                    // then active invocation scope + stream session map.
-                    let context_session_id = value
-                        .get("__session")
-                        .and_then(|v| v.as_u64())
-                        .map(StreamSessionId)
-                        .or_else(|| {
-                            resolve_scope_from_active_context(&invocation_context_registry)
-                                .ok()
-                                .and_then(|scope| {
-                                    stream_sessions.iter().find_map(|entry| {
-                                        (!entry.value().is_terminated()
-                                            && entry.value().scope == scope)
-                                            .then_some(*entry.key())
-                                    })
-                                })
-                        });
-
-                    if value.get("__session").is_some()
-                        && let Some(obj) = value.as_object_mut()
-                    {
-                        obj.remove("__session");
-                    }
+                    let context_session_id = frame.stream_session;
+                    let scope = &frame.scope;
 
                     let terminal_state = value
                         .get("task")
@@ -117,13 +109,10 @@ impl QuickJSBridge {
                                 | "TASK_STATE_REJECTED"
                         )
                     ) {
-                        let scope = resolve_scope_from_active_context(&invocation_context_registry).ok();
                         tracing::debug!(
                             session_id = ?context_session_id,
-                            context_id = ?scope.as_ref().map(|scope| scope.context_id()),
-                            task_id = ?scope
-                                .as_ref()
-                                .and_then(|scope| scope.task_id_opt()),
+                            context_id = %scope.context_id(),
+                            task_id = ?scope.task_id_opt(),
                             target_state = terminal_state,
                             has_message = value.get("message").is_some()
                                 || value
@@ -156,17 +145,13 @@ impl QuickJSBridge {
                         }
                     } else {
                         if std::env::var("BAML_STREAM_DEBUG").is_ok() {
-                            let scope = resolve_scope_from_active_context(&invocation_context_registry)
-                                .ok()
-                                .map(|scope| format!("{:?}", scope));
-                            let in_flight_sessions = stream_sessions.len();
                             eprintln!(
-                                "stream_yield_route: no active session; scope={scope:?}; in_flight={in_flight_sessions}; chunk={chunk_json}"
+                                "stream_yield_route: invocation has no stream session; scope={scope:?}; chunk={chunk_json}"
                             );
                         }
                         tracing::error!(
                             chunk_json = %chunk_json,
-                            "yield host: no active session for routing (chunk may be lost)"
+                            "yield host: invocation has no stream session (chunk may be lost)"
                         );
                     }
                     Ok(JsValueFacade::Undefined)
@@ -177,7 +162,6 @@ impl QuickJSBridge {
                 source: Box::new(e),
             })?;
 
-        let handler_stream_sessions = self.stream_sessions.clone();
         let handler_invocation_context_registry = self.invocation_context_registry.clone();
         self.runtime
             .set_function(
@@ -189,21 +173,25 @@ impl QuickJSBridge {
                     JsValueFacade,
                     quickjs_runtime::jsutils::JsError,
                 > {
+                    let InvocationCall { frame, args, .. } =
+                        match take_invocation(&handler_invocation_context_registry, args) {
+                            Ok(call) => call,
+                            Err(e) => {
+                                // The stream was finalized before its handler returned.
+                                tracing::debug!(
+                                    error = %e,
+                                    "chat handler result: invocation is not active"
+                                );
+                                return Ok(JsValueFacade::Undefined);
+                            }
+                        };
                     let handler_result = args
                         .first()
                         .filter(|value| value.is_string())
                         .map(|value| value.get_str().to_string())
                         .unwrap_or_else(|| "unknown".to_string());
-                    let scope = resolve_scope_from_active_context(
-                        &handler_invocation_context_registry,
-                    )
-                    .ok();
-                    let session_id = scope.as_ref().and_then(|scope| {
-                        handler_stream_sessions.iter().find_map(|entry| {
-                            (!entry.value().is_terminated() && entry.value().scope == *scope)
-                                .then_some(*entry.key())
-                        })
-                    });
+                    let scope = &frame.scope;
+                    let session_id = frame.stream_session;
                     let target_state = match handler_result.as_str() {
                         "message" => "TASK_STATE_COMPLETED",
                         "error" | "invalid" => "TASK_STATE_FAILED",
@@ -211,10 +199,8 @@ impl QuickJSBridge {
                     };
                     tracing::debug!(
                         session_id = ?session_id,
-                        context_id = ?scope.as_ref().map(|scope| scope.context_id()),
-                        task_id = ?scope
-                            .as_ref()
-                            .and_then(|scope| scope.task_id_opt()),
+                        context_id = %scope.context_id(),
+                        task_id = ?scope.task_id_opt(),
                         handler_result = %handler_result,
                         target_state,
                         "chat handler return translated to terminal task frame"
@@ -228,16 +214,12 @@ impl QuickJSBridge {
             })?;
 
         let install_code = Script::new(
-            "install_chat_yield.js",
-            r#"(function() {
-                globalThis.__chat_yield = function(chunk) {
-                    __baml_chat_yield_host(JSON.stringify(chunk));
-                };
-            })()"#,
+            "install_host_invocation.js",
+            super::wrappers::HOST_INVOCATION_FACTORY_JS,
         );
         self.runtime.eval(None, install_code).await.map_err(|e| {
             BamlRtError::QuickJsWithSource {
-                context: "Failed to install __chat_yield bridge".to_string(),
+                context: "Failed to install __host_invocation factory".to_string(),
                 source: Box::new(e),
             }
         })?;
@@ -306,7 +288,7 @@ impl QuickJSBridge {
     /// Finalize a stream invocation after chunk collection completes.
     ///
     /// **Lifecycle:** Close session, teardown tool sessions for this task scope (or context),
-    /// exit its LIFO context, remove session (drops permit) and its yield sender.
+    /// exit its invocation, remove session (drops permit) and its yield sender.
     ///
     /// **Task-scoped teardown:** When the session's scope is `TaskScope`, only tool sessions
     /// belonging to this specific task branch are closed. Sibling branches sharing the same
@@ -392,7 +374,7 @@ impl QuickJSBridge {
             phase_started.elapsed(),
         );
 
-        // --- 5. Exit this session's LIFO context (before removing session) ---
+        // --- 5. Exit this session's invocation (before removing session) ---
         let phase_started = std::time::Instant::now();
         if let Some(ref id) = invocation_context_id
             && let Ok(mut reg) = self.invocation_context_registry.lock()
@@ -438,7 +420,7 @@ impl QuickJSBridge {
     ///
     /// **INVARIANT L6 (Stream Promise Non-Termination):**
     /// For stream requests, the promise from `onChatMessage()` is DESIGNED to never resolve.
-    /// It yields chunks via `__chat_yield()` and only completes on agent exit or crash.
+    /// It yields chunks via `host.yield()` and only completes on agent exit or crash.
     /// This method starts the async function but does NOT wait for promise resolution.
     ///
     /// **Error safety:** If any step after permit acquisition fails, the session (and permit)
@@ -479,7 +461,7 @@ impl QuickJSBridge {
     }
 
     /// Fallible body of [`invoke_js_function_stream`]: allocates the session, enters
-    /// the LIFO context, overrides JS globals, and kicks off the stream function.
+    /// its invocation, and kicks off the stream function with the invocation object.
     ///
     /// On success the stream is running and the caller drains yielded chunks via
     /// `collect_into_channel_owned`. On error the caller must call
@@ -500,21 +482,20 @@ impl QuickJSBridge {
             let mut guard = self.invocation_context_registry.lock().map_err(|_| {
                 BamlRtError::QuickJs("invocation context registry lock poisoned".to_string())
             })?;
-            guard.enter(scope.as_scope().clone(), correlation_id.clone())
+            guard.enter(scope.as_scope().clone(), correlation_id, Some(session_id))
         };
 
         // No conversation context is built here: `function_name` is the JavaScript
         // entrypoint (`onChatMessage`), not the BAML function that will run. The
-        // `__baml_stream` / `__baml_invoke_session` helpers resolve tags once the real
+        // `__baml_stream` / `__baml_invoke` helpers resolve tags once the real
         // function name is known, so per-function context requirements apply.
         let session = Arc::new(StreamInvocationSession {
             id: session_id,
             scope: scope.as_scope().clone(),
-            correlation_id: correlation_id.clone(),
             cancel: CancellationToken::new(),
             closed: AtomicBool::new(false),
             permit: Some(permit),
-            context_id: Some(context_id),
+            context_id: Some(context_id.clone()),
         });
         self.stream_sessions.insert(session_id, session);
         self.a2a_yield_tx_by_session.insert(session_id, tx);
@@ -526,19 +507,13 @@ impl QuickJSBridge {
         );
 
         let args_json = serde_json::to_string(&args).map_err(BamlRtError::Json)?;
-        let session_id_num = session_id.0;
+        let invocation_literal = serde_json::to_string(&context_id.0).map_err(BamlRtError::Json)?;
 
         let js_code = format!(
             r#"
             (function() {{
-                const sid = {session_id_num};
                 try {{
                     const args = {args_json};
-                    if (Array.isArray(args) && args[0] && typeof args[0] === 'object') {{
-                        args[0] = Object.assign({{}}, args[0], {{ __session: sid }});
-                    }} else if (args && typeof args === 'object' && !Array.isArray(args)) {{
-                        Object.assign(args, {{ __session: sid }});
-                    }}
                     const func = globalThis["{function_name}"];
                     if (func === undefined || typeof func !== 'function') {{
                         throw new Error("JS function not found: {function_name}");
@@ -550,7 +525,7 @@ impl QuickJSBridge {
                             function(e) {{ throw e; }}
                         );
                     }}
-                    const p = func(args).catch(function(e) {{
+                    const p = func(args, globalThis.__host_invocation({invocation_literal})).catch(function(e) {{
                         var msg = String(e);
                         if (msg.indexOf('invocation context') >= 0 ||
                             msg.indexOf('cancelled') >= 0 ||
@@ -568,12 +543,12 @@ impl QuickJSBridge {
                 }}
             }})()
             "#,
-            session_id_num = session_id_num,
+            invocation_literal = invocation_literal,
             args_json = args_json,
             function_name = function_name,
         );
 
-        // Execute; scope resolved by host via LIFO (we entered context above).
+        // Execute; host calls resolve their scope from the invocation entered above.
         let script = Script::new("invoke_stream.js", &js_code);
         let js_result = self
             .run_eval_with_scope(scope, script, ClearPolicy::Keep)
@@ -606,30 +581,18 @@ impl QuickJSBridge {
     }
 }
 
+/// Ask for gate authorization on the stream of the invocation whose tool call was held.
+/// An invocation without a stream (a dispatch) has nowhere to ask: the prompt never goes to
+/// another invocation's stream, even one open in the same Context.
 pub(crate) fn emit_gate_input_required(
     yield_tx_by_session: &Arc<
         dashmap::DashMap<StreamSessionId, tokio::sync::mpsc::UnboundedSender<Value>>,
     >,
-    stream_sessions: &super::StreamSessionMap,
-    scope: &baml_rt_core::context::RuntimeScope,
+    stream_session: Option<StreamSessionId>,
     prompt: &str,
 ) {
-    let session_id = stream_sessions.iter().find_map(|entry| {
-        let session = entry.value();
-        if session.is_terminated() {
-            return None;
-        }
-        if session.scope == *scope {
-            return Some(*entry.key());
-        }
-        // Tool execution may attach task_id while the stream session was registered under
-        // message_scope first — match the active context for tier-3 gate injection.
-        (session.scope.context_id() == scope.context_id()
-            && session.scope.agent_id() == scope.agent_id())
-        .then_some(*entry.key())
-    });
-    let Some(session_id) = session_id else {
-        tracing::debug!("gate auth: no active stream session for InputRequired injection");
+    let Some(session_id) = stream_session else {
+        tracing::debug!("gate auth: invocation has no stream for InputRequired injection");
         return;
     };
     let chunk = serde_json::json!({

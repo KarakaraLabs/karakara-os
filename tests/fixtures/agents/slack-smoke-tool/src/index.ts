@@ -1,5 +1,5 @@
 /// <reference path="./baml-runtime.d.ts" />
-import type { ToolInput, ToolOutput, ToolSession } from "./baml-runtime";
+import type { HostInvocation, ToolInput, ToolOutput, ToolSession } from "./baml-runtime";
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return value != null && typeof value === "object";
@@ -11,15 +11,15 @@ function countConversations(output: unknown): number {
   return Array.isArray(conversations) ? conversations.length : 0;
 }
 
-async function onChatMessage(message: ChatMessage): Promise<void> {
-  const s = session(message);
+async function onChatMessage(message: ChatMessage, host: HostInvocation): Promise<void> {
+  const s = session(message, host);
   await s.run(async () => {
     let toolSession: ToolSession<
       ToolInput<"support/slack">,
       ToolOutput<"support/slack">
     > | null = null;
     try {
-      toolSession = await openToolSession("support/slack");
+      toolSession = await host.openToolSession("support/slack");
       await toolSession.send({
         kinds: ["public_channel"],
         limit: 5,

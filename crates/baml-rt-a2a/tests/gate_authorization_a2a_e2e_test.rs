@@ -38,35 +38,31 @@ static GATE: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
 
 fn gate_invoker_js() -> String {
     r#"
-    globalThis.onChatMessage = async function(message) {
+    globalThis.onChatMessage = async function(message, host) {
         const text = message?.parts?.[0]?.text || "";
         if (text.includes("gate-e2e") || text.trim() === "approve") {
             try {
                 const args = JSON.stringify({
                     expression: { left: 1, operation: "Add", right: 2 }
                 });
-                const result = await __tool_invoke("support/gate_delete", args);
-                __chat_yield({
-                    __session: message.__session,
-                    message: { parts: [{ text: "executed:" + JSON.stringify(result) }] }
+                const result = await __tool_invoke(host.__inv, "support/gate_delete", args);
+                host.yield({ message: { parts: [{ text: "executed:" + JSON.stringify(result) }] }
                 });
-                __chat_yield({ __session: message.__session, final: true });
+                host.yield({ final: true });
             } catch (e) {
                 const msg = String(e);
                 if (msg.includes("Gate authorization required")) {
                     return;
                 }
-                __chat_yield({
-                    __session: message.__session,
-                    message: { parts: [{ text: "tool-error:" + msg }] },
+                host.yield({ message: { parts: [{ text: "tool-error:" + msg }] },
                     final: true
                 });
                 return;
             }
             return;
         }
-        __chat_yield({ __session: message.__session, message: { parts: [{ text: "unknown" }] } });
-        __chat_yield({ __session: message.__session, final: true });
+        host.yield({ message: { parts: [{ text: "unknown" }] } });
+        host.yield({ final: true });
     };
     "#
     .to_string()

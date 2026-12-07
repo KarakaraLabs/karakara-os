@@ -606,10 +606,10 @@ mod tests {
     async fn setup_agent_with_js_inner() -> A2aAgent {
         tracing::info!("setup_agent_with_js_inner: Starting agent setup");
         let js_code = r#"
-            globalThis.onChatMessage = async function(message) {
+            globalThis.onChatMessage = async function(message, host) {
                 const text = (message && message.parts && message.parts[0] && message.parts[0].text) || "friend";
                 if (text === "task") {
-                    __chat_yield({
+                    host.yield({
                         task: {
                             metadata: { agent: "test-agent" },
                             status: { state: "TASK_STATE_WORKING" }
@@ -618,8 +618,8 @@ mod tests {
                     });
                     return;
                 }
-                __chat_yield({ message: { parts: [{ text: "hi " + text }] } });
-                __chat_yield({ message: { parts: [{ text: "done" }] }, final: true });
+                host.yield({ message: { parts: [{ text: "hi " + text }] } });
+                host.yield({ message: { parts: [{ text: "done" }] }, final: true });
             };
         "#;
         tracing::info!("setup_agent_with_js_inner: Creating builder");

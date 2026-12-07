@@ -1,5 +1,10 @@
 /// <reference path="./baml-runtime.d.ts" />
-import type { ClickUpIntent, RunContext, SessionResult } from "./baml-runtime";
+import type {
+  ClickUpIntent,
+  HostInvocation,
+  RunContext,
+  SessionResult,
+} from "./baml-runtime";
 import {
   clickUpCreateSpecFromIntent,
   clickUpDeleteSpecFromIntent,
@@ -32,9 +37,10 @@ import {
  * Used when the specialist's classified intent does not have a deterministic workflow.
  */
 async function runPlannedIntent(
+  host: HostInvocation,
   intent: ClickUpIntent,
 ): Promise<SessionResult> {
-  const planResult = await PlanClickUpWork({
+  const planResult = await host.baml.PlanClickUpWork({
     intent: intent.intent,
     operation_kind: intent.operation_kind,
   });
@@ -55,6 +61,7 @@ async function runPlannedIntent(
     };
   }
   return runClickUpStructuredPlan(
+    host,
     `clickup-chat-${Date.now()}`,
     structured,
     intent.intent,
@@ -75,10 +82,10 @@ __chat_register({
 
     let resolvedIntent: ClickUpIntent | null = null;
     while (true) {
-      const intentResult = await InferClickUpIntent({});
+      const intentResult = await ctx.baml.InferClickUpIntent({});
 
       if (isClickUpPriorityIntent(intentResult)) {
-        return runClickUpPriorityWorkflow(intentResult);
+        return runClickUpPriorityWorkflow(ctx, intentResult);
       }
       if (isClickUpIntent(intentResult)) {
         resolvedIntent = intentResult;
@@ -109,43 +116,43 @@ __chat_register({
     // and TypeScript owns teams → spaces → lists → tasks → status filter. Nothing about whether the
     // traversal is complete is left to a step-scoped executor decision.
     if (isDeterministicTaskRead(resolvedIntent)) {
-      return runClickUpTaskQueryWorkflow(resolvedIntent);
+      return runClickUpTaskQueryWorkflow(ctx, resolvedIntent);
     }
 
     // The specialist owns provider-specific update fields and resolves them under the same safety
     // gates whether the request came directly from a user or through the coordinator.
     const updateSpec = clickUpUpdateSpecFromIntent(resolvedIntent);
     if (updateSpec) {
-      return runClickUpWriteWorkflow(updateSpec);
+      return runClickUpWriteWorkflow(ctx, updateSpec);
     }
 
     // Deleting explicitly-named tasks (one or many) runs deterministically with no confirmation:
     // the user named the exact tasks, so each is resolved and removed in a single pass.
     const multiDeleteSpec = clickUpMultiDeleteSpecFromIntent(resolvedIntent);
     if (multiDeleteSpec) {
-      return runClickUpMultiDeleteWorkflow(multiDeleteSpec);
+      return runClickUpMultiDeleteWorkflow(ctx, multiDeleteSpec);
     }
 
     // A delete selected by a fuzzy filter needs the user's answer between finding the task and
     // removing it, which a single planned step cannot express.
     if (resolvedIntent.operation_kind === "delete") {
-      return runClickUpDeleteWorkflow(clickUpDeleteSpecFromIntent(resolvedIntent), awaitReply);
+      return runClickUpDeleteWorkflow(ctx, clickUpDeleteSpecFromIntent(resolvedIntent), awaitReply);
     }
 
     // Creating several named tasks loops the deterministic create over every name, resolving the
     // list once — reliable where the model-driven walk stopped after the first task.
     const multiCreateSpec = clickUpMultiCreateSpecFromIntent(resolvedIntent);
     if (multiCreateSpec) {
-      return runClickUpMultiCreateWorkflow(multiCreateSpec, awaitReply);
+      return runClickUpMultiCreateWorkflow(ctx, multiCreateSpec, awaitReply);
     }
 
     // Creating a task needs only the list id, so code walks teams → spaces → lists directly.
     const createSpec = clickUpCreateSpecFromIntent(resolvedIntent);
     if (createSpec) {
-      return runClickUpCreateWorkflow(createSpec, awaitReply);
+      return runClickUpCreateWorkflow(ctx, createSpec, awaitReply);
     }
 
-    return runPlannedIntent(resolvedIntent);
+    return runPlannedIntent(ctx, resolvedIntent);
   },
 
   onDispatch: onClickupSourceDispatch,

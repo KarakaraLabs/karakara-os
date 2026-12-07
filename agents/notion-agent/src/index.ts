@@ -1,5 +1,6 @@
 /// <reference path="./baml-runtime.d.ts" />
 import type {
+  HostInvocation,
   NotionInput,
   NotionOutput,
   ReplyPart,
@@ -219,8 +220,8 @@ function isNotionNotFound(error: unknown): boolean {
   );
 }
 
-async function invokeNotion(input: NotionInput): Promise<NotionOutput> {
-  const outcome = await invokeTool("support/notion", input);
+async function invokeNotion(host: HostInvocation, input: NotionInput): Promise<NotionOutput> {
+  const outcome = await host.invokeTool("support/notion", input);
   if (outcome.status === "error") {
     throw new NotionToolCallError(outcome.error);
   }
@@ -252,6 +253,7 @@ function addCandidates(
 }
 
 async function retrieveCandidates(
+  host: HostInvocation,
   retrieval: NotionRetrieval,
   userText: string,
   findings: NotionFindings,
@@ -273,7 +275,7 @@ async function retrieveCandidates(
 
   for (const target of directTargets) {
     try {
-      const output = await invokeNotion({ page_id: target.id });
+      const output = await invokeNotion(host, { page_id: target.id });
       addCandidates(candidates, findings, output, queries, directIds);
     } catch (error) {
       if (!isNotionNotFound(error)) throw error;
@@ -299,7 +301,7 @@ async function retrieveCandidates(
       const apiPageLimit =
         retrieval.selection === "all_matches" ? MAX_SEARCH_PAGES_PER_QUERY : 1;
       for (let apiPage = 0; apiPage < apiPageLimit; apiPage++) {
-        const output = await invokeNotion({
+        const output = await invokeNotion(host, {
           query,
           start_cursor: cursor,
           page_size: SEARCH_PAGE_SIZE,
@@ -339,13 +341,11 @@ function selectedPageLimit(retrieval: NotionRetrieval): number {
 }
 
 async function runNotionRetrieval(
+  host: HostInvocation,
   userText: string,
   retrieval: NotionRetrieval,
 ): Promise<SessionResult> {
-  const executionSession =
-    typeof openA2aExecutionSession === "function"
-      ? await openA2aExecutionSession(`notion-${Date.now()}`)
-      : null;
+  const executionSession = await host.openA2aExecutionSession();
   const intentId = `intent-notion-${slugGoal(retrieval.goal)}`;
   const intentPhase = executionSession
     ? await executionSession.submitIntent({
@@ -386,7 +386,7 @@ async function runNotionRetrieval(
   const findings = emptyFindings();
   try {
     await executable?.startStep?.("retrieve-pages");
-    const retrieved = await retrieveCandidates(retrieval, userText, findings);
+    const retrieved = await retrieveCandidates(host, retrieval, userText, findings);
     const limit = selectedPageLimit(retrieval);
     const selected = retrieved.candidates
       .slice(0, limit)
@@ -415,7 +415,7 @@ async function runNotionRetrieval(
       let successfulReads = 0;
       for (const page of selected) {
         try {
-          const output = await invokeNotion({ block_id: page.id });
+          const output = await invokeNotion(host, { block_id: page.id });
           addToolOutput(findings, output, page);
           successfulReads++;
         } catch (error) {
@@ -435,7 +435,7 @@ async function runNotionRetrieval(
     }
 
     await executable?.startStep?.("answer");
-    const finalMessage = (await AnswerFromNotion({
+    const finalMessage = (await host.baml.AnswerFromNotion({
       goal: retrieval.goal,
       user_message: userText,
       read_mode: retrieval.read_mode,
@@ -466,9 +466,9 @@ __chat_register({
     let text = normalizeUserMessage(ctx.text || "unknown");
 
     while (true) {
-      const decision = await PlanNotionRetrieval({ user_message: text });
+      const decision = await ctx.baml.PlanNotionRetrieval({ user_message: text });
       if (isNotionRetrieval(decision)) {
-        return runNotionRetrieval(text, decision);
+        return runNotionRetrieval(ctx, text, decision);
       }
       if (isNotRelevant(decision)) {
         return {

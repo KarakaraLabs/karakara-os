@@ -106,8 +106,13 @@ async fn test_quickjs_concurrent_scope_propagation() {
     bridge
         .register_js_tool(
             "js/scope_tool",
-            r#"async function(args) {
-                const session = await openToolSession("test/scope_echo");
+            r#"async function(args, host) {
+                // The first session lets the other invocations start; the second one is
+                // opened after they have, and must still belong to this invocation.
+                const warmup = await host.openToolSession("test/scope_echo");
+                await warmup.send(args);
+                await warmup.continue();
+                const session = await host.openToolSession("test/scope_echo");
                 await session.send(args);
                 const step = await session.continue();
                 return step && step.output ? step.output : {};
@@ -221,8 +226,8 @@ async fn test_quickjs_concurrent_stream_scope_propagation() {
     bridge
         .register_js_tool(
             "js/scope_stream",
-            r#"async function(args) {
-                const session = await openToolSession("test/scope_echo");
+            r#"async function(args, host) {
+                const session = await host.openToolSession("test/scope_echo");
                 await session.send(args || {});
                 const step = await session.continue();
                 const result = step && step.output ? step.output : {};
@@ -348,8 +353,8 @@ async fn test_bridge_lock_not_held_across_async_work() {
     bridge
         .register_js_tool(
             "js/barrier_tool",
-            r#"async function(args) {
-                const session = await openToolSession("test/barrier");
+            r#"async function(args, host) {
+                const session = await host.openToolSession("test/barrier");
                 await session.send(args || {});
                 const step = await session.continue();
                 return step && step.output ? step.output : {};
@@ -461,18 +466,18 @@ impl BamlTool for ScopeEchoTool {
     type Output = ScopeEchoOutput;
 
     fn description(&self) -> &'static str {
-        "Echoes current runtime scope."
+        "Echoes the Context and Task the host ran the call under."
     }
 
     async fn execute(
         &self,
-        _ctx: &ToolSessionContext,
+        ctx: &ToolSessionContext,
         args: Self::Input,
     ) -> baml_rt::Result<Self::Output> {
         Ok(ScopeEchoOutput {
-            context_id: args.context_id,
+            context_id: Some(ctx.context_id.as_str().to_string()),
             message_id: args.message_id,
-            task_id: args.task_id,
+            task_id: ctx.task_id.as_ref().map(|task| task.as_str().to_string()),
         })
     }
 }
@@ -606,8 +611,8 @@ impl PlanningResolver for CanonicalizingResolver {
 /// Regression test for error-path cleanup in `invoke_js_function_stream`.
 ///
 /// If a stream invocation fails (e.g. missing JS function), the permit, session map
-/// entry, LIFO context, and JS global overrides must all be cleaned up. Otherwise the
-/// next stream invocation would deadlock on the semaphore or see stale globals.
+/// entry and invocation must all be cleaned up. Otherwise the next stream invocation
+/// would deadlock on the semaphore.
 ///
 /// Sequence:
 /// 1. Force failure: `invoke_js_function_stream("nonExistentStreamFn", ...)` → Err
@@ -642,8 +647,8 @@ async fn test_failed_stream_does_not_leak_state() {
         guard
             .eval_sync(
                 r#"
-            globalThis.onChatMessage = async function(args) {
-                __chat_yield({
+            globalThis.onChatMessage = async function(args, host) {
+                host.yield({
                     task: { status: { state: "TASK_STATE_COMPLETED" } },
                     payload: "done"
                 });
@@ -748,10 +753,10 @@ async fn test_message_data_part_reaches_on_chat_message() {
         guard
             .eval_sync(
                 r#"
-                globalThis.onChatMessage = async function(args) {
+                globalThis.onChatMessage = async function(args, host) {
                     const parts = (args && args.parts) || [];
                     const data = parts.map((p) => p && p.data).find((d) => d != null) || null;
-                    __chat_yield({
+                    host.yield({
                         task: { status: { state: "TASK_STATE_COMPLETED" } },
                         payload: JSON.stringify({ data, text: parts[0] && parts[0].text })
                     });
@@ -900,9 +905,9 @@ async fn test_stream_finalize_closes_tool_sessions_no_leak() {
         guard
             .eval_sync(
                 r#"
-            globalThis.onChatMessage = async function(args) {
-                await __tool_session_open('test/scope_echo', '{}');
-                __chat_yield({
+            globalThis.onChatMessage = async function(args, host) {
+                await __tool_session_open(host.__inv, 'test/scope_echo', '{}');
+                host.yield({
                     task: { status: { state: "TASK_STATE_COMPLETED" } },
                     payload: "done"
                 });

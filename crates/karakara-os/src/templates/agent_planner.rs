@@ -327,7 +327,7 @@ __chat_register({{
 
     let resolvedIntent: {pascal_name}Intent | null = null;
     for (let i = 0; i <= MAX_CLARIFY; i++) {{
-      const intentResult = await Infer{pascal_name}Intent({{ user_message: text }});
+      const intentResult = await ctx.baml.Infer{pascal_name}Intent({{ user_message: text }});
 
       if (is{pascal_name}Intent(intentResult)) {{
         resolvedIntent = intentResult;
@@ -348,7 +348,7 @@ __chat_register({{
 
     if (!resolvedIntent) return {{ error: "Could not determine a valid intent." }};
 
-    const planResult = await Plan{pascal_name}Work({{
+    const planResult = await ctx.baml.Plan{pascal_name}Work({{
       intent: resolvedIntent.intent,
       operation_kind: resolvedIntent.operation_kind || "read",
     }});
@@ -375,16 +375,14 @@ fn generate_run_plan_function(pascal_name: &str, has_tools: bool) -> String {
     if has_tools {
         format!(
             r##"async function run{pascal_name}Plan(
-  _ctx: RunContext,
+  ctx: RunContext,
   userText: string,
   plan: {pascal_name}Plan,
   operationKind: string,
 ): Promise<SessionResult> {{
   const {{ goal, steps }} = plan;
 
-  const executionSession = typeof openA2aExecutionSession === "function"
-    ? await openA2aExecutionSession("planner-" + Date.now().toString())
-    : null;
+  const executionSession = await ctx.openA2aExecutionSession();
   const intentId = "intent-" + slugGoal(goal);
 
   const intentPhase = executionSession
@@ -407,7 +405,7 @@ fn generate_run_plan_function(pascal_name: &str, has_tools: bool) -> String {
     for (const toolStep of steps.filter((s) => s.kind !== "synthesize")) {{
       if (executable) await executable.startStep?.(toolStep.id, ["#1"]);
 
-      await runGeneratedStepExecutor("Choose{pascal_name}Action", {{
+      await ctx.runGeneratedStepExecutor("Choose{pascal_name}Action", {{
         goal,
         step_description: toolStep.description,
         operation_kind: operationKind,
@@ -421,7 +419,7 @@ fn generate_run_plan_function(pascal_name: &str, has_tools: bool) -> String {
 
     let finalMessage: StructuredReply;
     try {{
-      finalMessage = await Present{pascal_name}ToUser({{ user_message: userText, goal }});
+      finalMessage = await ctx.baml.Present{pascal_name}ToUser({{ user_message: userText, goal }});
     }} catch (_) {{
       finalMessage = textReply("Completed execution, but synthesis failed.");
     }}
@@ -441,13 +439,13 @@ fn generate_run_plan_function(pascal_name: &str, has_tools: bool) -> String {
     } else {
         format!(
             r##"async function run{pascal_name}Plan(
-  _ctx: RunContext,
+  ctx: RunContext,
   userText: string,
   plan: {pascal_name}Plan,
   _operationKind: string,
 ): Promise<SessionResult> {{
   const goal = plan.goal || userText;
-  const message = await Present{pascal_name}ToUser({{ user_message: userText, goal }});
+  const message = await ctx.baml.Present{pascal_name}ToUser({{ user_message: userText, goal }});
   return {{ message }};
 }}"##,
             pascal_name = pascal_name

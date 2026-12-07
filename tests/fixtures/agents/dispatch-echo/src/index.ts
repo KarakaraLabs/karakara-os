@@ -4,6 +4,7 @@ import type {
   DispatchRunContext,
   HostDispatchAck,
   HostDispatchRequest,
+  HostInvocation,
   SessionResult,
   ToolSession,
 } from "./baml-runtime";
@@ -62,7 +63,10 @@ async function runToolSession<I, O>(
   }
 }
 
-async function scheduleCallback(command: CallbackCommand): Promise<string> {
+async function scheduleCallback(
+  host: HostInvocation,
+  command: CallbackCommand,
+): Promise<string> {
   const sourceKey = `dispatch-echo:callback:${command.token}`;
   const input: CallbackScheduleInput = {
     op: "schedule",
@@ -76,7 +80,7 @@ async function scheduleCallback(command: CallbackCommand): Promise<string> {
     input.continuation = "resume_current_task";
     input.dedupeKey = command.token;
   }
-  const raw = await runToolSession(openToolSession("system/callback"), input);
+  const raw = await runToolSession(host.openToolSession("system/callback"), input);
   let dispatchContextId = "";
   let dispatchTaskId = "";
   if (isObject(raw)) {
@@ -98,7 +102,10 @@ function callbackTokenFromRequest(request: HostDispatchRequest): string | null {
   return payload && typeof payload.token === "string" ? payload.token : null;
 }
 
-async function handleCallbackDispatch(request: HostDispatchRequest): Promise<HostDispatchAck> {
+async function handleCallbackDispatch(
+  host: HostInvocation,
+  request: HostDispatchRequest,
+): Promise<HostDispatchAck> {
   const messages = extractDispatchMessages(request);
   const token = callbackTokenFromRequest(request);
   if (!token) {
@@ -110,7 +117,7 @@ async function handleCallbackDispatch(request: HostDispatchRequest): Promise<Hos
 
   try {
     await runToolSession(
-      openToolSession("system/discover_tools", { reason: "callback provenance probe" }),
+      host.openToolSession("system/discover_tools", { reason: "callback provenance probe" }),
       { query: token, limit: 1 },
     );
     return {
@@ -131,7 +138,7 @@ __chat_register({
   run: async (ctx): Promise<SessionResult> => {
     const callbackCommand = parseCallbackCommand(ctx.text);
     if (callbackCommand) {
-      const detail = await scheduleCallback(callbackCommand);
+      const detail = await scheduleCallback(ctx, callbackCommand);
       return { message: detail };
     }
     return { message: "dispatch-echo does not handle A2A messages" };
@@ -140,7 +147,7 @@ __chat_register({
   onDispatch: async (ctx: DispatchRunContext): Promise<HostDispatchAck> => {
     const request = ctx.request;
     if (request.routing_key === "system:callback") {
-      return handleCallbackDispatch(request);
+      return handleCallbackDispatch(ctx, request);
     }
     const messages = extractDispatchMessages(request);
     return {

@@ -12,15 +12,20 @@
  * tool sessions (the JS thread is not blocked), so deliveries can overlap in time.
  * A last call, `window`, records when the turn started and ended.
  */
-import type { DispatchRunContext, HostDispatchAck, SessionResult } from "./baml-runtime";
+import type {
+  DispatchRunContext,
+  HostDispatchAck,
+  HostInvocation,
+  SessionResult,
+} from "./baml-runtime";
 
 type ProbePayload = {
   token?: unknown;
   holdMs?: unknown;
 };
 
-async function probeHost(query: string): Promise<void> {
-  const session = await openToolSession("system/discover_tools", {
+async function probeHost(host: HostInvocation, query: string): Promise<void> {
+  const session = await host.openToolSession("system/discover_tools", {
     reason: "choreography hold",
   });
   try {
@@ -42,7 +47,9 @@ async function probeHost(query: string): Promise<void> {
 }
 
 __chat_register({
-  run: async (): Promise<SessionResult> => {
+  run: async (ctx): Promise<SessionResult> => {
+    // A chat turn leaves a mark too, so tests can see which Context it was recorded in.
+    await probeHost(ctx, `chat token=${ctx.text} turn`);
     return { message: "choreography-subscriber only handles dispatched events" };
   },
 
@@ -55,16 +62,16 @@ __chat_register({
       source_kind?: string;
       source_key?: string;
     };
-    await probeHost(
+    await probeHost(ctx,
       `receipt token=${token} message_id=${request.message_id} task_id=${request.task_id} ` +
         `context_id=${request.context_id} routing_key=${request.routing_key} ` +
         `source_kind=${request.source_kind} source_key=${request.source_key}`,
     );
     const startedAt = Date.now();
     while (Date.now() - startedAt < holdMs) {
-      await probeHost(`hold token=${token}`);
+      await probeHost(ctx, `hold token=${token}`);
     }
-    await probeHost(`window token=${token} started_ms=${startedAt} ended_ms=${Date.now()}`);
+    await probeHost(ctx, `window token=${token} started_ms=${startedAt} ended_ms=${Date.now()}`);
     return {
       accepted: true,
       detail: `message_type=${ctx.request.message_type} token=${token} held_ms=${
