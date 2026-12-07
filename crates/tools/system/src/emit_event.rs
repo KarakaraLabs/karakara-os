@@ -70,11 +70,21 @@ impl AgentEventEnvelope {
     /// `task_id` stays unset so each subscriber gets its own Task under the shared
     /// Context; the host-stamped `message_id` is what makes that Task deterministic.
     pub fn into_produced_event(item: &IngressItem) -> Result<ProducedEvent> {
-        let envelope: Self = serde_json::from_str(&item.payload_json).map_err(|err| {
+        Self::from_ingress_item(item)?.produced_event(item)
+    }
+
+    /// Read back the envelope `system/emit_event` stored as the item's payload.
+    pub fn from_ingress_item(item: &IngressItem) -> Result<Self> {
+        serde_json::from_str(&item.payload_json).map_err(|err| {
             BamlRtError::InvalidArgument(format!(
                 "agent event ingress payload deserialize failed: {err}"
             ))
-        })?;
+        })
+    }
+
+    /// [`Self::into_produced_event`] for an envelope already read from `item`.
+    pub fn produced_event(self, item: &IngressItem) -> Result<ProducedEvent> {
+        let envelope = self;
         let routing_key =
             AgentDispatchRoutingKey::parse(AGENT_EVENT_ROUTING_KEY).ok_or_else(|| {
                 BamlRtError::InvalidArgument(format!(
@@ -284,7 +294,7 @@ async fn emit_event(
         source_kind: agent_event_source_kind(),
         source_key,
         payload_json: serde_json::to_string(&envelope).map_err(BamlRtError::Json)?,
-        enqueued_at_unix_ms: now_unix_ms(clock_events::AGENT_EVENT_EMIT),
+        enqueued_at_unix_ms: next_emit_order_ms(),
     };
 
     let enqueued = require_ingress_store()?.enqueue(&item).await?;
@@ -303,4 +313,27 @@ async fn emit_event(
         event_id: ingress_id.to_string(),
         enqueued,
     })
+}
+
+/// Enqueue time for the next emission, strictly increasing within this process.
+///
+/// The inbox hands events out in enqueue-time order, which is the emit order each
+/// `(Context, Agent)` pair is served in. Two emissions in the same millisecond would
+/// otherwise tie and fall back to their random ids.
+fn next_emit_order_ms() -> u64 {
+    static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let now_ms = now_unix_ms(clock_events::AGENT_EVENT_EMIT);
+    let mut last = LAST.load(std::sync::atomic::Ordering::Relaxed);
+    loop {
+        let next = now_ms.max(last + 1);
+        match LAST.compare_exchange_weak(
+            last,
+            next,
+            std::sync::atomic::Ordering::Relaxed,
+            std::sync::atomic::Ordering::Relaxed,
+        ) {
+            Ok(_) => return next,
+            Err(observed) => last = observed,
+        }
+    }
 }

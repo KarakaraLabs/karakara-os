@@ -12,6 +12,13 @@
     "capabilities": [
       "choreography:emit"
     ],
+    "subscriptions": [
+      {
+        "source_kinds": [
+          "agent"
+        ]
+      }
+    ],
     "emits": [
       "choreography.probe.v1",
       "choreography.unheard.v1",

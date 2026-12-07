@@ -6,10 +6,13 @@
 //!
 //! [`matching_subscriber_routes`] and [`deliver_to_subscribers`] are the single
 //! delivery primitive used by in-process event dispatch and HTTP publish ingress.
+//! Matched subscribers are dispatched concurrently: one subscriber's turn never waits
+//! behind another's.
 
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use futures_util::future::join_all;
 use tracing::warn;
 
 use crate::{
@@ -59,6 +62,28 @@ pub fn matching_subscriber_routes(
             }
         })
         .collect()
+}
+
+/// Subscribers of an agent-emitted event: every subscription match except the emitter.
+///
+/// An agent never receives its own emission, so a broad subscription (for example
+/// `source_kinds: ["agent"]`) cannot loop back; deliberate self-continuation is
+/// `system/callback`.
+pub fn matching_subscriber_routes_excluding_emitter(
+    entries: &[AgentDiscoveryEntry],
+    event: &PublishedEvent,
+    emitter: &AgentPackageName,
+) -> Vec<AgentRouteKey> {
+    let mut routes = matching_subscriber_routes(entries, event);
+    routes.retain(|route| &route.agent_package != emitter);
+    routes
+}
+
+/// Whether a publish is the event's first trip through the spine or a redelivery.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PublishAttempt {
+    First,
+    Retry,
 }
 
 /// Port for delivering a dispatch request to one agent route.
@@ -127,11 +152,28 @@ impl HostPublishService {
         event: ProducedEvent,
         port: &dyn AgentDispatchPort,
     ) -> Result<EventDeliveryOutcome> {
-        if let Some(recorder) = self.recorder.as_ref() {
+        let targets = matching_subscriber_routes(entries, &event.as_published_event());
+        self.publish_to_targets(&targets, event, port, PublishAttempt::First)
+            .await
+    }
+
+    /// [`Self::publish`] for a caller that already chose the targets, such as a retry
+    /// that reaches only the subscribers still owed the event.
+    pub async fn publish_to_targets(
+        &self,
+        targets: &[AgentRouteKey],
+        event: ProducedEvent,
+        port: &dyn AgentDispatchPort,
+        attempt: PublishAttempt,
+    ) -> Result<EventDeliveryOutcome> {
+        // The event entered the spine once: a retry must not record its arrival again.
+        if attempt == PublishAttempt::First
+            && let Some(recorder) = self.recorder.as_ref()
+        {
             recorder.record_source_poll(&event).await?;
         }
         let dispatch_request = event.clone().into_dispatch_request();
-        let outcome = publish_to_subscribers(entries, event.clone(), port).await?;
+        let outcome = deliver_to_targets(targets, event, port).await;
         if let Some(recorder) = self.recorder.as_ref() {
             for (route, failure) in &outcome.failures {
                 // Agent rejections are recorded by the runner dispatch boundary; publish
@@ -180,30 +222,38 @@ pub async fn deliver_to_subscribers(
     event: ProducedEvent,
     port: &dyn AgentDispatchPort,
 ) -> Result<EventDeliveryOutcome> {
-    let published = event.as_published_event();
-    let targets = index.matching_routes(&published);
+    let targets = index.matching_routes(&event.as_published_event());
+    Ok(deliver_to_targets(&targets, event, port).await)
+}
 
-    if targets.is_empty() {
-        return Ok(EventDeliveryOutcome {
-            subscribers_matched: 0,
-            subscribers_accepted: 0,
-            acceptances: Vec::new(),
-            failures: Vec::new(),
-        });
-    }
-
-    let request = event.into_dispatch_request();
+/// Dispatch one produced event to every target at once and aggregate the outcomes.
+///
+/// Each target gets its own deterministic task scope. A target that fails or rejects
+/// is reported in the outcome and never holds back or cancels its siblings.
+pub async fn deliver_to_targets(
+    targets: &[AgentRouteKey],
+    event: ProducedEvent,
+    port: &dyn AgentDispatchPort,
+) -> EventDeliveryOutcome {
     let mut outcome = EventDeliveryOutcome {
         subscribers_matched: targets.len(),
         subscribers_accepted: 0,
         acceptances: Vec::new(),
         failures: Vec::new(),
     };
+    if targets.is_empty() {
+        return outcome;
+    }
 
-    for target in &targets {
+    let request = event.into_dispatch_request();
+    let dispatches = targets.iter().map(|target| {
         let mut request = request.clone();
         ensure_dispatch_task_scope(&mut request, target);
-        match port.dispatch(target, request).await {
+        port.dispatch(target, request)
+    });
+    // Outcomes are aggregated in target order, whatever order the dispatches finish in.
+    for (target, dispatched) in targets.iter().zip(join_all(dispatches).await) {
+        match dispatched {
             Ok(ack) if ack.accepted => {
                 outcome.subscribers_accepted += 1;
                 outcome.acceptances.push(SubscriberAcceptance {
@@ -224,8 +274,7 @@ pub async fn deliver_to_subscribers(
             )),
         }
     }
-
-    Ok(outcome)
+    outcome
 }
 
 #[cfg(test)]

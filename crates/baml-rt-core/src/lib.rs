@@ -100,7 +100,9 @@ pub use error::{
 };
 pub use event_delivery::{
     AgentDispatchPort, DiscoveryPublishClient, HostPublishClient, HostPublishService,
-    SubscriberIndex, deliver_to_subscribers, matching_subscriber_routes, publish_to_subscribers,
+    PublishAttempt, SubscriberIndex, deliver_to_subscribers, deliver_to_targets,
+    matching_subscriber_routes, matching_subscriber_routes_excluding_emitter,
+    publish_to_subscribers,
 };
 pub use event_producer::{
     AGENT_EVENT_ROUTING_KEY, AGENT_EVENT_SOURCE_KIND, EventDeliveryOutcome, ProducedEvent,

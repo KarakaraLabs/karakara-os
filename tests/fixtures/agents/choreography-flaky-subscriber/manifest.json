@@ -1,0 +1,25 @@
+{
+  "version": "1.0.0",
+  "name": "choreography-flaky-subscriber",
+  "entry_point": "src/index.ts",
+  "signature": "choreography-flaky-subscriber@1.0.0",
+  "tools": [
+    "system/discover_tools"
+  ],
+  "discovery": {
+    "description": "Fixture: a second choreography subscriber that rejects or fails a dispatch on demand",
+    "capabilities": [
+      "choreography:subscribe"
+    ],
+    "subscriptions": [
+      {
+        "schema_versions": [
+          "choreography.probe.v1"
+        ]
+      }
+    ]
+  },
+  "tags": [
+    "fixture"
+  ]
+}
