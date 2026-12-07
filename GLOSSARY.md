@@ -44,6 +44,10 @@ _Avoid_: Job, run, turn
 The immutable single-Agent binding of a Task from creation; writes from any other Agent are rejected rather than re-scoped.
 _Avoid_: Task lock, task assignment
 
+**Invocation**:
+One host-initiated entry into an Agent's code (a chat turn, a Dispatch, a `withTask` unit, or a JS tool call), carrying its own Context and Task. Agent code reaches the host only through the object the host hands that entry, so Invocations that interleave inside one Boot never share scope.
+_Avoid_: Call, request, frame, ambient scope
+
 **Episode**:
 The complete, deterministically ordered narrative of a Task combining prior visible history, in-task events, status transitions, and produced outputs for replay and inspection.
 _Avoid_: Transcript, trace, log
