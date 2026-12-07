@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::EventSubscription;
+use crate::{EventSchemaVersion, EventSubscription};
 
 fn default_entry_point() -> String {
     "dist/index.js".to_string()
@@ -26,6 +26,10 @@ pub struct ManifestDiscovery {
     /// Event subscriptions this agent wants the host to deliver.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub subscriptions: Vec<EventSubscription>,
+    /// Outbound Contract: the domain event schemas this agent may emit through
+    /// `system/emit_event`. The host refuses any other schema.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub emits: Vec<EventSchemaVersion>,
 }
 
 /// Which prompt-context parts the host must build for one BAML function.
@@ -86,6 +90,15 @@ pub struct AgentManifest {
     /// phase prompts, the generated phase name such as `Foo__entry`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub function_context: BTreeMap<String, InvocationContextRequirements>,
+}
+
+impl AgentManifest {
+    /// Outbound Contract: the event schemas `discovery.emits` declares, empty when none.
+    pub fn emits(&self) -> &[EventSchemaVersion] {
+        self.discovery
+            .as_ref()
+            .map_or(&[], |discovery| discovery.emits.as_slice())
+    }
 }
 
 #[cfg(test)]

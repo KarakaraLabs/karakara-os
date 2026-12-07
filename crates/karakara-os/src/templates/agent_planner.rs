@@ -53,6 +53,7 @@ pub fn generate_manifest(
                 Some(description.to_string())
             },
             capabilities: Vec::new(),
+            emits: Vec::new(),
             subscriptions: subscriptions.to_vec(),
         })
     };

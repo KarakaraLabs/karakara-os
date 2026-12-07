@@ -129,9 +129,82 @@ class ReadOnlyFinishStep {
   reply StructuredReply @description("User-visible answer grounded in the archived tool results read in this session.")
 }
 // Domain types generated from the canonical tool schema graph
+class AgentEventSubscriptionDto {
+  schemaVersions string[]?
+  sourceKinds string[]?
+  sourceKeys string[]?
+  sourceKeyPrefixes string[]?
+  @@dynamic
+}
+
+class AgentCardDto {
+  name string
+  version string
+  contentHash (string | null)?
+  repositoryVersion (int | null)?
+  agentPackage string
+  tools string[]
+  description (string | null)?
+  capabilities string[]
+  tags string[]?
+  subscriptions AgentEventSubscriptionDto[]?
+  emits string[]?
+  @@dynamic
+}
+
+enum HistoryContextSessionOp {
+  SearchRead
+  PageRead
+}
+
+enum HistoryContextStatus {
+  Done
+    @alias("done")
+  Streaming
+    @alias("streaming")
+  Suspended
+    @alias("suspended")
+  Error
+    @alias("error")
+}
+
+class HistoryContextV1 {
+  hop int
+  op HistoryContextSessionOp
+  status HistoryContextStatus
+  truncated bool?
+  cursor (string | null)?
+  payload (map<string, OpaqueJson> | null)?
+  @@dynamic
+}
+
+class DiscoverAgentsNextOutput {
+  agents AgentCardDto[]
+  done bool
+  historyContext (HistoryContextV1 | null)?
+  @@dynamic
+}
+
+class DiscoverAgentsOpenInput {
+  reason (string | null)?
+  @@dynamic
+}
+
+class DiscoverAgentsSendInput {
+  query (string | null)?
+  requiredCapabilities (string[] | null)?
+  requiredSchemaVersions (string[] | null)?
+  requiredSourceKinds (string[] | null)?
+  limit (int | null)?
+  offset (int | null)?
+  @@dynamic
+}
+
 class EmitEventInput {
   schemaVersion string @description("Domain event name and version subscribers match on, for example `incident.diagnosed.v1`.")
   payload OpaqueJson @description("The event body: a single JSON object delivered to each subscriber.")
+  topic (string | null)? @description("Optional topic that narrows the event\'s source key to `agent:<package>/<topic>`. `/`-separated segments of letters, digits, `_`, `-` and `.`.")
+  dedupeKey (string | null)? @description("Optional stable key. A repeated call with the same key in the same context and schemaVersion returns the first event\'s id with `enqueued: false` and is not dispatched again.")
   @@dynamic
 }
 
@@ -144,7 +217,7 @@ class EmitEventOutput {
 /// Tool card for system/emit_event: metadata for polymorphic Open selection.
 class SystemEmitEventToolCard {
   tool_name "system/emit_event"
-  description "Emits one typed domain event onto the host event spine. Agents subscribed to the event's `schemaVersion` each receive it in their own task under the current context. Returns as soon as the event is durably enqueued; it does not wait for subscribers."
+  description "Emits one typed domain event onto the host event spine. Agents subscribed to the event's `schemaVersion` each receive it in their own task under the current context. The `schemaVersion` must be declared in this agent's manifest `emits`. Returns as soon as the event is durably enqueued; it does not wait for subscribers."
   session_policy "Strict"
   capability "OneShot"
   invocation_mode "single_shot"
@@ -185,4 +258,51 @@ type SystemEmitEventSessionStep = SystemEmitEventOpenStep | SystemEmitEventSendS
 
 class SystemEmitEventSessionPlan {
   step SystemEmitEventSessionStep @description("Emit one step. Legal `op` and field shapes: this return type and the `*OpenStep` / `*SendStep` / `SearchRead` / `PageRead` / `Finish` / `Abort` classes in this file — do not paraphrase JSON field lists in the prompt. @N beside a prior Send is an archive handle for PageRead/SearchRead (archive_ref is @ only). Do not use #N as an archive handle — #N indexes transcript lines only. Access: write.")
+}
+
+/// Tool card for system/discover_agents: metadata for polymorphic Open selection.
+class SystemDiscoverAgentsToolCard {
+  tool_name "system/discover_agents"
+  description "Browse available agents. You can optionally filter by query, requiredCapabilities, or matching event subscriptions. Omit filters to list all agents."
+  session_policy "Strict"
+  capability "Streaming"
+  invocation_mode "session"
+  input_summary "DiscoverAgentsSendInput"
+  tags string[] @description("Tool tags: system, discovery")
+}
+
+class SystemDiscoverAgentsOpenStep {
+  op "Open"
+  tool_name "system/discover_agents" @description("Tool to open")
+  initial_input DiscoverAgentsOpenInput? @description("Optional open payload.")
+}
+
+class SystemDiscoverAgentsSendStep {
+  op "Send"
+  tool_name "system/discover_agents" @description("Tool this Send targets")
+  input DiscoverAgentsSendInput @description("Payload for this step.")
+}
+
+class SystemDiscoverAgentsSearchReadStep {
+  op "SearchRead"
+  input ArchiveSearchReadInput @description("SearchRead step: archive_ref must be an @ handle (@1, @2, …) from a prior Send only — never #N or any # syntax (# indexes transcript lines, not archives). Read a filtered window: required archive_ref and non-empty grep. A matching field inside a rendered array item materializes the complete record; non-record content returns matching lines. Continue with the returned next_offset when more results remain. For contiguous unfiltered text, use PageRead instead.")
+}
+
+class SystemDiscoverAgentsPageReadStep {
+  op "PageRead"
+  input ArchivePageReadInput @description("PageRead step: archive_ref must be an @ handle (@1, @2, …) from a prior Send only — never #N or any # syntax (# indexes transcript lines, not archives). Read a contiguous window: required archive_ref; omit grep. Why: the summary line is not the body; this step materializes lines. The host line may show offset= for the next page. For line filtering, use SearchRead.")
+}
+
+class SystemDiscoverAgentsFinishStep {
+  op "Finish"
+}
+
+class SystemDiscoverAgentsAbortStep {
+  op "Abort"
+}
+
+type SystemDiscoverAgentsSessionStep = SystemDiscoverAgentsOpenStep | SystemDiscoverAgentsSendStep | SystemDiscoverAgentsSearchReadStep | SystemDiscoverAgentsPageReadStep | SystemDiscoverAgentsFinishStep | SystemDiscoverAgentsAbortStep
+
+class SystemDiscoverAgentsSessionPlan {
+  step SystemDiscoverAgentsSessionStep @description("Emit one step. Legal `op` and field shapes: this return type and the `*OpenStep` / `*SendStep` / `SearchRead` / `PageRead` / `Finish` / `Abort` classes in this file — do not paraphrase JSON field lists in the prompt. @N beside a prior Send is an archive handle for PageRead/SearchRead (archive_ref is @ only). Do not use #N as an archive handle — #N indexes transcript lines only. Access: read.")
 }

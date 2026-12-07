@@ -253,6 +253,7 @@ mod tests {
                 capabilities: vec![],
                 tags: vec![],
                 subscriptions: subs,
+                emits: vec![],
             },
         }
     }

@@ -471,6 +471,7 @@ mod tests {
                     description: None,
                     capabilities: vec![],
                     tags: vec![],
+                    emits: vec![],
                     subscriptions: vec![EventSubscription {
                         schema_versions: vec![
                             EventSchemaVersion::parse("host.source-records.v1").unwrap(),

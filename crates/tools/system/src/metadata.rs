@@ -83,7 +83,7 @@ pub fn system_emit_event_metadata() -> ToolFunctionMetadata {
     TypeBasedMetadataBuilder::<(), EmitEventInput, EmitEventOutput>::new(
         name,
         class_name,
-        "Emits one typed domain event onto the host event spine. Agents subscribed to the event's `schemaVersion` each receive it in their own task under the current context. Returns as soon as the event is durably enqueued; it does not wait for subscribers.".to_string(),
+        "Emits one typed domain event onto the host event spine. Agents subscribed to the event's `schemaVersion` each receive it in their own task under the current context. The `schemaVersion` must be declared in this agent's manifest `emits`. Returns as soon as the event is durably enqueued; it does not wait for subscribers.".to_string(),
     )
     .with_tags(vec![
         "system".to_string(),

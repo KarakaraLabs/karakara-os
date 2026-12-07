@@ -117,6 +117,7 @@ fn dispatch_echo_discovery_entry() -> AgentDiscoveryEntry {
             description: Some("Fixture: echoes dispatch requests".into()),
             capabilities: vec!["dispatch:echo".into()],
             tags: vec![],
+            emits: vec![],
             subscriptions: vec![EventSubscription {
                 schema_versions: vec![EventSchemaVersion::parse("host.source-records.v1").unwrap()],
                 source_kinds: vec![
@@ -146,6 +147,7 @@ fn dispatch_echo_callback_subscription_discovery_entry() -> AgentDiscoveryEntry 
             description: Some("Fixture: callback subscription only".into()),
             capabilities: vec!["dispatch:echo".into()],
             tags: vec![],
+            emits: vec![],
             subscriptions: vec![EventSubscription {
                 schema_versions: vec![EventSchemaVersion::parse("system.callback.v1").unwrap()],
                 source_kinds: vec![EventSourceKind::parse("system/callback").unwrap()],

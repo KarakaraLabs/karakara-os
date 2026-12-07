@@ -148,6 +148,7 @@ class AgentCardDto {
   capabilities string[]
   tags string[]?
   subscriptions AgentEventSubscriptionDto[]?
+  emits string[]?
   @@dynamic
 }
 

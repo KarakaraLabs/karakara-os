@@ -53,6 +53,43 @@ Agents declare subscriptions in `manifest.json` under `discovery.subscriptions`:
 
 See `crates/baml-rt-core/src/event_subscription.rs` for the `EventSubscription` type and matching logic.
 
+## Agent-Emitted Events (Choreography)
+
+An agent emits a typed domain event with the `system/emit_event` host tool (ADR-0001). The agent must list the tool in `tools` and declare every schema it emits in its Outbound Contract, `discovery.emits`:
+
+```json
+{
+  "tools": ["system/emit_event"],
+  "discovery": {
+    "emits": ["incident.diagnosed.v1"]
+  }
+}
+```
+
+The host checks every call the same way, whether deterministic TypeScript or the model made it:
+
+- `schemaVersion` must be listed in the calling agent's `emits`. An agent with no `emits` cannot emit.
+- Schemas under the runtime prefixes `host.` and `system.` (in any letter case) are refused even when listed.
+- A refused call fails the tool session; nothing is stored and nothing is dispatched.
+
+`emits` is surfaced next to `subscriptions` on `GET /agents` and in `system/discover_agents`.
+
+### Addressing and `topic`
+
+Addressing is host-stamped: `source_kind = "agent"` and `source_key = "agent:<package>"`. The optional `topic` input narrows the key to `agent:<package>/<topic>`, so a subscriber can filter with `source_keys` or `source_key_prefixes` (for example `agent:grafana-investigator/payments`).
+
+A topic is one or more `/`-separated segments of ASCII letters, digits, `_`, `-` and `.`, at most 128 characters. A segment may not start with `.`, which rules out `.` and `..`. Whitespace, `:`, empty segments and leading or trailing `/` are refused. Topics are case-sensitive, as source keys and prefixes are. A prefix is a plain string prefix, so end it with `/` when it must stop at a segment boundary.
+
+### `dedupeKey`
+
+Without `dedupeKey` every call emits a new event. An empty `topic` or `dedupeKey` counts as absent. With one, the event identity is derived from `(context, emitting package, schemaVersion, dedupeKey)`:
+
+- The first call returns `{ eventId, enqueued: true }`.
+- A repeat returns the same `eventId` with `enqueued: false` and is not dispatched again, also after the first event was delivered. The payload and topic of the repeat are ignored.
+- `topic` is not part of the identity. The same key under another Context, package or schema is a different event.
+
+Delivered agent events stay in the ingress inbox, which is what keeps the dedupe window open.
+
 ## Dispatch Protocol
 
 The host delivers events to agents via `AgentDispatchRequest`:

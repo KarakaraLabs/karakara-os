@@ -48,6 +48,11 @@ impl BamlRuntimeManager {
         self.state.tool_registry.set_agent_package(agent_package);
     }
 
+    /// Bind the Outbound Contract (manifest `emits`) host tools enforce for this agent.
+    pub fn set_tool_outbound_contract(&self, emits: Vec<baml_rt_core::EventSchemaVersion>) {
+        self.state.tool_registry.set_outbound_contract(emits);
+    }
+
     pub async fn open_tool_session(
         &self,
         scope: &context::RuntimeScope,

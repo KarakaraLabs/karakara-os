@@ -39,6 +39,9 @@ pub struct AgentCardDto {
     pub tags: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub subscriptions: Vec<AgentEventSubscriptionDto>,
+    /// Outbound Contract: event schema versions this agent declares it may emit.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub emits: Vec<String>,
 }
 
 /// Discovery entry for one running agent (GET /agents response item).
@@ -165,6 +168,7 @@ impl From<baml_rt_core::AgentCard> for AgentCardDto {
             description: c.description,
             capabilities: c.capabilities,
             tags: c.tags,
+            emits: c.emits.iter().map(ToString::to_string).collect(),
             subscriptions: c
                 .subscriptions
                 .into_iter()

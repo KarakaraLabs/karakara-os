@@ -220,8 +220,8 @@ async fn enforce_karakara_gate(client: &reqwest::Client, base_url: &str) {
     );
 }
 
-/// Ask the emitter fixture to emit one event; returns the assistant reply text.
-async fn emit_event(
+/// Send one command (`emit ...` or `discover ...`) to the emitter fixture; returns its reply.
+async fn send_to_emitter(
     client: &reqwest::Client,
     base_url: &str,
     context_id: &ContextId,
@@ -253,7 +253,11 @@ async fn emit_event(
     let texts = message_texts_from_chunks(&chunks_from_responses(&responses));
     texts
         .into_iter()
-        .find(|text| text.starts_with("emitted ") || text.starts_with("emit failed"))
+        .find(|text| {
+            ["emitted ", "emit failed", "discovered ", "discover failed"]
+                .iter()
+                .any(|prefix| text.starts_with(prefix))
+        })
         .unwrap_or_else(|| panic!("emitter reply missing from stream: {responses:?}"))
 }
 
@@ -384,7 +388,7 @@ async fn emitted_event_reaches_subscriber_in_emitters_context() {
     deploy_fixtures(&client, &runner.base_url, &fixtures).await;
 
     let context_id = ContextId::new(740, 1);
-    let reply = emit_event(
+    let reply = send_to_emitter(
         &client,
         &runner.base_url,
         &context_id,
@@ -457,7 +461,7 @@ async fn slow_subscriber_turn_does_not_hold_back_another_event() {
 
     // First event: the subscriber keeps its turn open for a long time.
     let slow_context = ContextId::new(741, 1);
-    let slow_reply = emit_event(
+    let slow_reply = send_to_emitter(
         &client,
         &runner.base_url,
         &slow_context,
@@ -478,7 +482,7 @@ async fn slow_subscriber_turn_does_not_hold_back_another_event() {
 
     // Second event, emitted while the first turn is still open.
     let fast_context = ContextId::new(741, 2);
-    let fast_reply = emit_event(
+    let fast_reply = send_to_emitter(
         &client,
         &runner.base_url,
         &fast_context,
@@ -526,7 +530,7 @@ async fn event_without_subscribers_does_not_stall_later_events() {
     deploy_fixtures(&client, &runner.base_url, &fixtures).await;
 
     let unheard_context = ContextId::new(742, 1);
-    let unheard_reply = emit_event(
+    let unheard_reply = send_to_emitter(
         &client,
         &runner.base_url,
         &unheard_context,
@@ -540,7 +544,7 @@ async fn event_without_subscribers_does_not_stall_later_events() {
     );
 
     let heard_context = ContextId::new(742, 2);
-    emit_event(
+    send_to_emitter(
         &client,
         &runner.base_url,
         &heard_context,
@@ -646,7 +650,7 @@ async fn event_in_flight_when_runner_dies_is_delivered_after_restart() {
 
     let runner = RunningRunnerProcess::start(&dirs, LONG_POLL_INTERVAL_SECS).await;
     deploy_fixtures(&client, &runner.base_url, &fixtures).await;
-    let reply = emit_event(
+    let reply = send_to_emitter(
         &client,
         &runner.base_url,
         &context_id,
@@ -679,4 +683,318 @@ async fn event_in_flight_when_runner_dies_is_delivered_after_restart() {
         |history| !subscriber_receipts(history, "durable").is_empty(),
     )
     .await;
+}
+
+#[tokio::test]
+async fn event_outside_the_outbound_contract_is_rejected_and_never_dispatched() {
+    let _permit = e2e_serial_gate().acquire().await.expect("acquire e2e gate");
+    let fixtures = build_fixtures().await;
+    let dirs = RunnerDirs::new();
+    let runner = RunningRunnerProcess::start(&dirs, LONG_POLL_INTERVAL_SECS).await;
+    let client = reqwest::Client::new();
+    deploy_fixtures(&client, &runner.base_url, &fixtures).await;
+    let context_id = ContextId::new(745, 1);
+
+    // The subscriber listens for both schemas, so only the host's rejection keeps
+    // these events from reaching it.
+    for (message_id, schema, token, expected) in [
+        (
+            "choreography-undeclared",
+            "choreography.undeclared.v1",
+            "undeclared",
+            "not declared in the emits",
+        ),
+        // Listed in the emitter's manifest `emits`, and still refused.
+        (
+            "choreography-reserved",
+            "system.reserved.v1",
+            "reserved",
+            "reserved",
+        ),
+        (
+            "choreography-reserved-host",
+            "HOST.reserved.v1",
+            "reserved",
+            "reserved",
+        ),
+    ] {
+        let reply = send_to_emitter(
+            &client,
+            &runner.base_url,
+            &context_id,
+            message_id,
+            &format!("emit {schema} {token}"),
+        )
+        .await;
+        assert!(
+            reply.starts_with("emit failed") && reply.contains(expected),
+            "emitting {schema} must fail mentioning `{expected}`, got: {reply}"
+        );
+    }
+
+    // A declared event emitted afterwards is delivered; by then the lane has drained
+    // anything the rejected calls could have enqueued.
+    let reply = send_to_emitter(
+        &client,
+        &runner.base_url,
+        &context_id,
+        "choreography-declared",
+        &format!("emit {PROBE_SCHEMA} declared"),
+    )
+    .await;
+    assert!(reply.ends_with("enqueued=true"), "{reply}");
+    let history = wait_for_history(
+        &client,
+        &runner,
+        &context_id,
+        delivery_timeout(),
+        "the declared event to be delivered",
+        |history| !subscriber_dispatches_accepted(history).is_empty(),
+    )
+    .await;
+    assert_eq!(subscriber_receipts(&history, "declared").len(), 1);
+    for token in ["undeclared", "reserved"] {
+        assert!(
+            subscriber_receipts(&history, token).is_empty(),
+            "a rejected emission must not be dispatched ({token}): {history}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn discovery_exposes_each_agents_outbound_contract() {
+    let _permit = e2e_serial_gate().acquire().await.expect("acquire e2e gate");
+    let fixtures = build_fixtures().await;
+    let dirs = RunnerDirs::new();
+    let runner = RunningRunnerProcess::start(&dirs, LONG_POLL_INTERVAL_SECS).await;
+    let client = reqwest::Client::new();
+    deploy_fixtures(&client, &runner.base_url, &fixtures).await;
+
+    // HTTP discovery: `emits` sits on the agent card next to `subscriptions`.
+    let agents: Value = client
+        .get(format!("{}/agents", runner.base_url))
+        .send()
+        .await
+        .expect("GET /agents")
+        .json()
+        .await
+        .expect("GET /agents JSON");
+    let card = |package: &str| {
+        agents
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|entry| entry["agent_package"] == package)
+            .map(|entry| entry["agent_card"].clone())
+            .unwrap_or_else(|| panic!("{package} missing from GET /agents: {agents}"))
+    };
+    assert_eq!(
+        card(EMITTER)["emits"],
+        json!([
+            "choreography.probe.v1",
+            "choreography.unheard.v1",
+            "choreography.scoped.v1",
+            "system.reserved.v1"
+        ])
+    );
+    let subscriber_card = card(SUBSCRIBER);
+    assert!(
+        subscriber_card.get("emits").is_none(),
+        "an agent that declares no emits exposes none: {subscriber_card}"
+    );
+    assert_eq!(
+        subscriber_card["subscriptions"]
+            .as_array()
+            .map(Vec::len)
+            .unwrap_or_default(),
+        2
+    );
+
+    // `system/discover_agents`, called by an agent, reports the same contract.
+    let context_id = ContextId::new(746, 1);
+    for (message_id, package, expected) in [
+        (
+            "choreography-discover-emitter",
+            EMITTER,
+            format!(
+                "discovered {EMITTER} emits=[choreography.probe.v1,choreography.unheard.v1,\
+                 choreography.scoped.v1,system.reserved.v1] subscribes=[]"
+            ),
+        ),
+        (
+            "choreography-discover-subscriber",
+            SUBSCRIBER,
+            format!(
+                "discovered {SUBSCRIBER} emits=[] subscribes=[choreography.probe.v1,\
+                 choreography.undeclared.v1,system.reserved.v1,choreography.scoped.v1]"
+            ),
+        ),
+    ] {
+        let reply = send_to_emitter(
+            &client,
+            &runner.base_url,
+            &context_id,
+            message_id,
+            &format!("discover {package}"),
+        )
+        .await;
+        assert_eq!(reply, expected, "runner log:\n{}", runner.log());
+    }
+}
+
+#[tokio::test]
+async fn topic_scopes_the_source_key_for_prefix_subscribers() {
+    const SCOPED_SCHEMA: &str = "choreography.scoped.v1";
+    let _permit = e2e_serial_gate().acquire().await.expect("acquire e2e gate");
+    let fixtures = build_fixtures().await;
+    let dirs = RunnerDirs::new();
+    let runner = RunningRunnerProcess::start(&dirs, LONG_POLL_INTERVAL_SECS).await;
+    let client = reqwest::Client::new();
+    deploy_fixtures(&client, &runner.base_url, &fixtures).await;
+    let context_id = ContextId::new(747, 1);
+
+    // The subscriber takes this schema only under `agent:<emitter>/payments`.
+    for (message_id, token, topic_option) in [
+        ("choreography-topic-none", "untopiced", ""),
+        ("choreography-topic-other", "elsewhere", " topic=billing"),
+    ] {
+        let reply = send_to_emitter(
+            &client,
+            &runner.base_url,
+            &context_id,
+            message_id,
+            &format!("emit {SCOPED_SCHEMA} {token}{topic_option}"),
+        )
+        .await;
+        assert!(reply.ends_with("enqueued=true"), "{reply}");
+    }
+
+    for (message_id, malformed_topic) in [
+        ("choreography-topic-space", "pay%20ments"),
+        ("choreography-topic-traversal", "..%2Fpayments"),
+        ("choreography-topic-delimiter", "payments%3Aeu"),
+        ("choreography-topic-leading-slash", "%2Fpayments"),
+        ("choreography-topic-trailing-slash", "payments%2F"),
+        ("choreography-topic-empty-segment", "payments%2F%2Feu"),
+    ] {
+        let reply = send_to_emitter(
+            &client,
+            &runner.base_url,
+            &context_id,
+            message_id,
+            &format!("emit {SCOPED_SCHEMA} malformed topic={malformed_topic}"),
+        )
+        .await;
+        assert!(
+            reply.starts_with("emit failed") && reply.contains("topic"),
+            "topic `{malformed_topic}` must be refused, got: {reply}"
+        );
+    }
+
+    let reply = send_to_emitter(
+        &client,
+        &runner.base_url,
+        &context_id,
+        "choreography-topic-payments",
+        &format!("emit {SCOPED_SCHEMA} scoped topic=payments"),
+    )
+    .await;
+    assert!(reply.ends_with("enqueued=true"), "{reply}");
+    let history = wait_for_history(
+        &client,
+        &runner,
+        &context_id,
+        delivery_timeout(),
+        "the topic-scoped event to be delivered",
+        |history| !subscriber_dispatches_accepted(history).is_empty(),
+    )
+    .await;
+
+    let receipts = subscriber_receipts(&history, "scoped");
+    assert_eq!(receipts.len(), 1, "{history}");
+    assert!(
+        receipts[0].ends_with(&format!("source_key=agent:{EMITTER}/payments")),
+        "the host must build the source key from package and topic: {}",
+        receipts[0]
+    );
+    for token in ["untopiced", "elsewhere", "malformed"] {
+        assert!(
+            subscriber_receipts(&history, token).is_empty(),
+            "only the `payments` topic matches the subscriber's prefix ({token}): {history}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn dedupe_key_replay_is_not_dispatched_again() {
+    let _permit = e2e_serial_gate().acquire().await.expect("acquire e2e gate");
+    let fixtures = build_fixtures().await;
+    let dirs = RunnerDirs::new();
+    let runner = RunningRunnerProcess::start(&dirs, LONG_POLL_INTERVAL_SECS).await;
+    let client = reqwest::Client::new();
+    deploy_fixtures(&client, &runner.base_url, &fixtures).await;
+    let context_id = ContextId::new(748, 1);
+    let emit = |context_id: ContextId, message_id: &'static str, command: String| {
+        let client = client.clone();
+        let base_url = runner.base_url.clone();
+        async move { send_to_emitter(&client, &base_url, &context_id, message_id, &command).await }
+    };
+    // Counted by receipts: the host's accepted row is one per (Context, subscriber).
+    let wait_for_receipts = |token: &'static str, receipts: usize| {
+        wait_for_history(
+            &client,
+            &runner,
+            &context_id,
+            delivery_timeout(),
+            "the subscriber to receive the event",
+            move |history| subscriber_receipts(history, token).len() >= receipts,
+        )
+    };
+    let keyed = format!("emit {PROBE_SCHEMA} keyed dedupe=order-42");
+
+    let first = emit(context_id.clone(), "choreography-dedupe-1", keyed.clone()).await;
+    assert!(first.ends_with("enqueued=true"), "{first}");
+    let event_id = emitted_event_id(&first).to_string();
+
+    // A replay while the first event may still be in flight.
+    let replay = emit(context_id.clone(), "choreography-dedupe-2", keyed.clone()).await;
+    assert_eq!(replay, format!("emitted eventId={event_id} enqueued=false"));
+    wait_for_receipts("keyed", 1).await;
+
+    // A replay after the first event was delivered.
+    let late_replay = emit(context_id.clone(), "choreography-dedupe-3", keyed.clone()).await;
+    assert_eq!(
+        late_replay,
+        format!("emitted eventId={event_id} enqueued=false")
+    );
+
+    // The key is scoped to the Context: elsewhere it names a new event.
+    let other_context = emit(ContextId::new(748, 2), "choreography-dedupe-4", keyed).await;
+    assert!(other_context.ends_with("enqueued=true"), "{other_context}");
+    assert_ne!(emitted_event_id(&other_context), event_id);
+
+    // Without a key every call is a new event and is dispatched.
+    let unkeyed = format!("emit {PROBE_SCHEMA} unkeyed");
+    let unkeyed_first = emit(context_id.clone(), "choreography-dedupe-5", unkeyed.clone()).await;
+    assert!(unkeyed_first.ends_with("enqueued=true"), "{unkeyed_first}");
+    wait_for_receipts("unkeyed", 1).await;
+    let unkeyed_second = emit(context_id.clone(), "choreography-dedupe-6", unkeyed).await;
+    assert!(
+        unkeyed_second.ends_with("enqueued=true"),
+        "{unkeyed_second}"
+    );
+    assert_ne!(
+        emitted_event_id(&unkeyed_first),
+        emitted_event_id(&unkeyed_second)
+    );
+    let history = wait_for_receipts("unkeyed", 2).await;
+
+    // The lane has since delivered two later events, so a replayed dispatch of the
+    // keyed event would have shown up by now.
+    assert_eq!(subscriber_receipts(&history, "keyed").len(), 1, "{history}");
+    assert_eq!(
+        subscriber_receipts(&history, "unkeyed").len(),
+        2,
+        "{history}"
+    );
 }

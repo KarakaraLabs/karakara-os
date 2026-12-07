@@ -1215,6 +1215,7 @@ fn discovery_entry(pkg: &str, _inst: &str, name: &str, version: &str) -> AgentDi
         description: None,
         capabilities: vec![],
         tags: vec![],
+        emits: vec![],
         subscriptions: vec![],
     };
     AgentDiscoveryEntry {
@@ -1247,6 +1248,7 @@ fn discovery_entry_with_card(
         description: description.map(str::to_string),
         capabilities: capabilities.into_iter().map(str::to_string).collect(),
         tags: vec![],
+        emits: vec![],
         subscriptions: vec![],
     };
     AgentDiscoveryEntry {
@@ -1275,6 +1277,7 @@ fn discovery_entry_with_subscriptions(
         description: Some(format!("{name} subscribes to task-daemon events")),
         capabilities: vec!["a2a".to_string()],
         tags: vec![],
+        emits: vec![],
         subscriptions,
     };
     AgentDiscoveryEntry {
@@ -1451,6 +1454,7 @@ async fn get_agents_includes_provenance_fields_when_present() {
         description: Some("ClickUp automation".to_string()),
         capabilities: vec!["a2a".to_string()],
         tags: vec!["clickup".to_string(), "tasks".to_string()],
+        emits: vec![],
         subscriptions: vec![],
     };
     let entries = vec![AgentDiscoveryEntry {

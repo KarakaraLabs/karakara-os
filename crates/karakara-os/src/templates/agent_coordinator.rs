@@ -38,6 +38,7 @@ pub fn generate_manifest(
             "coordination:synthesis".to_string(),
         ],
         subscriptions: vec![],
+        emits: Vec::new(),
     });
 
     let manifest = AgentManifest {

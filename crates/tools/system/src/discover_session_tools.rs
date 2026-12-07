@@ -61,6 +61,7 @@ fn card_to_dto(c: &baml_rt_core::AgentCard) -> AgentCardDto {
         capabilities: c.capabilities.clone(),
         tags: c.tags.clone(),
         subscriptions: c.subscriptions.iter().map(subscription_to_dto).collect(),
+        emits: c.emits.iter().map(ToString::to_string).collect(),
     }
 }
 

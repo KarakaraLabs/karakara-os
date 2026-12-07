@@ -29,6 +29,7 @@ export interface AgentCardDto {
   capabilities: string[];
   tags?: string[];
   subscriptions?: AgentEventSubscriptionDto[];
+  emits?: string[];
   [key: string]: JsonValue | undefined;
 }
 

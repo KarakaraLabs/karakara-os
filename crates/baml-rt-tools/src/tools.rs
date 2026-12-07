@@ -19,8 +19,8 @@ use std::{
 use async_trait::async_trait;
 use baml_derive::BamlType;
 use baml_rt_core::{
-    AgentPackageName, BamlFunctionId, BamlPromptName, BamlRtError, ContextId, EventSourceKind,
-    Result, SessionLifecycleError, VariantPhase,
+    AgentPackageName, BamlFunctionId, BamlPromptName, BamlRtError, ContextId, EventSchemaVersion,
+    EventSourceKind, Result, SessionLifecycleError, VariantPhase,
     ids::{AgentId, TaskId},
 };
 use dashmap::DashMap;
@@ -1641,6 +1641,9 @@ pub struct ToolSessionContext {
     /// Agent Package the calling agent is deployed under, when the host bound one to this
     /// agent's registry. Host-owned: tools use it for addressing the caller, never caller input.
     pub agent_package: Option<AgentPackageName>,
+    /// Outbound Contract of the calling agent: the event schemas its manifest `emits`
+    /// declares. Host-owned, like `agent_package`; empty when the agent declares none.
+    pub emits: Arc<[EventSchemaVersion]>,
     /// Resolved config at session open; None if tool has no config schema or no config stored.
     pub config: Option<Value>,
     /// Config version when config was resolved; used for provenance linkage.
@@ -2030,6 +2033,7 @@ struct ToolRegistryInner {
     bundles: HashMap<BundleName, ToolBundleMetadata>,
     allowlist: Option<HashSet<ToolName>>,
     agent_package: Option<AgentPackageName>,
+    emits: Arc<[EventSchemaVersion]>,
     config_resolver: Option<Arc<dyn ConfigResolver>>,
     secret_resolver: Option<Arc<dyn ToolSecretResolver>>,
 }
@@ -2511,6 +2515,7 @@ impl ToolRegistry {
                 bundles: HashMap::new(),
                 allowlist: None,
                 agent_package: None,
+                emits: Arc::default(),
                 config_resolver: None,
                 secret_resolver: None,
             }),
@@ -2539,6 +2544,12 @@ impl ToolRegistry {
     pub fn set_agent_package(&self, agent_package: AgentPackageName) {
         let mut inner = self.inner.lock().unwrap();
         inner.agent_package = Some(agent_package);
+    }
+
+    /// Bind the Outbound Contract (manifest `emits`) of the agent this registry serves.
+    pub fn set_outbound_contract(&self, emits: Vec<EventSchemaVersion>) {
+        let mut inner = self.inner.lock().unwrap();
+        inner.emits = emits.into();
     }
 
     pub fn clear_allowlist(&self) {
@@ -2949,7 +2960,7 @@ impl ToolRegistry {
         let session_id = ToolSessionId::random();
 
         let result = async {
-            let (metadata, handler, secret_resolver, agent_package) = {
+            let (metadata, handler, secret_resolver, agent_package, emits) = {
                 let inner = self.inner.lock().unwrap();
                 let (metadata, handler) = inner.tools.get(&parsed).ok_or_else(|| {
                     BamlRtError::FunctionNotFound(format!("Tool '{}' not found", parsed))
@@ -2968,6 +2979,7 @@ impl ToolRegistry {
                     handler.clone(),
                     inner.secret_resolver.clone(),
                     inner.agent_package.clone(),
+                    Arc::clone(&inner.emits),
                 )
             };
 
@@ -2998,6 +3010,7 @@ impl ToolRegistry {
                 context_id: context_id.clone(),
                 agent_id: agent_id.clone(),
                 agent_package,
+                emits,
                 config,
                 config_version,
                 secrets: ToolSecrets::scoped(secret_resolver, &metadata.secret_requests),
@@ -4146,6 +4159,7 @@ pub mod test_support {
     pub fn tool_session_context(tool_name: &ToolName) -> ToolSessionContext {
         ToolSessionContext {
             agent_package: None,
+            emits: std::sync::Arc::default(),
             session_id: ToolSessionId::random(),
             tool_name: tool_name.clone(),
             context_id: ContextId::new(1, 1),

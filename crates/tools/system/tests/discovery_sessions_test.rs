@@ -461,6 +461,7 @@ fn entry_with_capabilities(
         description: description.map(str::to_string),
         capabilities: capabilities.into_iter().map(str::to_string).collect(),
         tags: vec![],
+        emits: vec![],
         subscriptions: vec![],
     };
     AgentDiscoveryEntry {
@@ -489,6 +490,7 @@ fn entry_with_subscriptions(
         description: description.map(str::to_string),
         capabilities: vec!["a2a".to_string()],
         tags: vec![],
+        emits: vec![],
         subscriptions,
     };
     AgentDiscoveryEntry {

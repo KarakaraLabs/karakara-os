@@ -150,6 +150,7 @@ fn manifest_json(name: &str, description: &str, tools: &[String]) -> String {
             description: Some(description.to_string()),
             capabilities: Vec::new(),
             subscriptions: Vec::new(),
+            emits: Vec::new(),
         })
     };
     let manifest = AgentManifest {

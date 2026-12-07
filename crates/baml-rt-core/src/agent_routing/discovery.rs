@@ -6,7 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::EventSubscription;
+use crate::{EventSchemaVersion, EventSubscription};
 
 /// Cut-down A2A-like agent card for discovery (included in every GET /agents entry).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -38,6 +38,9 @@ pub struct AgentCard {
     /// Event subscriptions declared by this agent.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub subscriptions: Vec<EventSubscription>,
+    /// Outbound Contract: event schemas this agent declares it may emit.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub emits: Vec<EventSchemaVersion>,
 }
 
 /// Narrow trait: lists running agents. HTTP GET /agents and system/discover_agents depend on this.
