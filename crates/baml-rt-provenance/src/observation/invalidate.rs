@@ -23,6 +23,7 @@ pub fn observation_kinds_for_event(event: &ProvEvent) -> u8 {
         ProvEventData::MessageReceived { .. }
         | ProvEventData::MessageSent { .. }
         | ProvEventData::HostSourcePollRecorded { .. }
+        | ProvEventData::AgentEventEmitted { .. }
         | ProvEventData::HostDispatchAccepted { .. }
         | ProvEventData::HostDispatchRejected { .. }
         | ProvEventData::ToolSessionStep { .. } => kinds::TRANSCRIPT,

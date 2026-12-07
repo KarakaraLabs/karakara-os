@@ -84,7 +84,7 @@ pub use deployment::{
     DeploymentStatus, UndeployResult,
 };
 pub use dispatch::{
-    AgentDispatchAck, AgentDispatchRequest, AgentDispatchRoutingKey,
+    AgentDispatchAck, AgentDispatchRequest, AgentDispatchRoutingKey, AgentEventCausation,
     DISPATCH_METADATA_SCHEDULING_CONTEXT_ID, DISPATCH_METADATA_SCHEDULING_TASK_ID,
     DispatchMetadata, callback_scheduling_scopes_differ_from_dispatch, ensure_dispatch_task_scope,
     invocation_scope_for_agent_dispatch, scheduling_scope_from_dispatch_metadata,

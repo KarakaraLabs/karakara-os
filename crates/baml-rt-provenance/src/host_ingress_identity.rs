@@ -67,6 +67,27 @@ pub fn message_id_for_poll(key: &HostIngressPollKey) -> MessageId {
     MessageId::from_derived(derived)
 }
 
+/// Anchor of the row recording that an agent emitted the event `event_id` in a Context.
+/// Derived from the event alone, so recording the same emission again overwrites the row.
+#[must_use]
+pub fn activity_anchor_for_agent_event_emitted(
+    context_id: &ContextId,
+    event_id: &str,
+) -> ActivityAnchorId {
+    let derived =
+        derived_transcript_id(context_id, HostIngressKind::AgentEventEmitted, &[event_id]);
+    ActivityAnchorId::from(derived.into_string())
+}
+
+#[must_use]
+pub fn message_id_for_agent_event_emitted(context_id: &ContextId, event_id: &str) -> MessageId {
+    MessageId::from_derived(derived_transcript_id(
+        context_id,
+        HostIngressKind::AgentEventEmitted,
+        &[event_id],
+    ))
+}
+
 #[must_use]
 pub fn activity_anchor_for_ingress_poll_user(
     context_id: &ContextId,
@@ -102,21 +123,32 @@ pub fn host_ingress_message_id(event: &ProvEvent) -> MessageId {
             source_key: source_key.clone(),
             source_cursor: source_cursor.clone(),
         }),
+        ProvEventData::AgentEventEmitted { event_id, .. } => {
+            message_id_for_agent_event_emitted(context_id, event_id.as_str())
+        }
         ProvEventData::HostDispatchAccepted {
             routing_key,
             target_package,
             target_instance,
             source_kind,
             source_key,
+            causation,
             ..
-        } => message_id_for_dispatch_outcome(&dispatch_outcome_key(
-            context_id.clone(),
-            HostIngressKind::DispatchAccepted,
-            routing_key,
-            target_package.clone(),
-            target_instance.clone(),
-            HostIngressSourceRef::from_fields(source_kind, source_key),
-        )),
+        } => message_id_for_dispatch_outcome(
+            &dispatch_outcome_key(
+                context_id.clone(),
+                HostIngressKind::DispatchAccepted,
+                routing_key,
+                target_package.clone(),
+                target_instance.clone(),
+                HostIngressSourceRef::from_fields(source_kind, source_key),
+            )
+            .for_event(
+                causation
+                    .as_ref()
+                    .map(|causation| causation.event_id.clone()),
+            ),
+        ),
         ProvEventData::HostDispatchRejected {
             routing_key,
             target_package,
@@ -141,32 +173,32 @@ pub fn host_ingress_message_id(event: &ProvEvent) -> MessageId {
 pub fn activity_anchor_for_dispatch_outcome(
     key: &HostIngressDispatchOutcomeKey,
 ) -> ActivityAnchorId {
-    let derived = derived_transcript_id(
-        &key.context_id,
-        key.kind,
-        &[
-            key.routing_key.as_str(),
-            key.target_package.as_str(),
-            key.target_instance.as_str(),
-            key.source.key_wire(),
-        ],
-    );
-    ActivityAnchorId::from(derived.into_string())
+    ActivityAnchorId::from(derived_dispatch_outcome_id(key).into_string())
 }
 
 #[must_use]
 pub fn message_id_for_dispatch_outcome(key: &HostIngressDispatchOutcomeKey) -> MessageId {
-    let derived = derived_transcript_id(
-        &key.context_id,
-        key.kind,
-        &[
-            key.routing_key.as_str(),
-            key.target_package.as_str(),
-            key.target_instance.as_str(),
-            key.source.key_wire(),
-        ],
-    );
-    MessageId::from_derived(derived)
+    MessageId::from_derived(derived_dispatch_outcome_id(key))
+}
+
+fn derived_dispatch_outcome_id(key: &HostIngressDispatchOutcomeKey) -> DerivedId {
+    let mut components = vec![
+        key.routing_key.as_str(),
+        key.target_package.as_str(),
+        key.target_instance.as_str(),
+        key.source.key_wire(),
+    ];
+    components.extend(key.event_id.as_deref());
+    derived_transcript_id(&key.context_id, key.kind, &components)
+}
+
+impl HostIngressDispatchOutcomeKey {
+    /// The key of the same outcome for one agent-emitted event, when `event_id` is set.
+    #[must_use]
+    pub fn for_event(mut self, event_id: Option<String>) -> Self {
+        self.event_id = event_id;
+        self
+    }
 }
 
 #[must_use]
@@ -188,6 +220,7 @@ pub fn dispatch_outcome_key(
         target_package: target_package.into(),
         target_instance: target_instance.into(),
         source,
+        event_id: None,
     }
 }
 

@@ -131,6 +131,8 @@ fn session_ctx() -> ToolSessionContext {
         config_version: None,
         secrets: ToolSecrets::scoped(None, &[]),
         task_id: None,
+        message_id: None,
+        hop_count: 0,
         execution_classifier: None,
     }
 }

@@ -61,6 +61,17 @@ At publish the host records poll metadata as host `operational_event` rows (visi
 
 For example, `clickup-agent` runs `InferClickUpIntent({})` against `ctx.tags['conversation_transcript']` on a full batch. `slack-agent` groups records into conversation units and uses `withTask` per unit; thread expansion and interpretation belong in BAML/tool steps inside that unit, not in host code before `withTask`.
 
+### Subscribing to events other agents emit
+
+An agent emits a typed domain event with `system/emit_event` and declares it in `discovery.emits`; your agent receives it in `onDispatch` like any other event, by listing its schema in `discovery.subscriptions`. The full contract is in [host-to-agent-event-delivery.md](./host-to-agent-event-delivery.md#agent-emitted-events-choreography). What a subscriber has to be written for:
+
+- **Events arrive at least once.** When your `onDispatch` returns `accepted: false` or throws, the host dispatches the event to you again, on every sweep, until you accept. Subscribers that already accepted are not run again. A crash after your side effect and before your ack therefore means the same event comes back.
+- **A redelivery lands on the same Task.** The host derives your `task_id` from the Context, the event and your agent, so every attempt at one event carries the same `ctx.request.task_id` and `ctx.request.message_id`. Use that pair as the idempotency key for anything you must not do twice: check for it before a write, or pass it as the idempotency key of the downstream API.
+- **One event at a time per Context.** Events for your agent within one Context are handled one after another, in the order they were emitted. That order is best-effort: an event waiting for a retry does not hold back later ones. Events of other Contexts run in your agent at the same time, so keep state on the Invocation (`ctx`), not in module globals.
+- **`ctx.request.metadata` says who caused the event**: `emitterAgent`, `emitterAgentId`, `causationTaskId`, `causationMessageId` and `hopCount`. The host writes these; they cannot be forged by the emitter.
+- **Chains are bounded.** An event you emit while handling one carries `hopCount + 1`, also from inside `withTask`. Past the runner's `max_hops` (default 16) `system/emit_event` fails. Treat that error as the end of the chain, not as something to retry.
+- **You never receive your own events.** For a deliberate follow-up to yourself, use `system/callback`.
+
 ---
 
 ## 3. BAML host tools: allowlist, session plans, and calling from TypeScript

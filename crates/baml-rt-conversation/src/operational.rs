@@ -15,6 +15,8 @@ pub enum OperationalEventKind {
     DispatchTransportError,
     DispatchAccepted,
     SourcePollRecorded,
+    /// An Agent emitted an event onto the Host Event Spine.
+    AgentEventEmitted,
     LlmCallFailed,
     PromptRejected,
     TaskStatusChanged,
@@ -47,6 +49,12 @@ pub struct OperationalEventContent {
     pub old_status: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub new_status: Option<String>,
+    /// On a dispatch caused by an agent-emitted event: the Task the event was emitted from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub causation_task_id: Option<String>,
+    /// On an agent event emission and the dispatches it caused: the event's `hopCount`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hop_count: Option<u32>,
 }
 
 impl OperationalEventContent {

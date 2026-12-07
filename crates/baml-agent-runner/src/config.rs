@@ -57,6 +57,8 @@ pub(crate) struct RunnerConfig {
     pub(crate) stream_idle_secs: Option<u64>,
     /// Event producer poll interval. `None` disables the poll loop.
     pub(crate) event_poll_interval: Option<std::time::Duration>,
+    /// Longest chain of agent-emitted events `system/emit_event` lets through.
+    pub(crate) max_hops: u32,
     /// Shared secret for authenticating control-plane requests.
     pub(crate) runner_token: Option<String>,
     /// Override the endpoint URL this runner registers in the cluster.
@@ -139,6 +141,16 @@ pub struct Cli {
     /// Event producer poll interval (seconds). 0 disables (default).
     #[arg(long, value_name = "SECS", default_value = "0")]
     pub(crate) event_poll_interval_secs: u64,
+
+    /// Longest chain of agent-emitted events: `system/emit_event` refuses an emission
+    /// that would be a later hop, which is what ends a cycle between agents.
+    #[arg(
+        long,
+        value_name = "HOPS",
+        default_value_t = baml_tools_system::emit_event::DEFAULT_MAX_HOPS,
+        value_parser = clap::value_parser!(u32).range(1..)
+    )]
+    pub(crate) max_hops: u32,
 
     /// Remote SurrealDB endpoint (e.g. ws://surrealdb:8000). Overrides --provenance-db.
     #[arg(long, value_name = "URL")]
@@ -240,6 +252,7 @@ impl Cli {
             } else {
                 None
             },
+            max_hops: self.max_hops,
             runner_token: self
                 .runner_token
                 .map(|t| t.trim().to_owned())

@@ -152,7 +152,6 @@ impl ToolExecutionContext {
     ) -> Result<Value> {
         let start = Instant::now();
         let context_id = scope.context_id().clone();
-        let agent_id = scope.agent_id().clone();
         let mut metadata = build_metadata_map_with_phase(&scope, Some("execute"));
         stamp_tool_effect_metadata_scope(&scope, &mut metadata);
         stamp_agent_package(self.agent_package.as_deref(), &mut metadata);
@@ -246,7 +245,7 @@ impl ToolExecutionContext {
         let final_args = args;
         let result = self
             .tool_registry
-            .execute(name, final_args, &context_id, &agent_id)
+            .execute_in_scope(name, final_args, &scope)
             .await;
 
         let duration = start.elapsed();

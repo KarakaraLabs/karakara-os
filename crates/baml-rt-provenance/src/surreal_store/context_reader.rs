@@ -1460,6 +1460,8 @@ impl SurrealProvenanceStore {
                                     failure_evidence: None,
                                     old_status: None,
                                     new_status: None,
+                                    causation_task_id: None,
+                                    hop_count: None,
                                 }
                             });
                         if let Some((package, instance)) = dispatch_target_by_message.get(node_id) {

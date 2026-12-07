@@ -138,9 +138,9 @@ pub use episode::{
 };
 pub use error::ProvenanceError;
 pub use events::{
-    AgentBootedEvent, AgentStoppedEvent, AgentType, AuditDecision, CallScope, DelegationLinkedSpec,
-    GateDecisionOutcome, GatePrincipal, GlobalEvent, LlmUsage, PlanStepSpec, ProvEvent,
-    ProvEventData, ReservedAnchor, TaskScopedEvent, ToolSessionStepOpKind,
+    AgentBootedEvent, AgentEventEmittedSpec, AgentStoppedEvent, AgentType, AuditDecision,
+    CallScope, DelegationLinkedSpec, GateDecisionOutcome, GatePrincipal, GlobalEvent, LlmUsage,
+    PlanStepSpec, ProvEvent, ProvEventData, ReservedAnchor, TaskScopedEvent, ToolSessionStepOpKind,
     allocate_activity_anchor, serialized_prompt_utf8_len,
 };
 pub use graph_export::{ExportScope, ExportedGraph, GraphExporter};

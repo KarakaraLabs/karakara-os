@@ -6,16 +6,20 @@
 //!
 //! The tool only persists the event and wakes the runner's agent event lane; delivery to
 //! subscribed agents happens there, so the emitting turn never waits on a subscriber.
-//! Every addressing field is host-stamped from the calling agent's session context.
+//! Every addressing and causation field is host-stamped from the calling agent's session
+//! context, and an emission that would take its chain past `max_hops` is refused.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::{
+    Arc, OnceLock,
+    atomic::{AtomicU32, Ordering},
+};
 
 use baml_rt_core::{
-    AGENT_EVENT_ROUTING_KEY, AGENT_EVENT_SOURCE_KIND, AgentDispatchRoutingKey, AgentPackageName,
-    BamlRtError, ContextId, EventSchemaVersion, EventSourceKind, ProducedEvent, Result,
-    clock_events,
+    AGENT_EVENT_ROUTING_KEY, AGENT_EVENT_SOURCE_KIND, AgentDispatchRoutingKey, AgentEventCausation,
+    AgentPackageName, BamlRtError, ContextId, EventSchemaVersion, EventSourceKind, ProducedEvent,
+    Result, clock_events,
     event_subscription::EventSourceKey,
-    ids::{AgentId, TaskId},
+    ids::{AgentId, MessageId, TaskId},
     ingress_store::{IngressId, IngressItem},
     now_unix_ms,
 };
@@ -45,6 +49,23 @@ pub fn agent_event_wakeup() -> &'static Notify {
     WAKEUP.get_or_init(Notify::new)
 }
 
+/// `max_hops` of a runner that was not told otherwise. Real chains are a handful of hops;
+/// the limit only has to stop a cycle before it burns through a model budget.
+pub const DEFAULT_MAX_HOPS: u32 = 16;
+
+static MAX_HOPS: AtomicU32 = AtomicU32::new(DEFAULT_MAX_HOPS);
+
+/// Set the longest chain of agent-emitted events this runner lets through.
+pub fn set_max_hops(max_hops: u32) {
+    MAX_HOPS.store(max_hops, Ordering::Relaxed);
+}
+
+/// Longest chain of agent-emitted events this runner lets through: an emission whose
+/// stamped `hopCount` would be higher is refused.
+pub fn max_hops() -> u32 {
+    MAX_HOPS.load(Ordering::Relaxed)
+}
+
 /// Source kind slice for agent-emitted ingress items.
 pub fn agent_event_source_kind() -> EventSourceKind {
     EventSourceKind::parse(AGENT_EVENT_SOURCE_KIND).expect("static agent source kind")
@@ -61,6 +82,11 @@ pub struct AgentEventEnvelope {
     pub emitter_agent_id: AgentId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub emitter_task_id: Option<TaskId>,
+    /// Message the emitting Invocation was handling.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emitter_message_id: Option<MessageId>,
+    /// Hops of agent-emitted events up to and including this one.
+    pub hop_count: u32,
     pub payload: Value,
 }
 
@@ -69,6 +95,7 @@ impl AgentEventEnvelope {
     ///
     /// `task_id` stays unset so each subscriber gets its own Task under the shared
     /// Context; the host-stamped `message_id` is what makes that Task deterministic.
+    /// The event's metadata is its [`AgentEventCausation`].
     pub fn into_produced_event(item: &IngressItem) -> Result<ProducedEvent> {
         Self::from_ingress_item(item)?.produced_event(item)
     }
@@ -91,6 +118,13 @@ impl AgentEventEnvelope {
                     "invalid agent event routing key '{AGENT_EVENT_ROUTING_KEY}'"
                 ))
             })?;
+        let causation = AgentEventCausation {
+            emitter_agent: envelope.emitter_agent_package,
+            emitter_agent_id: envelope.emitter_agent_id,
+            causation_task_id: envelope.emitter_task_id,
+            causation_message_id: envelope.emitter_message_id,
+            hop_count: envelope.hop_count,
+        };
         Ok(ProducedEvent {
             routing_key,
             schema_version: envelope.schema_version,
@@ -101,7 +135,7 @@ impl AgentEventEnvelope {
             task_id: None,
             message_id: Some(agent_event_message_id(&item.ingress_id)),
             producer_key: None,
-            metadata: None,
+            metadata: Some(causation.into_metadata()),
         })
     }
 }
@@ -246,6 +280,22 @@ fn deduped_event_uuid(
     Ok(Uuid::new_v5(&DEDUPED_EVENT_NAMESPACE, &name))
 }
 
+/// `hopCount` of an event emitted from an Invocation `inbound_hop_count` hops into its
+/// chain, or an error when that is past `max_hops`.
+///
+/// Self-delivery exclusion does not stop a cycle such as A → B → A, and every hop is an
+/// agent turn; this is what ends one.
+fn next_hop_count(inbound_hop_count: u32, max_hops: u32) -> Result<u32> {
+    let hop_count = inbound_hop_count.saturating_add(1);
+    if hop_count > max_hops {
+        return Err(BamlRtError::InvalidArgument(format!(
+            "system/emit_event: this event would be hop {hop_count} of its chain of \
+             agent-emitted events, past the host limit max_hops={max_hops}; it was not emitted"
+        )));
+    }
+    Ok(hop_count)
+}
+
 async fn emit_event(
     session_ctx: &ToolSessionContext,
     input: EmitEventInput,
@@ -265,6 +315,7 @@ async fn emit_event(
         )
     })?;
     check_outbound_contract(&schema_version, &session_ctx.emits, &emitter_agent_package)?;
+    let hop_count = next_hop_count(session_ctx.hop_count, max_hops())?;
     // Blank optional fields count as absent: models often fill them with "".
     let topic = input.topic.as_deref().filter(|topic| !topic.is_empty());
     let dedupe_key = input.dedupe_key.as_deref().filter(|key| !key.is_empty());
@@ -287,6 +338,8 @@ async fn emit_event(
         emitter_agent_package,
         emitter_agent_id: session_ctx.agent_id.clone(),
         emitter_task_id: session_ctx.task_id.clone(),
+        emitter_message_id: session_ctx.message_id.clone(),
+        hop_count,
         payload,
     };
     let item = IngressItem {
@@ -306,6 +359,7 @@ async fn emit_event(
         schema = %envelope.schema_version,
         source_key = %item.source_key,
         context_id = %envelope.context_id,
+        hop_count,
         enqueued,
         "system/emit_event enqueued agent event"
     );

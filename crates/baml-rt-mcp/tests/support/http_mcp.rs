@@ -363,6 +363,8 @@ pub fn session_context(name: &ToolName) -> ToolSessionContext {
         config_version: None,
         secrets: baml_rt_tools::ToolSecrets::default(),
         task_id: None,
+        message_id: None,
+        hop_count: 0,
         execution_classifier: None,
     }
 }

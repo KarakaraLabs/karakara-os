@@ -23,6 +23,8 @@
       "choreography.probe.v1",
       "choreography.unheard.v1",
       "choreography.scoped.v1",
+      "choreography.chain.v1",
+      "choreography.ping.v1",
       "system.reserved.v1"
     ]
   },

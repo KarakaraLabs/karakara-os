@@ -114,8 +114,8 @@ pub trait HostPublishClient: Send + Sync {
     async fn publish(&self, event: ProducedEvent) -> Result<EventDeliveryOutcome>;
 }
 
-/// Canonical host publish spine: poll lineage recording, subscriber fan-out,
-/// and transport-failure provenance. Single entry for HTTP publish and
+/// Canonical host publish spine: arrival lineage recording (a source poll, or an
+/// agent's emission), subscriber fan-out, and transport-failure provenance. Single entry for HTTP publish and
 /// in-process event dispatcher delivery.
 pub struct HostPublishService {
     recorder: Option<Arc<dyn HostIngressRecorder>>,
@@ -170,7 +170,12 @@ impl HostPublishService {
         if attempt == PublishAttempt::First
             && let Some(recorder) = self.recorder.as_ref()
         {
-            recorder.record_source_poll(&event).await?;
+            // An agent's emission is recorded as the emitter's, never as a host poll.
+            if event.is_agent_emitted() {
+                recorder.record_agent_event_emitted(&event).await?;
+            } else {
+                recorder.record_source_poll(&event).await?;
+            }
         }
         let dispatch_request = event.clone().into_dispatch_request();
         let outcome = deliver_to_targets(targets, event, port).await;

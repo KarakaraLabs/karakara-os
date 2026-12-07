@@ -1005,6 +1005,11 @@ fn build_graph_fragment(
                 GraphNodeLabel::Task.as_str(),
                 semantic_labels::WAS_SCHEDULED_FROM,
             ),
+            A2aRelationType::EventDispatchCausedBy => (
+                GraphNodeLabel::Task.as_str(),
+                GraphNodeLabel::Task.as_str(),
+                semantic_labels::WAS_CAUSED_BY,
+            ),
             // All remaining derived relations use dynamic label resolution.
             // Every variant is handled — no silent skipping.
             // All remaining derived relations: resolve labels dynamically,
@@ -1018,6 +1023,7 @@ fn build_graph_fragment(
             | A2aRelationType::InformedByObservation
             | A2aRelationType::LifecycleStopInformedByBoot
             | A2aRelationType::HostDispatchTarget
+            | A2aRelationType::AgentEventEmitter
             | A2aRelationType::ArtifactRealizesAgent
             | A2aRelationType::TaskExecutionExecutedUnderBoot
             | A2aRelationType::DelegationParent

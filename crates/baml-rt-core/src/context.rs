@@ -125,12 +125,18 @@ pub enum RuntimeScope {
         context_id: ContextId,
         agent_id: AgentId,
         message_id: MessageId,
+        /// See [`RuntimeScope::hop_count`].
+        #[serde(default)]
+        hop_count: u32,
     },
     TaskScope {
         context_id: ContextId,
         agent_id: AgentId,
         message_id: MessageId,
         task_id: TaskId,
+        /// See [`RuntimeScope::hop_count`].
+        #[serde(default)]
+        hop_count: u32,
     },
 }
 
@@ -141,6 +147,7 @@ impl RuntimeScope {
             context_id,
             agent_id,
             message_id,
+            hop_count: 0,
         }
     }
 
@@ -156,7 +163,30 @@ impl RuntimeScope {
             agent_id,
             message_id,
             task_id,
+            hop_count: 0,
         }
+    }
+
+    /// Hops of agent-emitted events that led to this Invocation: `0` for external ingress
+    /// and conversational turns, the delivered event's `hopCount` for its Dispatch.
+    ///
+    /// Host-owned. It is set only where the host opens a Dispatch and is inherited by the
+    /// `withTask` units forked from it, so an agent cannot lower it.
+    pub fn hop_count(&self) -> u32 {
+        match self {
+            Self::MessageScope { hop_count, .. } | Self::TaskScope { hop_count, .. } => *hop_count,
+        }
+    }
+
+    /// This scope reached after `hop_count` hops of agent-emitted events.
+    #[must_use]
+    pub fn with_hop_count(mut self, hops: u32) -> Self {
+        match &mut self {
+            Self::MessageScope { hop_count, .. } | Self::TaskScope { hop_count, .. } => {
+                *hop_count = hops;
+            }
+        }
+        self
     }
 
     pub fn context_id(&self) -> &ContextId {

@@ -297,6 +297,7 @@ graph_event!(ToolSessionStep => ToolSessionStep, primary: SessionStep, required:
 graph_event!(ExternalToolLifecycle => ExternalToolLifecycle, primary: ToolCall, required: LegacyRequiredProps);
 graph_event!(CallbackDispatchContextsLinked => CallbackDispatchContextsLinked, primary: Task, required: LegacyRequiredProps);
 graph_event!(HostSourcePollRecorded => HostSourcePollRecorded, primary: Message, required: LegacyRequiredProps);
+graph_event!(AgentEventEmitted => AgentEventEmitted, primary: Message, required: LegacyRequiredProps);
 graph_event!(HostDispatchAccepted => HostDispatchAccepted, primary: Message, required: LegacyRequiredProps);
 graph_event!(HostDispatchRejected => HostDispatchRejected, primary: Message, required: LegacyRequiredProps);
 graph_event!(ContextCompactionRecorded => ContextCompactionRecorded, primary: ContextCompaction, required: LegacyRequiredProps);
@@ -334,6 +335,7 @@ mod tests {
             ExternalToolLifecycle::RUNTIME_KIND,
             CallbackDispatchContextsLinked::RUNTIME_KIND,
             HostSourcePollRecorded::RUNTIME_KIND,
+            AgentEventEmitted::RUNTIME_KIND,
             HostDispatchAccepted::RUNTIME_KIND,
             HostDispatchRejected::RUNTIME_KIND,
             ContextCompactionRecorded::RUNTIME_KIND,
@@ -342,7 +344,7 @@ mod tests {
         );
 
         // Reflective check: typed markers must equal the runtime list of EventGraphKind variants.
-        assert_eq!(ALL_EVENT_KINDS.len(), 26);
+        assert_eq!(ALL_EVENT_KINDS.len(), 27);
     }
 
     #[test]

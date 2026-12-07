@@ -6,11 +6,12 @@
  * reports what the host returned.
  *
  * `emit <schemaVersion> <token> [holdMs] [topic=<topic>] [dedupe=<key>] [reject=<ms>]
- * [fail=<ms>]` emits one typed domain event through `system/emit_event`. `token` and
+ * [fail=<ms>] [hop=<n>]` emits one typed domain event through `system/emit_event`. `token` and
  * `holdMs` travel in the event payload; `holdMs` asks the subscriber fixtures to keep
  * their turn open. `topic` is URI-decoded, so a test can send one the host must refuse
  * (`a%20b`). `reject` and `fail` ask `choreography-flaky-subscriber` to reject or throw
  * for that many milliseconds from now; the payload carries the resulting deadline.
+ * `hop` adds a `hopCount` to the tool input, which the host must not take over.
  *
  * `discover <agentPackage>` reads one agent's card through `system/discover_agents`
  * and reports the `emits` and subscriptions it declares.
@@ -18,6 +19,9 @@
  * The manifest subscribes to every agent-emitted event, this agent's own included.
  * The host must never dispatch those back to their emitter. `onDispatch` accepts, so
  * a self-delivery that did happen shows up as an accepted host dispatch to this agent.
+ *
+ * A dispatched `choreography.pong.v1` is answered with a `choreography.ping.v1`, which
+ * `choreography-relay` answers with another pong: a cycle only the host can end.
  */
 import type {
   DispatchRunContext,
@@ -34,11 +38,12 @@ type EmitCommand = {
   dedupeKey?: string;
   rejectUntilMs?: number;
   failUntilMs?: number;
+  hopCount?: number;
 };
 
 function parseEmitCommand(text: string): EmitCommand | null {
   const match =
-    /^emit\s+(\S+)\s+([A-Za-z0-9_-]+)(?:\s+(\d+))?((?:\s+(?:topic|dedupe|reject|fail)=\S+)*)$/.exec(
+    /^emit\s+(\S+)\s+([A-Za-z0-9_-]+)(?:\s+(\d+))?((?:\s+(?:topic|dedupe|reject|fail|hop)=\S+)*)$/.exec(
       text,
     );
   if (!match) return null;
@@ -59,6 +64,9 @@ function parseEmitCommand(text: string): EmitCommand | null {
         break;
       case "fail":
         command.failUntilMs = Date.now() + Number(value);
+        break;
+      case "hop":
+        command.hopCount = Number(value);
         break;
       default:
         command.dedupeKey = value;
@@ -106,6 +114,7 @@ async function emitEvent(host: HostInvocation, command: EmitCommand): Promise<st
   const input: Record<string, unknown> = { schemaVersion: command.schemaVersion, payload };
   if (command.topic !== undefined) input.topic = command.topic;
   if (command.dedupeKey !== undefined) input.dedupeKey = command.dedupeKey;
+  if (command.hopCount !== undefined) input.hopCount = command.hopCount;
   const output = await callHostTool<{ eventId: string; enqueued: boolean }>(
     host,
     "system/emit_event",
@@ -156,7 +165,8 @@ __chat_register({
         return {
           message:
             "choreography-emitter expects: emit <schemaVersion> <token> [holdMs] " +
-            "[topic=<topic>] [dedupe=<key>] [reject=<ms>] [fail=<ms>] | discover <agentPackage>",
+            "[topic=<topic>] [dedupe=<key>] [reject=<ms>] [fail=<ms>] [hop=<n>] | " +
+            "discover <agentPackage>",
         };
       }
       return { message: await emitEvent(ctx, command) };
@@ -168,6 +178,23 @@ __chat_register({
   },
 
   onDispatch: async (ctx: DispatchRunContext): Promise<HostDispatchAck> => {
-    return { accepted: true, detail: `self-delivery message_id=${ctx.request.message_id}` };
+    if (ctx.request.message_type === "choreography.pong.v1") {
+      const [payload] = extractDispatchMessages<{ token?: unknown }>(ctx.request);
+      const token = payload && typeof payload.token === "string" ? payload.token : "";
+      try {
+        const reply = await emitEvent(ctx, {
+          schemaVersion: "choreography.ping.v1",
+          token,
+          holdMs: 0,
+        });
+        return { accepted: true, detail: `pong answered: ${reply}` };
+      } catch (error) {
+        return {
+          accepted: true,
+          detail: `pong not answered: ${error instanceof Error ? error.message : String(error)}`,
+        };
+      }
+    }
+    return { accepted: true, detail: `dispatched message_id=${ctx.request.message_id}` };
   },
 });

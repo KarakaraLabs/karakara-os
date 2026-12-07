@@ -939,7 +939,7 @@ impl A2aAgent {
                 })?;
         }
         let invocation_scope =
-            invocation_scope_for_agent_dispatch(self.agent_id().clone(), &request);
+            invocation_scope_for_agent_dispatch(self.agent_id().clone(), &request)?;
         let js_payload = serde_json::to_value(&request).map_err(BamlRtError::Json)?;
 
         // Mirror `handle_a2a_stream`: install tokio task-local [`RuntimeScope`] for the whole

@@ -559,6 +559,8 @@ mod tests {
             config_version: None,
             secrets: crate::ToolSecrets::default(),
             task_id: None,
+            message_id: None,
+            hop_count: 0,
             execution_classifier: None,
         }
     }

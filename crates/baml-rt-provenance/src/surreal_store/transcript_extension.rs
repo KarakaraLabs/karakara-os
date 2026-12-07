@@ -244,6 +244,8 @@ impl SurrealProvenanceStore {
                         failure_evidence: Some(failure_evidence),
                         old_status: None,
                         new_status: None,
+                        causation_task_id: None,
+                        hop_count: None,
                     }
                 }
                 "PromptRejected" => {
@@ -260,6 +262,8 @@ impl SurrealProvenanceStore {
                         failure_evidence: Some(reason),
                         old_status: None,
                         new_status: None,
+                        causation_task_id: None,
+                        hop_count: None,
                     }
                 }
                 "TaskState" => {
@@ -284,6 +288,8 @@ impl SurrealProvenanceStore {
                         failure_evidence: None,
                         old_status,
                         new_status: Some(new_status),
+                        causation_task_id: None,
+                        hop_count: None,
                     }
                 }
                 _ => continue,

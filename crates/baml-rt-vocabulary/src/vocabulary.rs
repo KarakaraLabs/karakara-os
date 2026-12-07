@@ -123,6 +123,15 @@ pub mod a2a {
     pub const HOST_INGRESS_CHANNEL: &str = "a2a:host_ingress_channel";
     /// Routing key on host dispatch (`HostDispatchAccepted`).
     pub const HOST_INGRESS_ROUTING_KEY: &str = "a2a:host_ingress_routing_key";
+    /// Agent Package that emitted an agent event (`AgentEventEmitted`, and the
+    /// `HostDispatchAccepted` rows of its subscribers).
+    pub const HOST_INGRESS_EMITTER_PACKAGE: &str = "a2a:host_ingress_emitter_package";
+    /// Host-fixed message id of an agent-emitted event (`agent-event:<id>`).
+    pub const HOST_INGRESS_EVENT_ID: &str = "a2a:host_ingress_event_id";
+    /// Task an agent event was emitted from, on the dispatch rows it caused.
+    pub const HOST_INGRESS_CAUSATION_TASK_ID: &str = "a2a:host_ingress_causation_task_id";
+    /// Hops of agent-emitted events up to and including the recorded one.
+    pub const HOST_INGRESS_HOP_COUNT: &str = "a2a:host_ingress_hop_count";
     pub const DELEGATION_TARGET: &str = "a2a:delegation_target";
     /// Typed delegation lineage identity (`DelegationLinked`).
     pub const DELEGATION_ID: &str = "a2a:delegation_id";
@@ -273,6 +282,8 @@ pub mod semantic_labels {
     pub const WAS_SERVED_BY: &str = "WAS_SERVED_BY";
     /// Detached `system/callback` dispatch task was scheduled from a parent A2A scheduling task.
     pub const WAS_SCHEDULED_FROM: &str = "WAS_SCHEDULED_FROM";
+    /// Choreography: a subscriber's dispatch Task was caused by the Task that emitted the event.
+    pub const WAS_CAUSED_BY: &str = "WAS_CAUSED_BY";
     // The canonical task↔message edge is `a2a_relations::TASK_MESSAGE`
     // (`A2A_TASK_MESSAGE`) with a `direction` attribute distinguishing
     // received-vs-sent. No separate `TASK_TRIGGERED_BY_MESSAGE` /
@@ -332,6 +343,8 @@ pub mod a2a_relations {
     pub const MESSAGE_CALL: &str = "A2A_MESSAGE_CALL";
     /// Host ingress dispatch outcome Message → target AgentRuntimeInstance.
     pub const HOST_DISPATCH_TARGET: &str = "A2A_HOST_DISPATCH_TARGET";
+    /// Agent event emission Message → the stable Agent that emitted it.
+    pub const AGENT_EVENT_EMITTER: &str = "A2A_AGENT_EVENT_EMITTER";
     /// Reserved — `InformedByObservation` variant is not yet emitted;
     /// this value is used as the `prov_type` attribute on WAS_DERIVED_FROM edges when it is.
     pub const INFORMED_BY_OBSERVATION: &str = "A2A_INFORMED_BY_OBSERVATION";

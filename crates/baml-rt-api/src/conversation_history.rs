@@ -408,6 +408,15 @@ pub enum ConversationHistoryContentDto {
         old_status: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         new_status: Option<String>,
+        /// Task the row belongs to, when it belongs to exactly one.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        task_id: Option<String>,
+        /// On a dispatch caused by an agent-emitted event: the Task it was emitted from.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        causation_task_id: Option<String>,
+        /// On an agent event emission and the dispatches it caused: the event's `hopCount`.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        hop_count: Option<u32>,
     },
     PlanningEvent {
         kind: String,
@@ -572,6 +581,10 @@ impl From<OperationalEventContent> for ConversationHistoryContentDto {
             failure_evidence: value.failure_evidence,
             old_status: value.old_status,
             new_status: value.new_status,
+            // Filled from the item's attribution, which the content does not carry.
+            task_id: None,
+            causation_task_id: value.causation_task_id,
+            hop_count: value.hop_count,
         }
     }
 }
@@ -621,11 +634,20 @@ impl From<ConversationItemContent> for ConversationHistoryContentDto {
 impl From<ProvenanceConversationContextItem> for ConversationHistoryItemDto {
     fn from(value: ProvenanceConversationContextItem) -> Self {
         let user_speaker_kind = value.user_speaker_kind.map(|k| k.as_wire_str().to_string());
+        let attributed_task = value
+            .attribution
+            .as_ref()
+            .and_then(|attribution| attribution.task_id.as_ref())
+            .map(|task_id| task_id.as_str().to_string());
+        let mut content = value.content.into();
+        if let ConversationHistoryContentDto::OperationalEvent { task_id, .. } = &mut content {
+            *task_id = attributed_task;
+        }
         Self {
             timestamp_ms: value.timestamp_ms,
             activity_anchor: value.activity_anchor.as_str().to_string(),
             role: value.role,
-            content: value.content.into(),
+            content,
             user_speaker_kind,
         }
     }

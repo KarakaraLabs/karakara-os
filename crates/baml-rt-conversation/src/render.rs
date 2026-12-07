@@ -370,6 +370,7 @@ fn operational_kind_label(kind: &OperationalEventKind) -> &'static str {
         OperationalEventKind::DispatchTransportError => "dispatch_transport_error",
         OperationalEventKind::DispatchAccepted => "dispatch_accepted",
         OperationalEventKind::SourcePollRecorded => "source_poll_recorded",
+        OperationalEventKind::AgentEventEmitted => "agent_event_emitted",
         OperationalEventKind::LlmCallFailed => "llm_call_failed",
         OperationalEventKind::PromptRejected => "prompt_rejected",
         OperationalEventKind::TaskStatusChanged => "task_status_changed",

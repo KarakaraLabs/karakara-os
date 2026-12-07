@@ -182,6 +182,12 @@ export type ConversationHistoryContent =
       failure_evidence?: string;
       old_status?: string;
       new_status?: string;
+      /** Task the row belongs to, when it belongs to exactly one. */
+      task_id?: string;
+      /** On a dispatch caused by an agent-emitted event: the Task it was emitted from. */
+      causation_task_id?: string;
+      /** On an agent event emission and the dispatches it caused: the event's hopCount. */
+      hop_count?: number;
     };
 
 /** A2A message part (wire may use snake_case media_type) */

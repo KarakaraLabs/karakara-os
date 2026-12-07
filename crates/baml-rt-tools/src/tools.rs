@@ -21,7 +21,8 @@ use baml_derive::BamlType;
 use baml_rt_core::{
     AgentPackageName, BamlFunctionId, BamlPromptName, BamlRtError, ContextId, EventSchemaVersion,
     EventSourceKind, Result, SessionLifecycleError, VariantPhase,
-    ids::{AgentId, TaskId},
+    context::RuntimeScope,
+    ids::{AgentId, MessageId, TaskId},
 };
 use dashmap::DashMap;
 use serde::{Deserialize, Serialize};
@@ -1652,8 +1653,48 @@ pub struct ToolSessionContext {
     pub secrets: ToolSecrets,
     /// Invocation scope task_id when available.
     pub task_id: Option<TaskId>,
+    /// Message the calling Invocation is handling, when the caller opened the session
+    /// from an Invocation scope.
+    pub message_id: Option<MessageId>,
+    /// Hops of agent-emitted events that led to the calling Invocation
+    /// ([`RuntimeScope::hop_count`]). Host-owned, never read from tool input.
+    pub hop_count: u32,
     /// Optional per-tool classifier for execution errors (set when opening via [`ToolWrapper`]).
     pub execution_classifier: Option<ToolExecutionClassifier>,
+}
+
+/// Who is opening a tool session: the calling Invocation's scope, or as much of it as
+/// the caller has.
+#[derive(Clone, Copy)]
+struct SessionCaller<'a> {
+    context_id: &'a ContextId,
+    agent_id: &'a AgentId,
+    task_id: Option<&'a TaskId>,
+    message_id: Option<&'a MessageId>,
+    hop_count: u32,
+}
+
+impl<'a> SessionCaller<'a> {
+    /// A caller known only by Context and Agent: no Task, no message, no hops behind it.
+    fn unscoped(context_id: &'a ContextId, agent_id: &'a AgentId) -> Self {
+        Self {
+            context_id,
+            agent_id,
+            task_id: None,
+            message_id: None,
+            hop_count: 0,
+        }
+    }
+
+    fn in_scope(scope: &'a RuntimeScope) -> Self {
+        Self {
+            context_id: scope.context_id(),
+            agent_id: scope.agent_id(),
+            task_id: scope.task_id_opt(),
+            message_id: Some(scope.message_id()),
+            hop_count: scope.hop_count(),
+        }
+    }
 }
 
 /// Generic explicit read request envelope for Send steps.
@@ -2955,6 +2996,38 @@ impl ToolRegistry {
         agent_id: &AgentId,
         task_id: Option<&TaskId>,
     ) -> Result<ToolSessionId> {
+        let caller = SessionCaller {
+            task_id,
+            ..SessionCaller::unscoped(context_id, agent_id)
+        };
+        self.open_session_for(name, open_input, caller).await
+    }
+
+    /// Open a tool session for the Invocation running under `scope`, so the tool sees the
+    /// caller's message and hop count as well as its Context, Agent and Task.
+    pub async fn open_session_in_scope(
+        &self,
+        name: &str,
+        open_input: Value,
+        scope: &RuntimeScope,
+    ) -> Result<ToolSessionId> {
+        self.open_session_for(name, open_input, SessionCaller::in_scope(scope))
+            .await
+    }
+
+    async fn open_session_for(
+        &self,
+        name: &str,
+        open_input: Value,
+        caller: SessionCaller<'_>,
+    ) -> Result<ToolSessionId> {
+        let SessionCaller {
+            context_id,
+            agent_id,
+            task_id,
+            message_id,
+            hop_count,
+        } = caller;
         let start = std::time::Instant::now();
         let parsed = ToolName::parse(name)?;
         let session_id = ToolSessionId::random();
@@ -3015,6 +3088,8 @@ impl ToolRegistry {
                 config_version,
                 secrets: ToolSecrets::scoped(secret_resolver, &metadata.secret_requests),
                 task_id: task_id.cloned(),
+                message_id: message_id.cloned(),
+                hop_count,
                 execution_classifier: Some(execution_classifier),
             };
             let session = handler.open_session(ctx, open_input).await?;
@@ -3175,6 +3250,29 @@ impl ToolRegistry {
         context_id: &ContextId,
         agent_id: &AgentId,
     ) -> Result<Value> {
+        self.execute_for(name, args, SessionCaller::unscoped(context_id, agent_id))
+            .await
+    }
+
+    /// Execute a one-shot tool for the Invocation running under `scope`, so the tool
+    /// sees the caller's Task, message and hop count, as a session opened with
+    /// [`Self::open_session_in_scope`] does.
+    pub async fn execute_in_scope(
+        &self,
+        name: &str,
+        args: Value,
+        scope: &RuntimeScope,
+    ) -> Result<Value> {
+        self.execute_for(name, args, SessionCaller::in_scope(scope))
+            .await
+    }
+
+    async fn execute_for(
+        &self,
+        name: &str,
+        args: Value,
+        caller: SessionCaller<'_>,
+    ) -> Result<Value> {
         async {
             tracing::debug!(
                 tool = name,
@@ -3199,12 +3297,7 @@ impl ToolRegistry {
 
             // For execute, open_input is always () (empty object)
             let session_id = self
-                .open_session(
-                    &parsed.to_string(),
-                    empty_open_input(),
-                    context_id,
-                    agent_id,
-                )
+                .open_session_for(&parsed.to_string(), empty_open_input(), caller)
                 .await?;
             self.session_send(&session_id, args).await?;
             match self.session_read(&session_id, Value::Null).await? {
@@ -4170,6 +4263,8 @@ pub mod test_support {
             config_version: None,
             secrets: super::ToolSecrets::default(),
             task_id: None,
+            message_id: None,
+            hop_count: 0,
             execution_classifier: None,
         }
     }

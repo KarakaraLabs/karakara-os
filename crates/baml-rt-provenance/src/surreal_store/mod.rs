@@ -312,6 +312,7 @@ impl SurrealProvenanceStore {
                 id.clone()
             }
             ProvEventData::HostSourcePollRecorded { .. }
+            | ProvEventData::AgentEventEmitted { .. }
             | ProvEventData::HostDispatchAccepted { .. }
             | ProvEventData::HostDispatchRejected { .. } => host_ingress_message_id(event),
             _ => return Ok(()),

@@ -2881,6 +2881,13 @@ expression: snapshot
                     "null"
                   ]
                 },
+                "causation_task_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "On a dispatch caused by an agent-emitted event: the Task it was emitted from."
+                },
                 "detail": {
                   "type": [
                     "string",
@@ -2898,6 +2905,15 @@ expression: snapshot
                     "string",
                     "null"
                   ]
+                },
+                "hop_count": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "int32",
+                  "description": "On an agent event emission and the dispatches it caused: the event's `hopCount`.",
+                  "minimum": 0
                 },
                 "kind": {
                   "type": "string"
@@ -2919,6 +2935,13 @@ expression: snapshot
                 },
                 "summary": {
                   "type": "string"
+                },
+                "task_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Task the row belongs to, when it belongs to exactly one."
                 },
                 "type": {
                   "type": "string",

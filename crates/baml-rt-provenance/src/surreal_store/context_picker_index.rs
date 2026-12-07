@@ -29,6 +29,7 @@ impl SurrealProvenanceStore {
                 (event.timestamp_ms(), preview, role_user, false)
             }
             ProvEventData::HostSourcePollRecorded { .. }
+            | ProvEventData::AgentEventEmitted { .. }
             | ProvEventData::HostDispatchAccepted { .. }
             | ProvEventData::HostDispatchRejected { .. } => (
                 event.timestamp_ms(),
