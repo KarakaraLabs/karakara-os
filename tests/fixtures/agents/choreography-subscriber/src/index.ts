@@ -10,6 +10,7 @@
  * what the subscriber actually received from the Context's history. When the payload
  * carries `holdMs`, the turn is then kept open for at least that long by awaiting host
  * tool sessions (the JS thread is not blocked), so deliveries can overlap in time.
+ * A last call, `window`, records when the turn started and ended.
  */
 import type { DispatchRunContext, HostDispatchAck, SessionResult } from "./baml-runtime";
 
@@ -63,6 +64,7 @@ __chat_register({
     while (Date.now() - startedAt < holdMs) {
       await probeHost(`hold token=${token}`);
     }
+    await probeHost(`window token=${token} started_ms=${startedAt} ended_ms=${Date.now()}`);
     return {
       accepted: true,
       detail: `message_type=${ctx.request.message_type} token=${token} held_ms=${

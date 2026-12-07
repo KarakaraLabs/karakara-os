@@ -5,15 +5,21 @@
  * Drives the choreography host tools from deterministic TypeScript (no LLM) and
  * reports what the host returned.
  *
- * `emit <schemaVersion> <token> [holdMs] [topic=<topic>] [dedupe=<key>]` emits one
- * typed domain event through `system/emit_event`. `token` and `holdMs` travel in the
- * event payload; `holdMs` asks the subscriber fixture to keep its turn open. `topic`
- * is URI-decoded, so a test can send one the host must refuse (`a%20b`).
+ * `emit <schemaVersion> <token> [holdMs] [topic=<topic>] [dedupe=<key>] [reject=<ms>]
+ * [fail=<ms>]` emits one typed domain event through `system/emit_event`. `token` and
+ * `holdMs` travel in the event payload; `holdMs` asks the subscriber fixtures to keep
+ * their turn open. `topic` is URI-decoded, so a test can send one the host must refuse
+ * (`a%20b`). `reject` and `fail` ask `choreography-flaky-subscriber` to reject or throw
+ * for that many milliseconds from now; the payload carries the resulting deadline.
  *
  * `discover <agentPackage>` reads one agent's card through `system/discover_agents`
  * and reports the `emits` and subscriptions it declares.
+ *
+ * The manifest subscribes to every agent-emitted event, this agent's own included.
+ * The host must never dispatch those back to their emitter. `onDispatch` accepts, so
+ * a self-delivery that did happen shows up as an accepted host dispatch to this agent.
  */
-import type { SessionResult } from "./baml-runtime";
+import type { DispatchRunContext, HostDispatchAck, SessionResult } from "./baml-runtime";
 
 type EmitCommand = {
   schemaVersion: string;
@@ -21,11 +27,15 @@ type EmitCommand = {
   holdMs: number;
   topic?: string;
   dedupeKey?: string;
+  rejectUntilMs?: number;
+  failUntilMs?: number;
 };
 
 function parseEmitCommand(text: string): EmitCommand | null {
   const match =
-    /^emit\s+(\S+)\s+([A-Za-z0-9_-]+)(?:\s+(\d+))?((?:\s+(?:topic|dedupe)=\S+)*)$/.exec(text);
+    /^emit\s+(\S+)\s+([A-Za-z0-9_-]+)(?:\s+(\d+))?((?:\s+(?:topic|dedupe|reject|fail)=\S+)*)$/.exec(
+      text,
+    );
   if (!match) return null;
   const command: EmitCommand = {
     schemaVersion: match[1],
@@ -35,10 +45,18 @@ function parseEmitCommand(text: string): EmitCommand | null {
   for (const option of match[4].trim().split(/\s+/).filter(Boolean)) {
     const separator = option.indexOf("=");
     const value = option.slice(separator + 1);
-    if (option.slice(0, separator) === "topic") {
-      command.topic = decodeURIComponent(value);
-    } else {
-      command.dedupeKey = value;
+    switch (option.slice(0, separator)) {
+      case "topic":
+        command.topic = decodeURIComponent(value);
+        break;
+      case "reject":
+        command.rejectUntilMs = Date.now() + Number(value);
+        break;
+      case "fail":
+        command.failUntilMs = Date.now() + Number(value);
+        break;
+      default:
+        command.dedupeKey = value;
     }
   }
   return command;
@@ -76,10 +94,10 @@ async function callHostTool<Output>(
 }
 
 async function emitEvent(command: EmitCommand): Promise<string> {
-  const input: Record<string, unknown> = {
-    schemaVersion: command.schemaVersion,
-    payload: { token: command.token, holdMs: command.holdMs },
-  };
+  const payload: Record<string, unknown> = { token: command.token, holdMs: command.holdMs };
+  if (command.rejectUntilMs !== undefined) payload.rejectUntilMs = command.rejectUntilMs;
+  if (command.failUntilMs !== undefined) payload.failUntilMs = command.failUntilMs;
+  const input: Record<string, unknown> = { schemaVersion: command.schemaVersion, payload };
   if (command.topic !== undefined) input.topic = command.topic;
   if (command.dedupeKey !== undefined) input.dedupeKey = command.dedupeKey;
   const output = await callHostTool<{ eventId: string; enqueued: boolean }>(
@@ -131,7 +149,7 @@ __chat_register({
         return {
           message:
             "choreography-emitter expects: emit <schemaVersion> <token> [holdMs] " +
-            "[topic=<topic>] [dedupe=<key>] | discover <agentPackage>",
+            "[topic=<topic>] [dedupe=<key>] [reject=<ms>] [fail=<ms>] | discover <agentPackage>",
         };
       }
       return { message: await emitEvent(command) };
@@ -140,5 +158,9 @@ __chat_register({
         message: `emit failed: ${error instanceof Error ? error.message : String(error)}`,
       };
     }
+  },
+
+  onDispatch: async (ctx: DispatchRunContext): Promise<HostDispatchAck> => {
+    return { accepted: true, detail: `self-delivery message_id=${ctx.request.message_id}` };
   },
 });

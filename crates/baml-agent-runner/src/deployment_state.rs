@@ -5,7 +5,8 @@
 use std::{collections::HashMap, path::Path, sync::Arc};
 
 use baml_rt_core::{
-    ArtifactHash, BamlRtError, DeploymentContentHash, DeploymentRecord, DeploymentStatus, Result,
+    AgentPackageName, ArtifactHash, BamlRtError, DeploymentContentHash, DeploymentRecord,
+    DeploymentStatus, Result,
     callback_store::{
         CallbackStore, CancelCallbackSelector, ScheduleCallbackRequest, ScheduleCallbackResult,
         StoredCallback,
@@ -31,6 +32,7 @@ const TBL_DEPLOYMENTS: &str = "deployments";
 const TBL_EVENT_PRODUCER_CHECKPOINTS: &str = "event_producer_checkpoints";
 const TBL_SCHEDULED_CALLBACKS: &str = "scheduled_callbacks";
 const TBL_INGRESS_INBOX: &str = "ingress_inbox";
+const TBL_INGRESS_SUBSCRIBER_DELIVERIES: &str = "ingress_subscriber_deliveries";
 
 /// Hard ceiling on how long a single `DeploymentStateStore::open` call will
 /// wait to acquire the on-disk database lock. The embedded engine releases
@@ -99,6 +101,12 @@ const SCHEMA_QUERIES: &[&str] = &[
     "DEFINE INDEX IF NOT EXISTS idx_ingress_pending ON ingress_inbox FIELDS status, enqueued_at_unix_ms",
     "DEFINE INDEX IF NOT EXISTS idx_ingress_emitted ON ingress_inbox FIELDS status, emitted_at_unix_ms",
     "DEFINE INDEX IF NOT EXISTS idx_ingress_source ON ingress_inbox FIELDS source_kind, status, enqueued_at_unix_ms",
+    // One row per (ingress item, subscriber) that accepted it; see `IngressStore`.
+    "DEFINE TABLE IF NOT EXISTS ingress_subscriber_deliveries SCHEMAFULL",
+    "DEFINE FIELD IF NOT EXISTS ingress_id ON ingress_subscriber_deliveries TYPE string",
+    "DEFINE FIELD IF NOT EXISTS subscriber ON ingress_subscriber_deliveries TYPE string",
+    "DEFINE FIELD IF NOT EXISTS delivered_at_unix_ms ON ingress_subscriber_deliveries TYPE int",
+    "DEFINE INDEX IF NOT EXISTS idx_ingress_subscriber_delivery ON ingress_subscriber_deliveries FIELDS ingress_id, subscriber UNIQUE",
 ];
 
 pub struct DeploymentStateStore {
@@ -505,6 +513,68 @@ impl DeploymentStateStore {
             );
         }
         Ok(())
+    }
+
+    pub async fn record_ingress_subscriber_delivery(
+        &self,
+        ingress_id: &IngressId,
+        subscriber: &AgentPackageName,
+        delivered_at_unix_ms: u64,
+    ) -> Result<()> {
+        let _guard = self.ingress_lock.lock().await;
+        if self
+            .ingress_delivered_subscribers(ingress_id)
+            .await?
+            .contains(subscriber)
+        {
+            return Ok(());
+        }
+        self.db
+            .query(format!(
+                "CREATE {TBL_INGRESS_SUBSCRIBER_DELIVERIES} SET \
+                    ingress_id = $ingress_id, \
+                    subscriber = $subscriber, \
+                    delivered_at_unix_ms = $delivered_at_unix_ms"
+            ))
+            .bind(("ingress_id", ingress_id.to_string()))
+            .bind(("subscriber", subscriber.to_string()))
+            .bind((
+                "delivered_at_unix_ms",
+                unix_ms_to_db_int(delivered_at_unix_ms, "ingress delivered_at_unix_ms")?,
+            ))
+            .await
+            .map_err(to_write_err)?
+            .check()
+            .map_err(to_write_err)?;
+        Ok(())
+    }
+
+    pub async fn ingress_delivered_subscribers(
+        &self,
+        ingress_id: &IngressId,
+    ) -> Result<Vec<AgentPackageName>> {
+        let mut resp = self
+            .db
+            .query(format!(
+                "SELECT subscriber FROM {TBL_INGRESS_SUBSCRIBER_DELIVERIES} \
+                 WHERE ingress_id = $ingress_id"
+            ))
+            .bind(("ingress_id", ingress_id.to_string()))
+            .await
+            .map_err(to_read_err)?;
+        let rows: Vec<serde_json::Value> = resp.take(0).map_err(to_read_err)?;
+        rows.into_iter()
+            .map(|row| {
+                row.get("subscriber")
+                    .and_then(serde_json::Value::as_str)
+                    .and_then(AgentPackageName::parse)
+                    .ok_or_else(|| {
+                        BamlRtError::InvalidArgument(format!(
+                            "invalid ingress subscriber delivery row from state DB: {row}"
+                        ))
+                    })
+            })
+            .collect()
     }
 
     pub async fn schedule_callback(
@@ -1177,6 +1247,25 @@ impl IngressStore for DeploymentStateStore {
         delivered_at_unix_ms: u64,
     ) -> Result<()> {
         DeploymentStateStore::mark_ingress_delivered(self, ingress_ids, delivered_at_unix_ms).await
+    }
+
+    async fn record_subscriber_delivery(
+        &self,
+        ingress_id: &IngressId,
+        subscriber: &AgentPackageName,
+        delivered_at_unix_ms: u64,
+    ) -> Result<()> {
+        DeploymentStateStore::record_ingress_subscriber_delivery(
+            self,
+            ingress_id,
+            subscriber,
+            delivered_at_unix_ms,
+        )
+        .await
+    }
+
+    async fn delivered_subscribers(&self, ingress_id: &IngressId) -> Result<Vec<AgentPackageName>> {
+        DeploymentStateStore::ingress_delivered_subscribers(self, ingress_id).await
     }
 }
 

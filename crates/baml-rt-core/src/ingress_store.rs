@@ -24,7 +24,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::{
-    BamlRtError, Result,
+    AgentPackageName, BamlRtError, Result,
     event_subscription::{EventSourceKey, EventSourceKind},
 };
 
@@ -89,6 +89,11 @@ pub struct IngressItem {
 ///   another source's in-flight items back out
 ///
 /// Delivery is intentionally at-least-once. Consuming agents should treat payloads as idempotent.
+///
+/// Beside the item's own state the store keeps one delivery record per
+/// `(ingress_id, subscriber)`, written when that subscriber accepts the item. A producer
+/// that fans one item out to several subscribers reads the records to retry only the
+/// subscribers still owed it. Records are as durable as the items themselves.
 #[async_trait]
 pub trait IngressStore: Send + Sync {
     async fn enqueue(&self, item: &IngressItem) -> Result<bool>;
@@ -116,6 +121,17 @@ pub trait IngressStore: Send + Sync {
         ingress_ids: &[IngressId],
         delivered_at_unix_ms: u64,
     ) -> Result<()>;
+
+    /// Record that `subscriber` accepted the item. Recording the same pair again is a no-op.
+    async fn record_subscriber_delivery(
+        &self,
+        ingress_id: &IngressId,
+        subscriber: &AgentPackageName,
+        delivered_at_unix_ms: u64,
+    ) -> Result<()>;
+
+    /// Subscribers that hold a delivery record for the item.
+    async fn delivered_subscribers(&self, ingress_id: &IngressId) -> Result<Vec<AgentPackageName>>;
 }
 
 /// Used by `baml-rt-tools` when the global ingress store is missing.

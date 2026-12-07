@@ -61,7 +61,7 @@ pub mod test_support {
 
     use async_trait::async_trait;
     use baml_rt_core::{
-        Result,
+        AgentPackageName, Result,
         ingress_store::{IngressId, IngressItem, IngressStore},
     };
     use tokio::sync::Mutex;
@@ -71,6 +71,7 @@ pub mod test_support {
     #[derive(Clone, Default)]
     pub struct MemoryIngressStore {
         rows: Arc<Mutex<HashMap<IngressId, MemoryIngressRow>>>,
+        subscriber_deliveries: Arc<Mutex<Vec<(IngressId, AgentPackageName)>>>,
     }
 
     #[derive(Clone)]
@@ -178,6 +179,32 @@ pub mod test_support {
                 }
             }
             Ok(())
+        }
+
+        async fn record_subscriber_delivery(
+            &self,
+            ingress_id: &IngressId,
+            subscriber: &AgentPackageName,
+            _delivered_at_unix_ms: u64,
+        ) -> Result<()> {
+            let record = (ingress_id.clone(), subscriber.clone());
+            let mut deliveries = self.subscriber_deliveries.lock().await;
+            if !deliveries.contains(&record) {
+                deliveries.push(record);
+            }
+            Ok(())
+        }
+
+        async fn delivered_subscribers(
+            &self,
+            ingress_id: &IngressId,
+        ) -> Result<Vec<AgentPackageName>> {
+            let deliveries = self.subscriber_deliveries.lock().await;
+            Ok(deliveries
+                .iter()
+                .filter(|(recorded, _)| recorded == ingress_id)
+                .map(|(_, subscriber)| subscriber.clone())
+                .collect())
         }
     }
 

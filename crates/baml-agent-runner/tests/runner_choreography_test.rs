@@ -37,9 +37,13 @@ use tokio::time::sleep;
 const TEST_RUNNER_TOKEN: &str = "test-runner-token-choreography";
 const EMITTER: &str = "choreography-emitter";
 const SUBSCRIBER: &str = "choreography-subscriber";
+/// A second subscriber to the probe schema that rejects or fails on demand.
+const FLAKY_SUBSCRIBER: &str = "choreography-flaky-subscriber";
 const PROBE_SCHEMA: &str = "choreography.probe.v1";
 /// Long enough that only the emit wake-up, never the periodic sweep, can deliver in time.
 const LONG_POLL_INTERVAL_SECS: u64 = 3600;
+/// The shortest sweep the runner accepts, for tests that watch a delivery being retried.
+const RETRY_SWEEP_INTERVAL_SECS: u64 = 1;
 
 /// On-disk state a runner keeps across restarts.
 struct RunnerDirs {
@@ -298,18 +302,85 @@ fn history_contents(history: &Value) -> impl Iterator<Item = &Value> {
         .filter_map(|item| item.get("content"))
 }
 
-/// Receipts the subscriber fixture recorded for `token`: the addressing it was handed.
-fn subscriber_receipts(history: &Value, token: &str) -> Vec<String> {
-    let prefix = format!("receipt token={token} ");
+/// Marks a fixture left in the Context's history for `token`: the queries of its
+/// `tool_name` calls that start with `<mark> token=<token> `, oldest first.
+fn fixture_marks(history: &Value, tool_name: &str, mark: &str, token: &str) -> Vec<String> {
+    let prefix = format!("{mark} token={token} ");
     history_contents(history)
         .filter(|content| {
             content.get("type").and_then(Value::as_str) == Some("tool_call")
-                && content.get("tool_name").and_then(Value::as_str) == Some("system/discover_tools")
+                && content.get("tool_name").and_then(Value::as_str) == Some(tool_name)
         })
         .filter_map(|content| content.pointer("/args/query").and_then(Value::as_str))
         .filter(|query| query.starts_with(&prefix))
         .map(str::to_string)
         .collect()
+}
+
+/// Receipts the subscriber fixture recorded for `token`: the addressing it was handed.
+fn subscriber_receipts(history: &Value, token: &str) -> Vec<String> {
+    fixture_marks(history, "system/discover_tools", "receipt", token)
+}
+
+/// One receipt per dispatch attempt the flaky subscriber saw for `token`, each with
+/// the outcome it answered and the `task_id` it ran under.
+fn flaky_receipts(history: &Value, token: &str) -> Vec<String> {
+    fixture_marks(history, "system/discover_tools", "flaky-receipt", token)
+}
+
+/// Value of ` <name>=<value>` in a fixture mark.
+fn mark_field<'a>(mark: &'a str, name: &str) -> &'a str {
+    mark.split_whitespace()
+        .find_map(|field| field.strip_prefix(name)?.strip_prefix('='))
+        .unwrap_or_else(|| panic!("mark carries no `{name}`: {mark}"))
+}
+
+/// When an accepted `onDispatch` turn started and ended, by the fixture's own clock.
+#[derive(Debug, Clone, Copy)]
+struct DispatchWindow {
+    started_ms: u64,
+    ended_ms: u64,
+}
+
+impl DispatchWindow {
+    fn overlaps(self, other: Self) -> bool {
+        self.started_ms < other.ended_ms && other.started_ms < self.ended_ms
+    }
+}
+
+/// Completed turns of `agent_package` for `token`; both subscriber fixtures record one
+/// as their last step before accepting.
+fn dispatch_windows(history: &Value, agent_package: &str, token: &str) -> Vec<DispatchWindow> {
+    let mark = if agent_package == FLAKY_SUBSCRIBER {
+        "flaky-window"
+    } else {
+        "window"
+    };
+    fixture_marks(history, "system/discover_tools", mark, token)
+        .iter()
+        .map(|mark| {
+            let ms = |name| {
+                mark_field(mark, name)
+                    .parse()
+                    .unwrap_or_else(|_| panic!("`{name}` is not a timestamp: {mark}"))
+            };
+            DispatchWindow {
+                started_ms: ms("started_ms"),
+                ended_ms: ms("ended_ms"),
+            }
+        })
+        .collect()
+}
+
+/// The only completed turn of `agent_package` for `token`.
+fn dispatch_window(history: &Value, agent_package: &str, token: &str) -> DispatchWindow {
+    let windows = dispatch_windows(history, agent_package, token);
+    assert_eq!(
+        windows.len(),
+        1,
+        "{agent_package} should have completed `{token}` exactly once: {history}"
+    );
+    windows[0]
 }
 
 /// Host rows recording that the subscriber's dispatch finished and was accepted.
@@ -375,6 +446,23 @@ async fn build_fixtures() -> BuiltFixtures {
 async fn deploy_fixtures(client: &reqwest::Client, base_url: &str, fixtures: &BuiltFixtures) {
     publish_and_deploy_fixture(client, base_url, &fixtures.emitter_pkg).await;
     publish_and_deploy_fixture(client, base_url, &fixtures.subscriber_pkg).await;
+}
+
+/// Send `emit ...` to the emitter fixture and return the id of the event it enqueued.
+async fn emit(
+    client: &reqwest::Client,
+    runner: &RunningRunnerProcess,
+    context_id: &ContextId,
+    message_id: &str,
+    command: &str,
+) -> String {
+    let reply = send_to_emitter(client, &runner.base_url, context_id, message_id, command).await;
+    assert!(
+        reply.ends_with("enqueued=true"),
+        "`{command}` should enqueue an event, got: {reply}\nrunner log:\n{}",
+        runner.log()
+    );
+    emitted_event_id(&reply).to_string()
 }
 
 #[tokio::test]
@@ -451,15 +539,16 @@ async fn emitted_event_reaches_subscriber_in_emitters_context() {
 }
 
 #[tokio::test]
-async fn slow_subscriber_turn_does_not_hold_back_another_event() {
+async fn slow_subscriber_does_not_hold_back_another_subscriber() {
     let _permit = e2e_serial_gate().acquire().await.expect("acquire e2e gate");
     let fixtures = build_fixtures().await;
+    let (flaky_pkg, _flaky_cleanup) = build_fixture(FLAKY_SUBSCRIBER).await;
     let dirs = RunnerDirs::new();
     let runner = RunningRunnerProcess::start(&dirs, LONG_POLL_INTERVAL_SECS).await;
     let client = reqwest::Client::new();
     deploy_fixtures(&client, &runner.base_url, &fixtures).await;
 
-    // First event: the subscriber keeps its turn open for a long time.
+    // First event: its only subscriber keeps the dispatch open for a long time.
     let slow_context = ContextId::new(741, 1);
     let slow_reply = send_to_emitter(
         &client,
@@ -475,12 +564,14 @@ async fn slow_subscriber_turn_does_not_hold_back_another_event() {
         &runner,
         &slow_context,
         delivery_timeout(),
-        "the slow subscriber turn to start",
+        "the slow subscriber dispatch to start",
         |history| !subscriber_receipts(history, "slow").is_empty(),
     )
     .await;
 
-    // Second event, emitted while the first turn is still open.
+    // A second subscriber arrives, then a second event is emitted while the first
+    // dispatch is still open. The busy subscriber queues it; the new one runs it now.
+    publish_and_deploy_fixture(&client, &runner.base_url, &flaky_pkg).await;
     let fast_context = ContextId::new(741, 2);
     let fast_reply = send_to_emitter(
         &client,
@@ -491,33 +582,48 @@ async fn slow_subscriber_turn_does_not_hold_back_another_event() {
     )
     .await;
     assert!(fast_reply.ends_with("enqueued=true"), "{fast_reply}");
-    wait_for_history(
+    let fast_history = wait_for_history(
         &client,
         &runner,
         &fast_context,
         Duration::from_secs(e2e_secs_ci_or_local(20, 8)),
-        "the second event to be delivered while the first turn is still open",
-        |history| !subscriber_dispatches_accepted(history).is_empty(),
+        "the second event to reach the idle subscriber while the first dispatch is open",
+        |history| !dispatch_windows(history, FLAKY_SUBSCRIBER, "fast").is_empty(),
     )
     .await;
+    assert!(
+        subscriber_receipts(&fast_history, "fast").is_empty(),
+        "the busy subscriber runs one dispatch at a time: {fast_history}"
+    );
 
     let slow_history = conversation_history(&client, &runner.base_url, &slow_context).await;
     assert!(
         subscriber_dispatches_accepted(&slow_history).is_empty(),
-        "the slow turn must still be running when the second event completed: {slow_history}"
+        "the slow dispatch must still be running when the second event completed: \
+         {slow_history}"
     );
 
-    // The slow turn finishes on its own and was delivered exactly once.
+    // The slow dispatch finishes on its own and was delivered exactly once; the queued
+    // event then reaches the subscriber that was busy.
     let slow_history = wait_for_history(
         &client,
         &runner,
         &slow_context,
         Duration::from_secs(e2e_secs_ci_or_local(120, 60)),
-        "the slow subscriber turn to finish",
+        "the slow subscriber dispatch to finish",
         |history| !subscriber_dispatches_accepted(history).is_empty(),
     )
     .await;
     assert_eq!(subscriber_receipts(&slow_history, "slow").len(), 1);
+    wait_for_history(
+        &client,
+        &runner,
+        &fast_context,
+        delivery_timeout(),
+        "the queued event to reach the subscriber once it is free",
+        |history| !subscriber_receipts(history, "fast").is_empty(),
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -997,4 +1103,296 @@ async fn dedupe_key_replay_is_not_dispatched_again() {
         2,
         "{history}"
     );
+}
+
+#[tokio::test]
+async fn event_fans_out_concurrently_and_never_back_to_its_emitter() {
+    let _permit = e2e_serial_gate().acquire().await.expect("acquire e2e gate");
+    let fixtures = build_fixtures().await;
+    let (flaky_pkg, _flaky_cleanup) = build_fixture(FLAKY_SUBSCRIBER).await;
+    let dirs = RunnerDirs::new();
+    let runner = RunningRunnerProcess::start(&dirs, LONG_POLL_INTERVAL_SECS).await;
+    let client = reqwest::Client::new();
+    deploy_fixtures(&client, &runner.base_url, &fixtures).await;
+    publish_and_deploy_fixture(&client, &runner.base_url, &flaky_pkg).await;
+
+    // The emitter subscribes to every agent-emitted event, so its own emission matches it.
+    let agents: Value = client
+        .get(format!("{}/agents", runner.base_url))
+        .send()
+        .await
+        .expect("GET /agents")
+        .json()
+        .await
+        .expect("GET /agents JSON");
+    let emitter_subscriptions = agents
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|entry| entry["agent_package"] == EMITTER)
+        .map(|entry| entry["agent_card"]["subscriptions"][0]["source_kinds"].clone())
+        .unwrap_or_else(|| panic!("{EMITTER} missing from GET /agents: {agents}"));
+    assert_eq!(
+        emitter_subscriptions,
+        json!(["agent"]),
+        "the emitter must subscribe to its own events for this test to mean anything"
+    );
+
+    let context_id = ContextId::new(749, 1);
+    emit(
+        &client,
+        &runner,
+        &context_id,
+        "choreography-fanout",
+        // Both subscribers keep their turn open long enough to overlap if, and only
+        // if, the host does not wait for one before dispatching the other.
+        &format!("emit {PROBE_SCHEMA} fanout 2000"),
+    )
+    .await;
+    let history = wait_for_history(
+        &client,
+        &runner,
+        &context_id,
+        delivery_timeout(),
+        "both subscribers to finish their turn",
+        |history| {
+            [SUBSCRIBER, FLAKY_SUBSCRIBER]
+                .iter()
+                .all(|agent| !dispatch_windows(history, agent, "fanout").is_empty())
+        },
+    )
+    .await;
+
+    let subscriber = dispatch_window(&history, SUBSCRIBER, "fanout");
+    let flaky = dispatch_window(&history, FLAKY_SUBSCRIBER, "fanout");
+    assert!(
+        subscriber.overlaps(flaky),
+        "subscribers of one event must run concurrently: {subscriber:?} vs {flaky:?}"
+    );
+    // A self-dispatch would have been handed out together with the two above and
+    // returns at once, so the host would have a dispatch row for the emitter by now.
+    let dispatched_to_emitter = history_contents(&history)
+        .filter(|content| {
+            content.get("agent_package").and_then(Value::as_str) == Some(EMITTER)
+                && content
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .is_some_and(|kind| kind.starts_with("dispatch_"))
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        dispatched_to_emitter.is_empty(),
+        "the host must not dispatch an event back to its emitter: {dispatched_to_emitter:?}"
+    );
+}
+
+#[tokio::test]
+async fn one_dispatch_at_a_time_per_subscriber_in_emit_order() {
+    let _permit = e2e_serial_gate().acquire().await.expect("acquire e2e gate");
+    let fixtures = build_fixtures().await;
+    let dirs = RunnerDirs::new();
+    let runner = RunningRunnerProcess::start(&dirs, LONG_POLL_INTERVAL_SECS).await;
+    let client = reqwest::Client::new();
+    deploy_fixtures(&client, &runner.base_url, &fixtures).await;
+
+    // Three events for the same subscriber, emitted back to back: two in one Context
+    // and one in another. The first is still running when the other two arrive, and
+    // the Context makes no difference to the queue.
+    let shared_context = ContextId::new(750, 1);
+    let other_context = ContextId::new(750, 2);
+    for (context_id, message_id, command) in [
+        (&shared_context, "choreography-pair-1", "first 3000"),
+        (&shared_context, "choreography-pair-2", "second 500"),
+        (&other_context, "choreography-pair-3", "elsewhere 1000"),
+    ] {
+        emit(
+            &client,
+            &runner,
+            context_id,
+            message_id,
+            &format!("emit {PROBE_SCHEMA} {command}"),
+        )
+        .await;
+    }
+
+    let shared_history = wait_for_history(
+        &client,
+        &runner,
+        &shared_context,
+        // Two dispatches run back to back, the first held for three seconds.
+        delivery_timeout() * 3,
+        "both events of the shared Context to be delivered",
+        |history| {
+            ["first", "second"]
+                .iter()
+                .all(|token| !dispatch_windows(history, SUBSCRIBER, token).is_empty())
+        },
+    )
+    .await;
+    let other_history = wait_for_history(
+        &client,
+        &runner,
+        &other_context,
+        delivery_timeout() * 3,
+        "the other Context's event to be delivered",
+        |history| !dispatch_windows(history, SUBSCRIBER, "elsewhere").is_empty(),
+    )
+    .await;
+
+    let first = dispatch_window(&shared_history, SUBSCRIBER, "first");
+    let second = dispatch_window(&shared_history, SUBSCRIBER, "second");
+    let elsewhere = dispatch_window(&other_history, SUBSCRIBER, "elsewhere");
+    assert!(
+        first.ended_ms <= second.started_ms,
+        "a subscriber runs one dispatch at a time, in emit order: \
+         first={first:?} second={second:?}"
+    );
+    assert!(
+        second.ended_ms <= elsewhere.started_ms,
+        "an event for another Context queues behind the same subscriber's earlier ones: \
+         second={second:?} elsewhere={elsewhere:?}"
+    );
+}
+
+#[tokio::test]
+async fn failing_subscriber_is_retried_alone_under_the_same_task() {
+    let _permit = e2e_serial_gate().acquire().await.expect("acquire e2e gate");
+    let fixtures = build_fixtures().await;
+    let (flaky_pkg, _flaky_cleanup) = build_fixture(FLAKY_SUBSCRIBER).await;
+    let dirs = RunnerDirs::new();
+    let runner = RunningRunnerProcess::start(&dirs, RETRY_SWEEP_INTERVAL_SECS).await;
+    let client = reqwest::Client::new();
+    deploy_fixtures(&client, &runner.base_url, &fixtures).await;
+    publish_and_deploy_fixture(&client, &runner.base_url, &flaky_pkg).await;
+
+    // The flaky subscriber turns the event down for a few sweeps, by rejecting it or
+    // by throwing, and then accepts it.
+    for (context_id, token, option, turned_down) in [
+        (ContextId::new(751, 1), "rejected", "reject=2500", "reject"),
+        (ContextId::new(751, 2), "thrown", "fail=2500", "fail"),
+    ] {
+        emit(
+            &client,
+            &runner,
+            &context_id,
+            &format!("choreography-retry-{token}"),
+            &format!("emit {PROBE_SCHEMA} {token} {option}"),
+        )
+        .await;
+        let history = wait_for_history(
+            &client,
+            &runner,
+            &context_id,
+            delivery_timeout(),
+            "the flaky subscriber to accept a retried dispatch",
+            |history| !dispatch_windows(history, FLAKY_SUBSCRIBER, token).is_empty(),
+        )
+        .await;
+
+        // The sibling got the event despite the failure next to it, and only once.
+        dispatch_window(&history, SUBSCRIBER, token);
+        assert_eq!(
+            subscriber_receipts(&history, token).len(),
+            1,
+            "a subscriber that accepted must not be dispatched again: {history}"
+        );
+
+        let attempts = flaky_receipts(&history, token);
+        let outcomes = attempts
+            .iter()
+            .map(|attempt| mark_field(attempt, "outcome"))
+            .collect::<Vec<_>>();
+        assert!(
+            outcomes.len() >= 2
+                && outcomes[..outcomes.len() - 1]
+                    .iter()
+                    .all(|outcome| *outcome == turned_down)
+                && outcomes.last() == Some(&"accept"),
+            "the failing subscriber is retried until it accepts ({token}): {outcomes:?}"
+        );
+        let first_task_id = mark_field(&attempts[0], "task_id");
+        assert!(
+            first_task_id.starts_with("host-event-dispatch-"),
+            "{attempts:?}"
+        );
+        for attempt in &attempts {
+            assert_eq!(
+                mark_field(attempt, "task_id"),
+                first_task_id,
+                "every redelivery carries the first attempt's task_id: {attempts:?}"
+            );
+        }
+
+        // Once every subscriber accepted, later sweeps leave the event alone.
+        sleep(Duration::from_secs(3 * RETRY_SWEEP_INTERVAL_SECS)).await;
+        let settled = conversation_history(&client, &runner.base_url, &context_id).await;
+        assert_eq!(flaky_receipts(&settled, token).len(), attempts.len());
+        assert_eq!(subscriber_receipts(&settled, token).len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn subscriber_that_accepted_is_not_dispatched_again_after_restart() {
+    const TOKEN: &str = "midretry";
+    let _permit = e2e_serial_gate().acquire().await.expect("acquire e2e gate");
+    let fixtures = build_fixtures().await;
+    let (flaky_pkg, _flaky_cleanup) = build_fixture(FLAKY_SUBSCRIBER).await;
+    let dirs = RunnerDirs::new();
+    let client = reqwest::Client::new();
+    let context_id = ContextId::new(752, 1);
+
+    let runner = RunningRunnerProcess::start(&dirs, RETRY_SWEEP_INTERVAL_SECS).await;
+    deploy_fixtures(&client, &runner.base_url, &fixtures).await;
+    publish_and_deploy_fixture(&client, &runner.base_url, &flaky_pkg).await;
+    emit(
+        &client,
+        &runner,
+        &context_id,
+        "choreography-midretry",
+        // Rejected for far longer than the test runs: the event is never fully delivered.
+        &format!("emit {PROBE_SCHEMA} {TOKEN} reject=600000"),
+    )
+    .await;
+    // The plain subscriber accepted, and the flaky one has since been retried, so the
+    // first fan-out is over and the acceptance is on record.
+    let history = wait_for_history(
+        &client,
+        &runner,
+        &context_id,
+        delivery_timeout(),
+        "the subscriber to accept and the flaky subscriber to be retried",
+        |history| {
+            !dispatch_windows(history, SUBSCRIBER, TOKEN).is_empty()
+                && flaky_receipts(history, TOKEN).len() >= 2
+        },
+    )
+    .await;
+    assert_eq!(subscriber_receipts(&history, TOKEN).len(), 1, "{history}");
+    let task_id_before_restart =
+        mark_field(&flaky_receipts(&history, TOKEN)[0], "task_id").to_string();
+    runner.kill();
+
+    // Provenance is in-memory, so anything recorded below comes from the new process.
+    let restarted = RunningRunnerProcess::start(&dirs, RETRY_SWEEP_INTERVAL_SECS).await;
+    let history = wait_for_history(
+        &client,
+        &restarted,
+        &context_id,
+        Duration::from_secs(e2e_secs_ci_or_local(90, 30)),
+        "the restarted runner to retry the flaky subscriber",
+        |history| flaky_receipts(history, TOKEN).len() >= 2,
+    )
+    .await;
+    assert!(
+        subscriber_receipts(&history, TOKEN).is_empty(),
+        "the delivery record must outlive the restart: {history}"
+    );
+    for attempt in flaky_receipts(&history, TOKEN) {
+        assert_eq!(mark_field(&attempt, "outcome"), "reject", "{attempt}");
+        assert_eq!(
+            mark_field(&attempt, "task_id"),
+            task_id_before_restart,
+            "{attempt}"
+        );
+    }
 }

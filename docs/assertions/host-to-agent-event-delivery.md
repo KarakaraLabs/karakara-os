@@ -90,6 +90,15 @@ Without `dedupeKey` every call emits a new event. An empty `topic` or `dedupeKey
 
 Delivered agent events stay in the ingress inbox, which is what keeps the dedupe window open.
 
+### Fan-out and delivery guarantees
+
+- **Concurrent fan-out.** Every subscriber matched by an event is dispatched at once; none waits for another's turn.
+- **No self-delivery.** The emitting agent is never a target of its own event, even when its subscriptions match it (for example `source_kinds: ["agent"]`). Use `system/callback` for deliberate self-continuation.
+- **One dispatch at a time per subscriber.** Agent-emitted events for the same subscriber run one after another, in emit order, whatever Context they belong to. Other subscribers are not held back. The order is best-effort: a dispatch that failed and awaits retry does not block later events for the subscriber. A slow `onDispatch` therefore delays every later agent event for that agent.
+- **At-least-once, per subscriber.** The host writes a delivery record per `(event, subscriber)` when that subscriber accepts. An event is delivered once every matched subscriber has a record. A subscriber that rejects (`accepted: false`) or fails is dispatched again on each sweep of the agent event lane (`--event-poll-interval-secs`, 30 s when unset), and only that subscriber: the ones that accepted are not run again, also across a runner restart.
+- **Subscribers must be idempotent.** A redelivery carries the same `task_id` and `message_id` as the first attempt; that pair is the dedupe anchor.
+- **No retry bound.** A subscriber that never accepts is retried on every sweep for as long as it is deployed and subscribed. Backoff, attempt limits and a dead-letter state are not implemented.
+
 ## Dispatch Protocol
 
 The host delivers events to agents via `AgentDispatchRequest`:
