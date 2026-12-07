@@ -1138,6 +1138,17 @@ let metadata = req.metadata.unwrap_or_else(default_metadata);  // ✅ DRY
 
 ---
 
+## Tool entry points
+
+A tool is entered two ways, and both end in `ToolRegistry::open_session_for`:
+
+- **Session**: `ToolRegistry::open_session_in_scope`, from `ctx.openToolSession` and `ctx.invokeTool`.
+- **One-shot execution**: `ToolRegistry::execute_in_scope`, from a tool call the model chose and from the `__tool_invoke` native.
+
+Both take the calling Invocation's `RuntimeScope`, which is where a tool's `ToolSessionContext` gets its Task, message and hop count. State the host owns about the caller travels on the scope, so it reaches both entry points at once. Cover a new piece of it with an E2E per entry point.
+
+`open_session` and `open_session_scoped` take a bare Context and Agent and leave the rest empty. They are for tests and for callers with no Invocation.
+
 ## Enum Handling at Boundaries
 
 ### ✅ Pattern: Schema-Qualified Enums - Use ::text + FromStr

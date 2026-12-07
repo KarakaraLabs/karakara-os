@@ -7,6 +7,7 @@ provenance_db := "provenance.db"
 runner_http_bind := "127.0.0.1:18080"
 slack_channel := "karakara-eng"
 ci_features := "baml-rt-tools/http-tools,baml-rt-builder/http-tools,baml-rt-builder/dev-tools,baml-rt-builder/llm-tests,baml-agent-runner/http-tools,baml-agent-runner/memory,baml-rt/llm-tests,baml-agent-runner/llm-tests"
+no_llm_features := "baml-rt-tools/http-tools,baml-rt-builder/http-tools,baml-rt-builder/dev-tools,baml-agent-runner/http-tools,baml-agent-runner/memory"
 
 # --- Host & Build ---
 
@@ -174,11 +175,19 @@ fmt:
 clippy:
     cargo clippy --workspace --all-targets --all-features -- -D warnings
 
-# CI parity: single workspace pass with the union feature set (requires `cargo-nextest` and `OPENROUTER_API_KEY`).
+# Full workspace pass without the tests that call a model (requires `cargo-nextest`; no API key).
 test:
-    OTEL_SDK_DISABLED=true OTEL_TRACES_EXPORTER=none OTEL_METRICS_EXPORTER=none OTEL_LOGS_EXPORTER=none OTEL_EXPORTER_OTLP_ENDPOINT="" cargo nextest run --workspace --locked --profile ci-merged --no-fail-fast --features {{ci_features}}
+    OTEL_SDK_DISABLED=true OTEL_TRACES_EXPORTER=none OTEL_METRICS_EXPORTER=none OTEL_LOGS_EXPORTER=none OTEL_EXPORTER_OTLP_ENDPOINT="" cargo nextest run --workspace --locked --profile ci-merged --no-fail-fast --features {{no_llm_features}} -E 'not test(test_e2e_llm_interceptor_with_baml_execution)'
 
-# Compile the full `test` suite without running it.
+# Only the tests that call a model (requires `cargo-nextest` and `OPENROUTER_API_KEY`). `just test` + `just test-llm` = CI's trusted lane.
+test-llm:
+    ./scripts/test-llm.sh {{ci_features}} {{no_llm_features}}
+
+# Sub-second policy and contract tests: typed provenance identities, metamodel vocabulary, OpenAPI snapshot.
+test-policy:
+    cargo nextest run -p baml-rt-provenance -p baml-rt-api -E 'binary(purity_policy_test) | binary(metamodel_consistency_test) | test(get_openapi_json_returns_spec)'
+
+# Compile every test, LLM tests included, without running any.
 test-build:
     cargo nextest run --workspace --features {{ci_features}} --no-run
 
