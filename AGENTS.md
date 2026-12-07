@@ -15,8 +15,8 @@ Use `tests/fixtures/baml_src/` for shared test schemas, and `crates/test-support
 - `just fmt`: run workspace formatting.
 - `just clippy`: run `cargo clippy --workspace --all-targets --all-features -- -D warnings`.
 - `pre-commit run --all-files`: run repository pre-commit checks.
-- `just test`: run the full `cargo nextest` LLM and non-LLM suites with CI-like flags.
-- `just test-no-llm`: `just test` without the tests that call a model. Use it as the full run when the LLM provider is unreachable or answers `402`.
+- `just test`: run the full `cargo nextest` workspace suite with CI-like flags, without the tests that call a model. No API key needed.
+- `just test-llm`: run only the tests that call a model (needs `OPENROUTER_API_KEY` and credits). `just test` plus `just test-llm` is CI's trusted lane.
 - `just test-policy`: sub-second policy and contract tests. Run after changing a provenance event, a vocabulary key or an HTTP API DTO.
 - `just test-unit`, `just test-crate baml-rt-provenance`, or `cargo test test_name`: faster local verification.
 - `just regen-fixtures`: regenerate committed agent artifacts such as `baml_src/_baml_runtime.baml` and `src/baml-runtime.d.ts`.

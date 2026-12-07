@@ -78,3 +78,4 @@ __pycache__/
 
 # Local tooling & runtime logs
 /logs/
+worktrees/

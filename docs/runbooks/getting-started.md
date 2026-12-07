@@ -102,7 +102,8 @@ just fmt
 just clippy
 just doctor              # workspace integrity (karakara)
 just test-unit           # no API keys
-just test                # CI-parity nextest (needs OPENROUTER_API_KEY for LLM lane)
+just test                # full workspace nextest, no LLM tests, no API keys
+just test-llm            # only the LLM tests (needs OPENROUTER_API_KEY)
 ```
 
 ---

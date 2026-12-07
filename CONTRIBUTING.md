@@ -70,7 +70,8 @@ For a CI-parity run, use [`cargo-nextest`](https://nexte.st/):
 
 ```bash
 cargo install cargo-nextest         # once
-just test                           # full workspace pass matching rust-ci.yml
+just test                           # full workspace pass, without the tests that call a model
+just test-llm                       # only the tests that call a model (needs OPENROUTER_API_KEY)
 just test-unit                      # tests that need no API keys or external services
 just test-crate <crate>             # a single crate's tests
 ```
