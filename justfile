@@ -7,6 +7,7 @@ provenance_db := "provenance.db"
 runner_http_bind := "127.0.0.1:18080"
 slack_channel := "karakara-eng"
 ci_features := "baml-rt-tools/http-tools,baml-rt-builder/http-tools,baml-rt-builder/dev-tools,baml-rt-builder/llm-tests,baml-agent-runner/http-tools,baml-agent-runner/memory,baml-rt/llm-tests,baml-agent-runner/llm-tests"
+no_llm_features := "baml-rt-tools/http-tools,baml-rt-builder/http-tools,baml-rt-builder/dev-tools,baml-agent-runner/http-tools,baml-agent-runner/memory"
 
 # --- Host & Build ---
 
@@ -177,6 +178,14 @@ clippy:
 # CI parity: single workspace pass with the union feature set (requires `cargo-nextest` and `OPENROUTER_API_KEY`).
 test:
     OTEL_SDK_DISABLED=true OTEL_TRACES_EXPORTER=none OTEL_METRICS_EXPORTER=none OTEL_LOGS_EXPORTER=none OTEL_EXPORTER_OTLP_ENDPOINT="" cargo nextest run --workspace --locked --profile ci-merged --no-fail-fast --features {{ci_features}}
+
+# `test` without the tests that call a model: for when no LLM provider is reachable (no key, no credits).
+test-no-llm:
+    OTEL_SDK_DISABLED=true OTEL_TRACES_EXPORTER=none OTEL_METRICS_EXPORTER=none OTEL_LOGS_EXPORTER=none OTEL_EXPORTER_OTLP_ENDPOINT="" cargo nextest run --workspace --locked --profile ci-merged --no-fail-fast --features {{no_llm_features}} -E 'not test(test_e2e_llm_interceptor_with_baml_execution)'
+
+# Sub-second policy and contract tests: typed provenance identities, metamodel vocabulary, OpenAPI snapshot.
+test-policy:
+    cargo nextest run -p baml-rt-provenance -p baml-rt-api -E 'binary(purity_policy_test) | binary(metamodel_consistency_test) | test(get_openapi_json_returns_spec)'
 
 # Compile the full `test` suite without running it.
 test-build:

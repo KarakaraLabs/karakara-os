@@ -16,6 +16,8 @@ Use `tests/fixtures/baml_src/` for shared test schemas, and `crates/test-support
 - `just clippy`: run `cargo clippy --workspace --all-targets --all-features -- -D warnings`.
 - `pre-commit run --all-files`: run repository pre-commit checks.
 - `just test`: run the full `cargo nextest` LLM and non-LLM suites with CI-like flags.
+- `just test-no-llm`: `just test` without the tests that call a model. Use it as the full run when the LLM provider is unreachable or answers `402`.
+- `just test-policy`: sub-second policy and contract tests. Run after changing a provenance event, a vocabulary key or an HTTP API DTO.
 - `just test-unit`, `just test-crate baml-rt-provenance`, or `cargo test test_name`: faster local verification.
 - `just regen-fixtures`: regenerate committed agent artifacts such as `baml_src/_baml_runtime.baml` and `src/baml-runtime.d.ts`.
 - `just helm-probe-check`: cluster-free Helm template check for the parked chart (`operations/deployment/helm/karakara-os/`).
@@ -63,6 +65,7 @@ Full crate tree and runtime flows: [`README.md`](README.md).
 - **Graph-first reads:** traverse edges, never parse node ID prefixes — [`docs/assertions/karakara-runtime-thesis.md`](docs/assertions/karakara-runtime-thesis.md)
 - **Best conversation example:** `tests/fixtures/agents/task-lifecycle-demo/src/index.ts`
 - **Regen fixtures:** `just regen-fixtures` after BAML/tool contract changes
+- **Worktree sessions:** one plain command per shell call, run from the worktree root; change files with the edit tool. The worktree guard refuses heredocs and compound commands.
 - **CI:** single nextest workspace job; doc-only changes skip Rust CI (`docs/**`)
 - **Release builds:** `cargo build --profile release-dist` for prebuilt binary reproduction
 

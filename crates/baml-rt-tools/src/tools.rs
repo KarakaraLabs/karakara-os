@@ -2974,8 +2974,9 @@ impl ToolRegistry {
             .unwrap_or_else(|| "unknown".to_string())
     }
 
-    /// Open a tool session and return its session id.
-    /// `context_id` and `agent_id` come from the invocation scope.
+    /// Open a tool session for a caller known only by Context and Agent: tests, and
+    /// callers with no Invocation. The tool sees no Task, no message and no hops; an
+    /// Invocation opens its sessions with [`Self::open_session_in_scope`].
     pub async fn open_session(
         &self,
         name: &str,
@@ -3240,18 +3241,6 @@ impl ToolRegistry {
     /// Config version used when this session was opened (for provenance linkage).
     pub fn get_config_version_for_session(&self, session_id: &ToolSessionId) -> Option<u64> {
         self.session_config_version.get(session_id).map(|r| *r)
-    }
-
-    /// Execute a tool function by name (single-shot convenience). `context_id` and `agent_id` from invocation scope.
-    pub async fn execute(
-        &self,
-        name: &str,
-        args: Value,
-        context_id: &ContextId,
-        agent_id: &AgentId,
-    ) -> Result<Value> {
-        self.execute_for(name, args, SessionCaller::unscoped(context_id, agent_id))
-            .await
     }
 
     /// Execute a one-shot tool for the Invocation running under `scope`, so the tool
