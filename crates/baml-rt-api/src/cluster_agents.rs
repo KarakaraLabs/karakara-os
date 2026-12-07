@@ -528,6 +528,7 @@ mod tests {
                 capabilities: Vec::new(),
                 tags: Vec::new(),
                 subscriptions: Vec::new(),
+                emits: Vec::new(),
             },
         }
     }

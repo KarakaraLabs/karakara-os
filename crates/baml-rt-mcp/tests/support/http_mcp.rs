@@ -352,6 +352,7 @@ pub fn build_resolver(
 pub fn session_context(name: &ToolName) -> ToolSessionContext {
     ToolSessionContext {
         agent_package: None,
+        emits: std::sync::Arc::default(),
         session_id: ToolSessionId::random(),
         tool_name: name.clone(),
         context_id: ContextId::new(1, 1),

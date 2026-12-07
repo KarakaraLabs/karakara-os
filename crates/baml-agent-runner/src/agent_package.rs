@@ -341,6 +341,7 @@ impl AgentPackage {
                  tools that need the caller's package (system/emit_event) will fail"
             ),
         }
+        runtime_manager.set_tool_outbound_contract(self.manifest.emits().to_vec());
 
         info!(
             agent = %self.manifest.name,

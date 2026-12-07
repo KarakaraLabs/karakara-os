@@ -173,6 +173,7 @@ mod tests {
                 capabilities: vec![],
                 tags: vec![],
                 subscriptions: vec![],
+                emits: vec![],
             },
         };
         let serialized = serde_json::to_string(&entry).expect("discovery entry serializes");

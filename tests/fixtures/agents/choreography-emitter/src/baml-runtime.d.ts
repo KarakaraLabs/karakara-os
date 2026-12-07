@@ -6,15 +6,76 @@
 
 /** Types for BAML function arguments and return values (classes, enums, aliases). */
 
+export interface AgentCardDto {
+  name: string;
+  version: string;
+  contentHash?: string | null;
+  repositoryVersion?: number | null;
+  agentPackage: string;
+  tools: string[];
+  description?: string | null;
+  capabilities: string[];
+  tags?: string[];
+  subscriptions?: AgentEventSubscriptionDto[];
+  emits?: string[];
+  [key: string]: JsonValue | undefined;
+}
+
+export interface AgentEventSubscriptionDto {
+  schemaVersions?: string[];
+  sourceKinds?: string[];
+  sourceKeys?: string[];
+  sourceKeyPrefixes?: string[];
+  [key: string]: JsonValue | undefined;
+}
+
+export interface DiscoverAgentsNextOutput {
+  agents: AgentCardDto[];
+  done: boolean;
+  historyContext?: HistoryContextV1 | null;
+  [key: string]: JsonValue | undefined;
+}
+
+export interface DiscoverAgentsOpenInput {
+  reason?: string | null;
+  [key: string]: JsonValue | undefined;
+}
+
+export interface DiscoverAgentsSendInput {
+  query?: string | null;
+  requiredCapabilities?: string[] | null;
+  requiredSchemaVersions?: string[] | null;
+  requiredSourceKinds?: string[] | null;
+  limit?: number | null;
+  offset?: number | null;
+  [key: string]: JsonValue | undefined;
+}
+
 export interface EmitEventInput {
   schemaVersion: string;
   payload: JsonValue;
+  topic?: string | null;
+  dedupeKey?: string | null;
   [key: string]: JsonValue | undefined;
 }
 
 export interface EmitEventOutput {
   eventId: string;
   enqueued: boolean;
+  [key: string]: JsonValue | undefined;
+}
+
+export type HistoryContextSessionOp = "SearchRead" | "PageRead";
+
+export type HistoryContextStatus = "done" | "streaming" | "suspended" | "error";
+
+export interface HistoryContextV1 {
+  hop: number;
+  op: HistoryContextSessionOp;
+  status: HistoryContextStatus;
+  truncated?: boolean;
+  cursor?: string | null;
+  payload?: Record<string, JsonValue> | null;
   [key: string]: JsonValue | undefined;
 }
 
@@ -397,17 +458,21 @@ export interface ToolFailure {
 /** Tool catalog and imperative tool-session API (schema-graph derived). */
 
 export type ToolName =
+  | "system/discover_agents"
   | "system/emit_event";
 
 export interface ToolInputMap {
+  "system/discover_agents": DiscoverAgentsSendInput;
   "system/emit_event": EmitEventInput;
 }
 
 export interface ToolOutputMap {
+  "system/discover_agents": DiscoverAgentsNextOutput;
   "system/emit_event": EmitEventOutput;
 }
 
 export interface ToolOpenInputMap {
+  "system/discover_agents": DiscoverAgentsOpenInput;
   "system/emit_event": Record<string, never>;
 }
 

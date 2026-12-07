@@ -21,6 +21,8 @@ export interface AgentCardInfo {
   description?: string | null;
   capabilities: string[];
   subscriptions?: EventSubscriptionInfo[];
+  /** Outbound Contract: event schema versions the agent declares it may emit. */
+  emits?: string[];
 }
 
 /** Agent discovery entry from GET /agents */

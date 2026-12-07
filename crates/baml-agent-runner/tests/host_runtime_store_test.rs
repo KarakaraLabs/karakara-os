@@ -327,6 +327,7 @@ fn alert_subscription_entry(package: &str) -> AgentDiscoveryEntry {
             description: None,
             capabilities: vec![],
             tags: vec![],
+            emits: vec![],
             subscriptions: vec![EventSubscription {
                 schema_versions: vec![EventSchemaVersion::parse(ALERT_SCHEMA).unwrap()],
                 source_kinds: vec![EventSourceKind::parse(ALERT_SOURCE_KIND).unwrap()],

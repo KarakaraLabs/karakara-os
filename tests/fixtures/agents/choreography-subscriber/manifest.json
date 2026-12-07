@@ -14,7 +14,17 @@
     "subscriptions": [
       {
         "schema_versions": [
-          "choreography.probe.v1"
+          "choreography.probe.v1",
+          "choreography.undeclared.v1",
+          "system.reserved.v1"
+        ]
+      },
+      {
+        "schema_versions": [
+          "choreography.scoped.v1"
+        ],
+        "source_key_prefixes": [
+          "agent:choreography-emitter/payments"
         ]
       }
     ]

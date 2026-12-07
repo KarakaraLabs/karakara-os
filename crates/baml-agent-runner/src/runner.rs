@@ -832,6 +832,7 @@ impl AgentRunner {
                         .as_ref()
                         .map(|d| d.subscriptions.clone())
                         .unwrap_or_default(),
+                    emits: m.emits().to_vec(),
                 };
                 AgentDiscoveryEntry {
                     agent_package: pkg.clone(),

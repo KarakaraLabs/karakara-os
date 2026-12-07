@@ -340,6 +340,16 @@ pub struct EmitEventInput {
     pub schema_version: String,
     #[baml(description = "The event body: a single JSON object delivered to each subscriber.")]
     pub payload: OpaqueJson,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[baml(
+        description = "Optional topic that narrows the event's source key to `agent:<package>/<topic>`. `/`-separated segments of letters, digits, `_`, `-` and `.`."
+    )]
+    pub topic: Option<String>,
+    #[serde(default, alias = "dedupe_key", skip_serializing_if = "Option::is_none")]
+    #[baml(
+        description = "Optional stable key. A repeated call with the same key in the same context and schemaVersion returns the first event's id with `enqueued: false` and is not dispatched again."
+    )]
+    pub dedupe_key: Option<String>,
 }
 
 impl baml_rt_tools::DescribeAction for EmitEventInput {
@@ -467,6 +477,9 @@ pub struct AgentCardDto {
     pub tags: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub subscriptions: Vec<AgentEventSubscriptionDto>,
+    /// Outbound Contract: event schema versions this agent declares it may emit.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub emits: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, BamlType)]

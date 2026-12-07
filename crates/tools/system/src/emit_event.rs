@@ -132,6 +132,110 @@ pub fn emit_event_handler(metadata: ToolFunctionMetadata) -> Arc<dyn ToolHandler
     )
 }
 
+/// Schema prefixes the runtime keeps for its own events; no agent may emit under them.
+const RESERVED_SCHEMA_PREFIXES: [&str; 2] = ["host.", "system."];
+
+/// Enforce the calling agent's Outbound Contract on one emission.
+///
+/// Reserved prefixes are refused first, so listing one in `emits` grants nothing.
+fn check_outbound_contract(
+    schema_version: &EventSchemaVersion,
+    emits: &[EventSchemaVersion],
+    emitter_agent_package: &AgentPackageName,
+) -> Result<()> {
+    // Schema versions are case-sensitive, the reservation is not: `HOST.x` is refused too.
+    let lowercased = schema_version.as_str().to_ascii_lowercase();
+    if let Some(prefix) = RESERVED_SCHEMA_PREFIXES
+        .iter()
+        .find(|prefix| lowercased.starts_with(**prefix))
+    {
+        return Err(BamlRtError::InvalidArgument(format!(
+            "system/emit_event: schemaVersion '{schema_version}' uses the reserved runtime \
+             prefix '{prefix}' and cannot be emitted by an agent"
+        )));
+    }
+    if !emits.contains(schema_version) {
+        return Err(BamlRtError::InvalidArgument(format!(
+            "system/emit_event: schemaVersion '{schema_version}' is not declared in the emits \
+             allowlist of agent '{emitter_agent_package}' (manifest `discovery.emits`)"
+        )));
+    }
+    Ok(())
+}
+
+/// Longest accepted `topic`, in bytes.
+const MAX_TOPIC_LEN: usize = 128;
+
+/// Host-built source key of an emitted event: `agent:<package>` or, with a topic,
+/// `agent:<package>/<topic>`.
+///
+/// A topic is case-sensitive: `/`-separated segments of ASCII letters, digits, `_`, `-` and `.`; a
+/// segment may not start with `.`. That keeps whitespace, `:` and path traversal out of
+/// a key subscribers match by prefix.
+fn agent_event_source_key(
+    emitter_agent_package: &AgentPackageName,
+    topic: Option<&str>,
+) -> Result<EventSourceKey> {
+    let key = match topic {
+        None => format!("{AGENT_EVENT_SOURCE_KIND}:{emitter_agent_package}"),
+        Some(topic) => {
+            let segment_ok = |segment: &str| {
+                !segment.is_empty()
+                    && !segment.starts_with('.')
+                    && segment.bytes().all(|byte| {
+                        byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.')
+                    })
+            };
+            if topic.len() > MAX_TOPIC_LEN || !topic.split('/').all(segment_ok) {
+                return Err(BamlRtError::InvalidArgument(format!(
+                    "system/emit_event: invalid topic '{topic}': use `/`-separated segments of \
+                     letters, digits, `_`, `-` and `.` (no segment starting with `.`), at most \
+                     {MAX_TOPIC_LEN} bytes"
+                )));
+            }
+            format!("{AGENT_EVENT_SOURCE_KIND}:{emitter_agent_package}/{topic}")
+        }
+    };
+    EventSourceKey::parse(&key).ok_or_else(|| {
+        BamlRtError::InvalidArgument(format!(
+            "system/emit_event could not build a source key for {emitter_agent_package}"
+        ))
+    })
+}
+
+/// Longest accepted `dedupeKey`, in bytes.
+const MAX_DEDUPE_KEY_LEN: usize = 256;
+/// UUIDv5 namespace of deduplicated agent event ids. Changing it forgets every key.
+const DEDUPED_EVENT_NAMESPACE: Uuid = Uuid::from_u128(0x6b61_7261_6b61_7261_8a67_656e_745f_6576);
+
+/// Event identity for a call carrying `dedupeKey`: the same key under the same Context,
+/// emitting package and schema always names the same inbox row, so the inbox refuses
+/// the replay for as long as that row exists.
+fn deduped_event_uuid(
+    context_id: &ContextId,
+    emitter_agent_package: &AgentPackageName,
+    schema_version: &EventSchemaVersion,
+    dedupe_key: &str,
+) -> Result<Uuid> {
+    if dedupe_key.len() > MAX_DEDUPE_KEY_LEN {
+        return Err(BamlRtError::InvalidArgument(format!(
+            "system/emit_event: dedupeKey must be at most {MAX_DEDUPE_KEY_LEN} bytes"
+        )));
+    }
+    // Length-prefixed so no two field combinations share a name.
+    let mut name = Vec::new();
+    for field in [
+        context_id.to_string().as_str(),
+        emitter_agent_package.as_str(),
+        schema_version.as_str(),
+        dedupe_key,
+    ] {
+        name.extend_from_slice(&(field.len() as u64).to_be_bytes());
+        name.extend_from_slice(field.as_bytes());
+    }
+    Ok(Uuid::new_v5(&DEDUPED_EVENT_NAMESPACE, &name))
+}
+
 async fn emit_event(
     session_ctx: &ToolSessionContext,
     input: EmitEventInput,
@@ -150,15 +254,22 @@ async fn emit_event(
             "system/emit_event requires a deployed agent package to address the event".into(),
         )
     })?;
-    let source_key =
-        EventSourceKey::parse(format!("{AGENT_EVENT_SOURCE_KIND}:{emitter_agent_package}"))
-            .ok_or_else(|| {
-                BamlRtError::InvalidArgument(format!(
-                    "system/emit_event could not build a source key for {emitter_agent_package}"
-                ))
-            })?;
+    check_outbound_contract(&schema_version, &session_ctx.emits, &emitter_agent_package)?;
+    // Blank optional fields count as absent: models often fill them with "".
+    let topic = input.topic.as_deref().filter(|topic| !topic.is_empty());
+    let dedupe_key = input.dedupe_key.as_deref().filter(|key| !key.is_empty());
+    let source_key = agent_event_source_key(&emitter_agent_package, topic)?;
 
-    let ingress_id = IngressId::parse(Uuid::new_v4().to_string())
+    let event_uuid = match dedupe_key {
+        None => Uuid::new_v4(),
+        Some(dedupe_key) => deduped_event_uuid(
+            &session_ctx.context_id,
+            &emitter_agent_package,
+            &schema_version,
+            dedupe_key,
+        )?,
+    };
+    let ingress_id = IngressId::parse(event_uuid.to_string())
         .ok_or_else(|| BamlRtError::InvalidArgument("empty agent event id".into()))?;
     let envelope = AgentEventEnvelope {
         schema_version,
@@ -177,7 +288,9 @@ async fn emit_event(
     };
 
     let enqueued = require_ingress_store()?.enqueue(&item).await?;
-    agent_event_wakeup().notify_one();
+    if enqueued {
+        agent_event_wakeup().notify_one();
+    }
     debug!(
         event_id = %ingress_id,
         schema = %envelope.schema_version,

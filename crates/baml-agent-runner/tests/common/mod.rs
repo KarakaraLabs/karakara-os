@@ -248,6 +248,7 @@ impl AgentLister for SingleAgentRegistry {
             description: None,
             capabilities: Vec::new(),
             tags: Vec::new(),
+            emits: vec![],
             subscriptions: Vec::new(),
         };
         vec![AgentDiscoveryEntry {
@@ -365,6 +366,7 @@ impl AgentLister for DispatchRegistry {
             description: None,
             capabilities: Vec::new(),
             tags: Vec::new(),
+            emits: vec![],
             subscriptions: self.subscriptions.clone(),
         };
         vec![AgentDiscoveryEntry {
@@ -597,6 +599,7 @@ pub fn discovery_entry(package: &str, capabilities: &[&str]) -> AgentDiscoveryEn
         description: Some(format!("{package} test agent")),
         capabilities: capabilities.iter().map(|v| (*v).to_string()).collect(),
         tags: Vec::new(),
+        emits: vec![],
         subscriptions: Vec::new(),
     };
 

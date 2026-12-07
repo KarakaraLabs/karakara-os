@@ -40,7 +40,7 @@ fn generated_prompt_artifacts_match_committed_hashes() {
         Fixture {
             name: "coordinator-agent",
             source: root.join("agents/coordinator-agent"),
-            prelude_hash: "46d5e0fbc68007ecf56c392e1bfbacba5b02dff899c078fa3938f50bf58db743",
+            prelude_hash: "1b6897627c976ce2a0053bb71dc3046efe8923f29d75d953f73c1ac94fe3728e",
             has_catalog: true,
         },
         Fixture {
