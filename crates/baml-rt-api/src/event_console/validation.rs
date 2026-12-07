@@ -8,8 +8,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use baml_rt_a2a::AgentRegistry;
 use baml_rt_core::{
-    AgentDispatchRequest, AgentDispatchRoutingKey, AgentPackageName, AgentRouteKey, ContextId,
-    EventSchemaVersion, EventSourceKind, TaskId,
+    AGENT_EVENT_SOURCE_KIND, AgentDispatchRequest, AgentDispatchRoutingKey, AgentPackageName,
+    AgentRouteKey, ContextId, EventSchemaVersion, EventSourceKind, TaskId,
     context::generate_context_id,
     event_subscription::{
         EventSourceKey, EventSubscription, PublishedEvent, subscriptions_match_published_event,
@@ -77,6 +77,24 @@ pub fn validate_draft(
     }
 
     validate_scope(&body.scope, &mut errors);
+
+    // Agent-emitted events only enter the spine through `system/emit_event`, where the
+    // host stamps the emitter. A draft claiming that kind would forge one.
+    if body
+        .source_kind
+        .as_deref()
+        .and_then(EventSourceKind::parse)
+        .is_some_and(|kind| kind.as_str() == AGENT_EVENT_SOURCE_KIND)
+    {
+        errors.push(issue(
+            "reserved_source_kind",
+            format!(
+                "source_kind '{AGENT_EVENT_SOURCE_KIND}' is reserved for events emitted by agents \
+                 through system/emit_event"
+            ),
+            None,
+        ));
+    }
 
     if let Some(entry) =
         find_message_shape_by_wire(body.message_type.as_str(), body.source_kind.as_deref())
@@ -486,6 +504,32 @@ mod tests {
                 "not supported".into(),
             ))
         }
+    }
+
+    #[test]
+    fn draft_claiming_agent_source_kind_is_invalid() {
+        let body = EventDispatchValidateRequestDto {
+            agent_package: "dispatch-echo".into(),
+            routing_key: "agent:event".into(),
+            message_type: "incident.diagnosed.v1".into(),
+            source_kind: Some("Agent".into()),
+            source_key: Some("agent:some-specialist".into()),
+            messages: vec![json!({ "incident": "checkout-5xx" })],
+            scope: EventDispatchScopeDto::NewContext,
+            message_id: None,
+            metadata: None,
+        };
+        let report = validate_draft(&EmptyRegistry, &body);
+        assert!(!report.valid);
+        assert!(
+            report
+                .errors
+                .iter()
+                .any(|issue| issue.code == "reserved_source_kind"),
+            "errors={:?}",
+            report.errors
+        );
+        assert!(report.preview_produced_event.is_none());
     }
 
     #[test]

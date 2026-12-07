@@ -12,8 +12,8 @@ use baml_rt_tools::{ToolBundle, ToolBundleMetadata, ToolRegistry, bundles::Bundl
 
 use crate::{
     a2a_session::A2aSessionBundle, callback_bundle::CallbackBundle,
-    discover_bundle::DiscoverBundle, metadata::system_callback_metadata,
-    provenance_bundle::ProvenanceBundle,
+    discover_bundle::DiscoverBundle, emit_event::EmitEventBundle,
+    metadata::system_callback_metadata, provenance_bundle::ProvenanceBundle,
 };
 
 /// System bundle — host tools for system operations (name/description only).
@@ -32,6 +32,7 @@ impl BundleType for System {
 pub struct SystemBundle {
     a2a: A2aSessionBundle,
     callback: CallbackBundle,
+    emit_event: EmitEventBundle,
     discover: DiscoverBundle,
     provenance: Option<ProvenanceBundle>,
 }
@@ -45,6 +46,7 @@ impl SystemBundle {
         Self {
             a2a: A2aSessionBundle::new(a2a_handler),
             callback: CallbackBundle::new(),
+            emit_event: EmitEventBundle::new(),
             discover: DiscoverBundle::new(agent_list, tool_registry),
             provenance: None,
         }
@@ -59,6 +61,7 @@ impl SystemBundle {
         Self {
             a2a: A2aSessionBundle::new(a2a_handler),
             callback: CallbackBundle::new(),
+            emit_event: EmitEventBundle::new(),
             discover: DiscoverBundle::new(agent_list, tool_registry),
             provenance: Some(ProvenanceBundle::new(query)),
         }
@@ -70,7 +73,7 @@ impl ToolBundle for SystemBundle {
         let name = system_callback_metadata().bundle().clone();
         ToolBundleMetadata {
             name,
-            description: "System tools (A2A session, callbacks, agent discovery, tool discovery)."
+            description: "System tools (A2A session, callbacks, event emission, agent discovery, tool discovery)."
                 .to_string(),
             config_schema: None,
             secret_requests: Vec::new(),
@@ -80,6 +83,7 @@ impl ToolBundle for SystemBundle {
     fn functions(&self) -> Vec<Arc<dyn baml_rt_tools::ToolHandler>> {
         let mut fns = self.a2a.functions();
         fns.extend(self.callback.functions());
+        fns.extend(self.emit_event.functions());
         fns.extend(self.discover.functions());
         if let Some(bundle) = &self.provenance {
             fns.extend(bundle.functions());

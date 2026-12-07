@@ -103,7 +103,8 @@ pub use event_delivery::{
     SubscriberIndex, deliver_to_subscribers, matching_subscriber_routes, publish_to_subscribers,
 };
 pub use event_producer::{
-    EventDeliveryOutcome, ProducedEvent, SubscriberAcceptance, SubscriberDeliveryFailure,
+    AGENT_EVENT_ROUTING_KEY, AGENT_EVENT_SOURCE_KIND, EventDeliveryOutcome, ProducedEvent,
+    SubscriberAcceptance, SubscriberDeliveryFailure,
 };
 pub use event_subscription::{
     EventSchemaVersion, EventSourceKey, EventSourceKind, EventSubscription,

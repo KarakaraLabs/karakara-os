@@ -43,6 +43,11 @@ impl BamlRuntimeManager {
         Ok(())
     }
 
+    /// Bind the Agent Package this runtime serves so host tools can address the caller.
+    pub fn set_tool_agent_package(&self, agent_package: baml_rt_core::AgentPackageName) {
+        self.state.tool_registry.set_agent_package(agent_package);
+    }
+
     pub async fn open_tool_session(
         &self,
         scope: &context::RuntimeScope,

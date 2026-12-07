@@ -127,6 +127,11 @@ pub(crate) struct AgentRunner {
     pub(crate) runtime_progress: Arc<RuntimeProgressMeter>,
     pub(crate) host_ingress_recorder: Arc<dyn baml_rt_core::HostIngressRecorder>,
     pub(crate) compaction_summarizer: Arc<dyn baml_rt_provenance::ConversationCompactionSummarizer>,
+    /// Host dispatches currently running per `(Context, Agent)` pair.
+    ///
+    /// The lock is held across the pair lease claim and release so a finishing
+    /// dispatch cannot release the lease under one that has just claimed it.
+    dispatch_pairs_in_flight: DispatchPairsInFlight,
 }
 
 impl AgentRunner {
@@ -152,6 +157,7 @@ impl AgentRunner {
                 provenance_store,
             )),
             compaction_summarizer: config.compaction_summarizer,
+            dispatch_pairs_in_flight: DispatchPairsInFlight::default(),
         })
     }
 
@@ -329,6 +335,61 @@ impl AgentRunner {
         }
     }
 
+    /// Admit a host dispatch against the Context's route binding and claim the pair lease.
+    ///
+    /// Returns the fence to release once the dispatch finishes, or `None` when the
+    /// dispatch carries no Context or the boot has no pair to own. A pair held by
+    /// another boot is a retryable conflict: the dispatch must not run here.
+    async fn claim_dispatch_pair_lease(
+        &self,
+        key: &AgentRouteKey,
+        routed_agent: &baml_rt_a2a::A2aAgent,
+        context_id: Option<&ContextId>,
+    ) -> Result<Option<DispatchPairLease>> {
+        let Some(context_id) = context_id else {
+            return Ok(None);
+        };
+        self.admit_context_route_binding(key, context_id, routed_agent.agent_id())
+            .await?;
+        let mut in_flight = self.dispatch_pairs_in_flight.lock().await;
+        match self
+            .claim_local_pair_lease(key, routed_agent, Some(context_id.clone()))
+            .await?
+        {
+            PairLeaseClaim::Owned { context_id, fence } => {
+                *in_flight
+                    .entry((context_id.clone(), fence.agent_id.clone()))
+                    .or_default() += 1;
+                Ok(Some(DispatchPairLease {
+                    release: Some(self.release_on_idle(routed_agent.clone(), context_id, fence)),
+                }))
+            }
+            PairLeaseClaim::HeldElsewhere(owner) => Err(BamlRtError::Conflict(format!(
+                "context {context_id} agent {} is owned by boot {} on runner {}; \
+                 dispatch was not executed on this runner",
+                key.agent_package.as_str(),
+                owner.boot_event_id.as_str(),
+                owner.runner_id,
+            ))),
+            PairLeaseClaim::NotApplicable => Ok(None),
+        }
+    }
+
+    fn release_on_idle(
+        &self,
+        agent: baml_rt_a2a::A2aAgent,
+        context_id: ContextId,
+        fence: ContextAgentFence,
+    ) -> ReleaseOnIdle {
+        ReleaseOnIdle {
+            store: self.provenance_config.store().clone(),
+            agent,
+            context_id,
+            fence,
+            dispatches_in_flight: Arc::clone(&self.dispatch_pairs_in_flight),
+        }
+    }
+
     /// Wrap a local A2A stream so the pair lease is released once no session
     /// for the context remains open.
     pub(crate) fn release_pair_lease_when_idle(
@@ -340,12 +401,7 @@ impl AgentRunner {
     ) -> BusStream<A2aStreamChunk> {
         Box::pin(LeaseReleaseStream {
             inner: stream,
-            release: Some(ReleaseOnIdle {
-                store: self.provenance_config.store().clone(),
-                agent: routed_agent,
-                context_id,
-                fence,
-            }),
+            release: Some(self.release_on_idle(routed_agent, context_id, fence)),
         })
     }
 
@@ -976,7 +1032,16 @@ impl AgentRunner {
         let link_event = callback_dispatch_context_link_event(&request, routed_agent.agent_id());
         let dispatch_target = DispatchTarget::new(key.clone(), routed_agent.agent_id().clone());
         let dispatch_snapshot = request.clone();
-        let ack = routed_agent.handle_dispatch(request).await?;
+        // Same admission as conversational turns and Delegation: the Context's pinned
+        // Revision and the pair's Execution Lease are checked before the agent runs.
+        let pair_lease = self
+            .claim_dispatch_pair_lease(key, &routed_agent, request.context_id.as_ref())
+            .await?;
+        let dispatched = routed_agent.handle_dispatch(request).await;
+        if let Some(pair_lease) = pair_lease {
+            pair_lease.finish().await;
+        }
+        let ack = dispatched?;
         if ack.accepted {
             if let Err(err) = self
                 .host_ingress_recorder
@@ -1645,15 +1710,48 @@ impl Drop for LeaseReleaseStream {
     }
 }
 
+/// Host dispatches currently running on this boot, counted per `(Context, Agent)`.
+///
+/// The lock also serialises a dispatch's lease claim against any release of the same
+/// pair, so a release can never delete a lease a starting dispatch just refreshed.
+type DispatchPairsInFlight = Arc<tokio::sync::Mutex<HashMap<(ContextId, AgentId), usize>>>;
+
+/// Releases a pair's Execution Lease once nothing on this boot still runs in the pair:
+/// no open session for the Context and no host dispatch in flight.
 struct ReleaseOnIdle {
     store: Arc<SurrealProvenanceStore>,
     agent: baml_rt_a2a::A2aAgent,
     context_id: baml_rt_core::ids::ContextId,
     fence: ContextAgentFence,
+    dispatches_in_flight: DispatchPairsInFlight,
 }
 
 impl ReleaseOnIdle {
     async fn release_if_idle(self) {
+        let dispatches_in_flight = Arc::clone(&self.dispatches_in_flight);
+        let in_flight = dispatches_in_flight.lock().await;
+        self.release_if_idle_locked(&in_flight).await;
+    }
+
+    /// One host dispatch in the pair finished: stop counting it, then release if idle.
+    async fn dispatch_finished(self) {
+        let dispatches_in_flight = Arc::clone(&self.dispatches_in_flight);
+        let mut in_flight = dispatches_in_flight.lock().await;
+        let pair = (self.context_id.clone(), self.fence.agent_id.clone());
+        if let Some(count) = in_flight.get_mut(&pair) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                in_flight.remove(&pair);
+            }
+        }
+        self.release_if_idle_locked(&in_flight).await;
+    }
+
+    async fn release_if_idle_locked(self, in_flight: &HashMap<(ContextId, AgentId), usize>) {
+        let pair = (self.context_id.clone(), self.fence.agent_id.clone());
+        if in_flight.contains_key(&pair) {
+            return;
+        }
         if self
             .agent
             .has_open_session_for_context(&self.context_id)
@@ -1671,8 +1769,35 @@ impl ReleaseOnIdle {
                 context_id = %self.context_id,
                 agent_id = %self.fence.agent_id,
                 error = %error,
-                "failed to release context-agent lease after stream ended"
+                "failed to release context-agent lease"
             );
+        }
+    }
+}
+
+/// The pair lease a host dispatch holds while its `onDispatch` runs.
+///
+/// [`finish`](Self::finish) is the normal path. If the dispatch future is dropped or
+/// panics first, `Drop` still stops counting the dispatch and releases in the background.
+struct DispatchPairLease {
+    release: Option<ReleaseOnIdle>,
+}
+
+impl DispatchPairLease {
+    async fn finish(mut self) {
+        if let Some(release) = self.release.take() {
+            release.dispatch_finished().await;
+        }
+    }
+}
+
+impl Drop for DispatchPairLease {
+    fn drop(&mut self) {
+        let Some(release) = self.release.take() else {
+            return;
+        };
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(release.dispatch_finished());
         }
     }
 }

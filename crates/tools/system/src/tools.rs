@@ -329,6 +329,38 @@ impl JsonSchemaType for CallbackToolOutput {
     }
 }
 
+/// Input of `system/emit_event`: one typed domain event per call.
+#[derive(Debug, Clone, Serialize, Deserialize, BamlType)]
+#[serde(rename_all = "camelCase")]
+pub struct EmitEventInput {
+    #[serde(alias = "schema_version")]
+    #[baml(
+        description = "Domain event name and version subscribers match on, for example `incident.diagnosed.v1`."
+    )]
+    pub schema_version: String,
+    #[baml(description = "The event body: a single JSON object delivered to each subscriber.")]
+    pub payload: OpaqueJson,
+}
+
+impl baml_rt_tools::DescribeAction for EmitEventInput {
+    fn describe(&self) -> String {
+        format!(
+            "emitting event '{schema_version}'",
+            schema_version = self.schema_version
+        )
+    }
+}
+
+/// Output of `system/emit_event`.
+#[derive(Debug, Clone, Serialize, Deserialize, BamlType)]
+#[serde(rename_all = "camelCase")]
+pub struct EmitEventOutput {
+    /// Host-assigned identity of the emitted event.
+    pub event_id: String,
+    /// False when the event was already enqueued and this call was a replay.
+    pub enqueued: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, BamlType)]
 #[serde(rename_all = "camelCase")]
 pub struct CallbackScheduledOutput {

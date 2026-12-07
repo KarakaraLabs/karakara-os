@@ -378,7 +378,19 @@ impl DeploymentStateStore {
         rows.into_iter().map(parse_ingress_row).collect()
     }
 
-    pub async fn requeue_stale_ingress(&self, emitted_before_unix_ms: u64) -> Result<usize> {
+    /// Return claimed-but-undelivered items of the given source kinds to `pending`.
+    ///
+    /// Scoped by source kind so one producer's retry window never hands another
+    /// source's in-flight items back out.
+    pub async fn requeue_stale_ingress(
+        &self,
+        source_kinds: &[EventSourceKind],
+        emitted_before_unix_ms: u64,
+    ) -> Result<usize> {
+        let source_kinds = source_kinds
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>();
         let _guard = self.ingress_lock.lock().await;
         let mut resp = self
             .db
@@ -387,9 +399,11 @@ impl DeploymentStateStore {
                     status = 'pending', \
                     emitted_at_unix_ms = NONE \
                  WHERE status = 'emitted' \
+                   AND source_kind INSIDE $source_kinds \
                    AND emitted_at_unix_ms != NONE \
                    AND emitted_at_unix_ms <= $emitted_before_unix_ms"
             ))
+            .bind(("source_kinds", source_kinds))
             .bind((
                 "emitted_before_unix_ms",
                 unix_ms_to_db_int(emitted_before_unix_ms, "ingress emitted_before_unix_ms")?,
@@ -1140,8 +1154,13 @@ impl IngressStore for DeploymentStateStore {
         DeploymentStateStore::list_pending_ingress_items(self, source_kinds, limit).await
     }
 
-    async fn requeue_stale(&self, emitted_before_unix_ms: u64) -> Result<usize> {
-        DeploymentStateStore::requeue_stale_ingress(self, emitted_before_unix_ms).await
+    async fn requeue_stale(
+        &self,
+        source_kinds: &[EventSourceKind],
+        emitted_before_unix_ms: u64,
+    ) -> Result<usize> {
+        DeploymentStateStore::requeue_stale_ingress(self, source_kinds, emitted_before_unix_ms)
+            .await
     }
 
     async fn mark_emitted(
@@ -1583,7 +1602,8 @@ mod tests {
             "freshly emitted ingress should not be visible to claimers"
         );
 
-        let reclaimed = store.requeue_stale_ingress(14).await.unwrap();
+        let slack = [EventSourceKind::parse("slack").unwrap()];
+        let reclaimed = store.requeue_stale_ingress(&slack, 14).await.unwrap();
         assert_eq!(reclaimed, 0);
         assert!(
             store
@@ -1594,12 +1614,68 @@ mod tests {
             "ingress should not be requeued before the retry threshold"
         );
 
-        let reclaimed = store.requeue_stale_ingress(15).await.unwrap();
+        let reclaimed = store.requeue_stale_ingress(&slack, 15).await.unwrap();
         assert_eq!(reclaimed, 1);
         let pending = store
             .list_pending_ingress_items(&[EventSourceKind::parse("slack").unwrap()], 10)
             .await
             .unwrap();
         assert_eq!(pending, vec![item.clone()]);
+    }
+
+    #[tokio::test]
+    async fn stale_requeue_for_one_source_kind_leaves_other_kinds_claimed() {
+        let store = DeploymentStateStore::open_in_memory().await.unwrap();
+        let slack_kind = EventSourceKind::parse("slack").unwrap();
+        let agent_kind = EventSourceKind::parse("agent").unwrap();
+        let slack_item = sample_ingress_item("ingress-scope-slack");
+        let agent_item = IngressItem {
+            ingress_id: IngressId::parse("ingress-scope-agent").unwrap(),
+            source_kind: agent_kind.clone(),
+            source_key: EventSourceKey::parse("agent:choreography-emitter").unwrap(),
+            ..sample_ingress_item("unused")
+        };
+        for item in [&slack_item, &agent_item] {
+            assert!(store.enqueue_ingress_item(item).await.unwrap());
+            store
+                .mark_ingress_emitted(std::slice::from_ref(&item.ingress_id), 15)
+                .await
+                .unwrap();
+        }
+
+        // A Slack producer's stale sweep must not hand an in-flight agent event back out.
+        let reclaimed = store
+            .requeue_stale_ingress(std::slice::from_ref(&slack_kind), 15)
+            .await
+            .unwrap();
+        assert_eq!(reclaimed, 1);
+        assert_eq!(
+            store
+                .list_pending_ingress_items(std::slice::from_ref(&slack_kind), 10)
+                .await
+                .unwrap(),
+            vec![slack_item]
+        );
+        assert!(
+            store
+                .list_pending_ingress_items(std::slice::from_ref(&agent_kind), 10)
+                .await
+                .unwrap()
+                .is_empty(),
+            "agent item stays claimed until its own source kind is requeued"
+        );
+
+        let reclaimed = store
+            .requeue_stale_ingress(std::slice::from_ref(&agent_kind), 15)
+            .await
+            .unwrap();
+        assert_eq!(reclaimed, 1);
+        assert_eq!(
+            store
+                .list_pending_ingress_items(std::slice::from_ref(&agent_kind), 10)
+                .await
+                .unwrap(),
+            vec![agent_item]
+        );
     }
 }

@@ -124,11 +124,15 @@ pub mod test_support {
             Ok(rows.into_iter().take(limit).map(|row| row.item).collect())
         }
 
-        async fn requeue_stale(&self, emitted_before_unix_ms: u64) -> Result<usize> {
+        async fn requeue_stale(
+            &self,
+            source_kinds: &[baml_rt_core::EventSourceKind],
+            emitted_before_unix_ms: u64,
+        ) -> Result<usize> {
             let mut rows = self.rows.lock().await;
             let mut reclaimed = 0;
             for row in rows.values_mut() {
-                if row.delivered {
+                if row.delivered || !source_kinds.contains(&row.item.source_kind) {
                     continue;
                 }
                 if row

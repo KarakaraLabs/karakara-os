@@ -549,6 +549,7 @@ mod tests {
 
     fn sample_session_ctx(tool_name: &str) -> ToolSessionContext {
         ToolSessionContext {
+            agent_package: None,
             session_id: ToolSessionId::random(),
             tool_name: ToolName::parse(tool_name).unwrap(),
             context_id: ContextId::new(1, 1),

@@ -142,6 +142,7 @@ async fn setup_coordinator(
 
     let allowlist: HashSet<String> = [
         "system/callback",
+        "system/emit_event",
         "system/discover_agents",
         "system/discover_tools",
         "system/internal_a2a",

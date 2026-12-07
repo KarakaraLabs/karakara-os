@@ -1,0 +1,25 @@
+{
+  "version": "1.0.0",
+  "name": "choreography-subscriber",
+  "entry_point": "src/index.ts",
+  "signature": "choreography-subscriber@1.0.0",
+  "tools": [
+    "system/discover_tools"
+  ],
+  "discovery": {
+    "description": "Fixture: reacts to agent-emitted choreography events, optionally holding its turn open",
+    "capabilities": [
+      "choreography:subscribe"
+    ],
+    "subscriptions": [
+      {
+        "schema_versions": [
+          "choreography.probe.v1"
+        ]
+      }
+    ]
+  },
+  "tags": [
+    "fixture"
+  ]
+}

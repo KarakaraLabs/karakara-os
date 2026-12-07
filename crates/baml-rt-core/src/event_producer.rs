@@ -20,6 +20,14 @@ use crate::{
     ids::{ContextId, TaskId},
 };
 
+/// Source kind of events an Agent emits onto the Host Event Spine.
+///
+/// Internal-only: the host stamps it from the authenticated emitting agent, so no
+/// external publish path may carry it.
+pub const AGENT_EVENT_SOURCE_KIND: &str = "agent";
+/// Host-fixed routing key for agent-emitted events.
+pub const AGENT_EVENT_ROUTING_KEY: &str = "agent:event";
+
 /// One event emitted by a producer, ready for the host to match and deliver.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProducedEvent {
@@ -74,6 +82,11 @@ impl ProducedEvent {
             producer_key: None,
             metadata,
         })
+    }
+
+    /// True when this event claims to be agent-emitted (see [`AGENT_EVENT_SOURCE_KIND`]).
+    pub fn is_agent_emitted(&self) -> bool {
+        self.source_kind.as_str() == AGENT_EVENT_SOURCE_KIND
     }
 
     /// Build the [`PublishedEvent`] descriptor used for subscription matching.

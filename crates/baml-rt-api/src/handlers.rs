@@ -1670,6 +1670,17 @@ pub async fn post_events_publish(
             return (AxumStatus::BAD_REQUEST, err).into_response();
         }
     };
+    // Agent-emitted events only enter the spine through `system/emit_event`, where the
+    // host stamps the emitter; accepting the kind here would let any caller forge one.
+    if event.is_agent_emitted() {
+        metrics::record_request("post_events_publish", "bad_request", start.elapsed());
+        return bad_request_problem(format!(
+            "source_kind '{}' is reserved for events emitted by agents through \
+             system/emit_event",
+            baml_rt_core::AGENT_EVENT_SOURCE_KIND
+        ))
+        .into_response();
+    }
     let context_id = event.context_id.as_ref().map(|c| c.to_string());
     let Some(publish_service) = state.host_publish.as_ref() else {
         metrics::record_request("post_events_publish", "error", start.elapsed());
