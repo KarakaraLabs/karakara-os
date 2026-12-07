@@ -33,14 +33,14 @@ async fn collect_responses(
 /// returns immediately (no 60s safety timeout). Uses TASK_STATE_COMPLETED so chunk_has_final_state is true.
 async fn setup_agent(store: Arc<SurrealProvenanceStore>) -> A2aAgent {
     let js_code = r#"
-        globalThis.onChatMessage = async function(message) {
-            __chat_yield({
+        globalThis.onChatMessage = async function(message, host) {
+            host.yield({
                 task: {
                     metadata: { agent: "test-agent" },
                     status: { state: "TASK_STATE_COMPLETED" }
                 }
             });
-            __chat_yield({
+            host.yield({
                 task: {
                     metadata: { agent: "test-agent" },
                     status: { state: "TASK_STATE_COMPLETED" }

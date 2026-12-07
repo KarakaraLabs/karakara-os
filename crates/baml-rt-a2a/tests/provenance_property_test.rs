@@ -17,10 +17,10 @@ use tokio::time::Duration;
 async fn test_scope_attribution_without_cross_contamination() {
     let writer = common::provenance::build_surreal_test_store().await;
     let js = r#"
-        globalThis.onChatMessage = async function(message) {
+        globalThis.onChatMessage = async function(message, host) {
             const text = message?.parts?.[0]?.text || "";
-            __chat_yield({ message: { parts: [{ text: `echo:${text}` }] } });
-            __chat_yield({
+            host.yield({ message: { parts: [{ text: `echo:${text}` }] } });
+            host.yield({
                 task: {
                     status: { state: "TASK_STATE_COMPLETED" }
                 }

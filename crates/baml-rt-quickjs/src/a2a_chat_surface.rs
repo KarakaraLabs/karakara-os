@@ -8,11 +8,14 @@
 //! [`crate::quickjs_bridge::QuickJSBridge::register_baml_functions`] must go through these
 //! constants so [`crate::quickjs_bridge::QuickJSBridge::verify_a2a_chat_host_surface`] cannot
 //! drift from the actual `set_function` / `eval` wiring (execution-session + step-executor
-//! natives, session helpers, and core invoke/stream shims).
+//! natives, the core invoke/stream natives, and the per-invocation factory).
+//!
+//! Scope-resolving natives take the invocation handle as their first argument; agent code
+//! reaches them through the object built by [`HOST_INVOCATION`].
 
-/// Tokenless single-shot BAML invoke from JS.
+/// Single-shot BAML invoke: `(invocation, function_name, args_json)`.
 pub const BAML_INVOKE: &str = "__baml_invoke";
-/// Tokenless BAML stream invoke from JS.
+/// BAML stream invoke: `(invocation, function_name, args_json)`.
 pub const BAML_STREAM: &str = "__baml_stream";
 /// Await a promise and JSON-stringify the outcome (installed via `eval`).
 pub const AWAIT_AND_STRINGIFY: &str = "__awaitAndStringify";
@@ -28,10 +31,8 @@ pub const RESOLVE_TOOL_STEP_EXECUTOR: &str = "__resolve_tool_step_executor";
 pub const RUN_STEP_EXECUTOR: &str = "__run_step_executor";
 /// Execution-session command dispatch (`Open`, `submitIntent`, …).
 pub const EXECUTION_SESSION_INVOKE: &str = "__execution_session_invoke";
-/// Session-scoped `__baml_invoke` (explicit `session_id`).
-pub const BAML_INVOKE_SESSION: &str = "__baml_invoke_session";
-/// Session-scoped `__baml_stream`.
-pub const BAML_STREAM_SESSION: &str = "__baml_stream_session";
+/// Builds the per-invocation host object from an invocation handle (installed via `eval`).
+pub const HOST_INVOCATION: &str = "__host_invocation";
 
 /// Ordered list matching the **foundation** phase of
 /// [`crate::quickjs_bridge::QuickJSBridge::register_baml_functions`] (before per-function
@@ -46,8 +47,7 @@ pub const A2A_CHAT_HOST_GLOBALS: &[&str] = &[
     RESOLVE_TOOL_STEP_EXECUTOR,
     RUN_STEP_EXECUTOR,
     EXECUTION_SESSION_INVOKE,
-    BAML_INVOKE_SESSION,
-    BAML_STREAM_SESSION,
+    HOST_INVOCATION,
 ];
 
 /// JavaScript expression (no trailing semicolon) that `eval_sync` can run; evaluates to a JSON

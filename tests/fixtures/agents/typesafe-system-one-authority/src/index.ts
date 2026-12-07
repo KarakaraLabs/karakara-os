@@ -1,5 +1,6 @@
 /// <reference path="./baml-runtime.d.ts" />
 import type {
+  HostInvocation,
   SystemOneInput,
   SystemOneOutput,
   ToolOutcome,
@@ -7,9 +8,10 @@ import type {
 } from "./baml-runtime";
 
 export async function exerciseSystemOneContract(
+  host: HostInvocation,
   input: SystemOneInput,
 ): Promise<SystemOneOutput | null> {
-  const toolSession = await openToolSession("typesafe/system_one");
+  const toolSession = await host.openToolSession("typesafe/system_one");
   await toolSession.send(input);
   const step: ToolStep<SystemOneOutput> = await toolSession.continue();
 
@@ -45,9 +47,10 @@ export async function exerciseSystemOneContract(
 }
 
 export async function exerciseSystemOneOneShot(
+  host: HostInvocation,
   input: SystemOneInput,
 ): Promise<SystemOneOutput | null> {
-  const outcome: ToolOutcome<SystemOneOutput> = await invokeTool(
+  const outcome: ToolOutcome<SystemOneOutput> = await host.invokeTool(
     "typesafe/system_one",
     input,
   );

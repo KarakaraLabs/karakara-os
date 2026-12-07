@@ -25,7 +25,7 @@ use quickjs_runtime::{
     builder::QuickJsRuntimeBuilder, facades::QuickJsRuntimeFacade, jsutils::Script,
     values::JsValueFacade,
 };
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio::sync::{Mutex, RwLock, Semaphore, mpsc};
 
 use crate::baml::BamlRuntimeManager;
@@ -35,7 +35,6 @@ mod dispatch_ingress;
 pub(crate) use baml_registration::ExecutionSession;
 mod eval;
 mod invocation;
-mod js_codegen;
 mod promise_polling;
 mod scope;
 mod stream;
@@ -47,14 +46,13 @@ mod wrappers;
 pub use eval::EffectGatedTimeoutPolicy;
 use scope::{
     InvocationContextId, InvocationContextRegistry, InvocationToken, next_invocation_token,
-    resolve_scope_from_active_context, resolve_scope_from_session,
 };
 pub use types::StreamSessionId;
 use types::{
     BriefPollParams, CorrelationMap, EvalLifecycleGuard, EvalNotifyMap, EvalOnceResult,
-    EvalResultMap, InFlightCounter, InFlightGuard, InvocationContextRegistrySlot,
-    InvocationScopeMap, PreparedBriefPollEval, StreamInvocationSession, StreamSemaphore,
-    StreamSessionMap, empty_open_input, tool_failure_to_js, tool_step_to_value,
+    EvalResultMap, InFlightCounter, InvocationContextRegistrySlot, InvocationScopeMap,
+    PreparedBriefPollEval, StreamInvocationSession, StreamSemaphore, StreamSessionMap,
+    empty_open_input, tool_failure_to_js, tool_step_to_value,
 };
 
 /// Bridge between QuickJS JavaScript runtime and BAML functions
@@ -74,7 +72,7 @@ pub struct QuickJSBridge {
     max_attempts_ms: u64,
     /// Stream collector idle timeout (secs). Default 60; configurable for tests.
     stream_collector_idle_secs: u64,
-    /// Host-only active invocation stack; natives resolve scope from current top (tokenless).
+    /// Active invocations by handle; natives resolve scope from the handle they are passed.
     invocation_context_registry: InvocationContextRegistrySlot,
     /// Token → scope, still populated for eval result tracking.
     invocation_scope_by_token: InvocationScopeMap,
@@ -92,10 +90,9 @@ pub struct QuickJSBridge {
     /// decremented (via [`InFlightGuard`]) when the async body completes.
     in_flight_invoke_count: InFlightCounter,
     /// Active stream sessions keyed by session id. Populated in `invoke_js_function_stream`,
-    /// drained in `finalize_a2a_stream_invocation`. Session-aware natives resolve scope
-    /// from this map instead of the LIFO `invocation_context_registry`.
+    /// drained in `finalize_a2a_stream_invocation`.
     stream_sessions: StreamSessionMap,
-    /// Per-session yield senders used by host routing from the active invocation context.
+    /// Per-session yield senders; a yield is routed by its invocation's stream session.
     a2a_yield_tx_by_session: Arc<DashMap<StreamSessionId, mpsc::UnboundedSender<Value>>>,
     /// Monotonic counter for allocating unique `StreamSessionId` values.
     next_stream_session_id: AtomicU64,
@@ -108,8 +105,6 @@ pub struct QuickJSBridge {
     progress_probe: Option<Arc<crate::JsEventLoopProbe>>,
     /// Poll/unit provenance writes for `withTask` preludes (runner-provided).
     host_ingress_recorder: Option<Arc<dyn HostIngressRecorder>>,
-    /// Stack of invocation context ids pushed by `__dispatch_enter_unit_task`.
-    dispatch_unit_frames: Arc<std::sync::Mutex<Vec<InvocationContextId>>>,
 }
 
 impl QuickJSBridge {
@@ -201,7 +196,6 @@ impl QuickJSBridge {
             execution_sessions: Arc::new(DashMap::new()),
             progress_probe: None,
             host_ingress_recorder: config.host_ingress_recorder.clone(),
-            dispatch_unit_frames: Arc::new(std::sync::Mutex::new(Vec::new())),
         };
 
         // Initialize sandbox - remove dangerous globals and implement safe console
@@ -283,12 +277,6 @@ impl QuickJSBridge {
     }
     pub(crate) fn host_ingress_recorder(&self) -> &Option<Arc<dyn HostIngressRecorder>> {
         &self.host_ingress_recorder
-    }
-    pub(crate) fn dispatch_unit_frames(&self) -> &Arc<std::sync::Mutex<Vec<InvocationContextId>>> {
-        &self.dispatch_unit_frames
-    }
-    pub(crate) fn stream_sessions(&self) -> &StreamSessionMap {
-        &self.stream_sessions
     }
     pub(crate) fn execution_sessions(&self) -> &Arc<DashMap<String, ExecutionSession>> {
         &self.execution_sessions
@@ -387,12 +375,7 @@ impl QuickJSBridge {
         self.register_execution_session_helper().await?;
         dispatch_ingress::register_dispatch_ingress_helpers(self).await?;
 
-        // Session-aware natives for stream paths (resolve scope from session map).
-        self.register_baml_invoke_session_helper().await?;
-        self.register_baml_stream_session_helper().await?;
-
-        baml_registration::register_baml_invoke_wrappers_batch(self, &functions).await?;
-        baml_registration::register_baml_stream_wrappers_batch(self, &functions).await?;
+        baml_registration::register_baml_function_names(self, &functions).await?;
 
         // Register tool functions
         self.register_tool_functions().await?;
@@ -402,7 +385,7 @@ impl QuickJSBridge {
         Ok(())
     }
 
-    /// Register __baml_invoke. Tokenless: host resolves scope from active context. JS calls (function_name, args).
+    /// Register `__baml_invoke(invocation, function_name, args_json)`.
     async fn register_baml_invoke_helper(&mut self) -> Result<()> {
         baml_registration::register_baml_invoke_helper(self).await
     }
@@ -421,19 +404,9 @@ impl QuickJSBridge {
         baml_registration::register_execution_session_helper(self).await
     }
 
-    /// Register __baml_stream. Tokenless: host resolves scope from active context. JS calls (function_name, args).
+    /// Register `__baml_stream(invocation, function_name, args_json)`.
     async fn register_baml_stream_helper(&mut self) -> Result<()> {
         baml_registration::register_baml_stream_helper(self).await
-    }
-
-    /// Register `__baml_invoke_session(session_id, function_name, args_json)`.
-    async fn register_baml_invoke_session_helper(&mut self) -> Result<()> {
-        baml_registration::register_baml_invoke_session_helper(self).await
-    }
-
-    /// Register `__baml_stream_session(session_id, function_name, args_json)`.
-    async fn register_baml_stream_session_helper(&mut self) -> Result<()> {
-        baml_registration::register_baml_stream_session_helper(self).await
     }
 
     /// Legacy: create token and register scope (used only for correlation map when needed).
@@ -548,9 +521,10 @@ impl QuickJSBridge {
     /// The code should return a JSON string or a promise that resolves to a JSON string.
     /// If code returns a promise, we wait for it to resolve (see [`promise_polling`]).
     ///
-    /// **Scope:** When `scope` is `Some`, we push it on the host invocation-context stack so
-    /// native callbacks resolve scope tokenlessly. We also create an eval token for result
-    /// tracking. Cleanup is guarded so it always runs on success, error, or cancellation.
+    /// **Scope:** When `scope` is `Some`, we enter an invocation for it and bind it as `host`
+    /// (and its handle as `__inv`) in the evaluated code, so host calls made from that code
+    /// resolve to this scope. We also create an eval token for result tracking. Cleanup is guarded so it
+    /// always runs on success, error, or cancellation.
     pub(crate) async fn evaluate(
         &mut self,
         scope: Option<&InvocationScope>,
@@ -563,7 +537,7 @@ impl QuickJSBridge {
         // to make progress (LLM calls, tool sessions, drain iterations) while one
         // context is awaiting an LLM or BAML result in the poll loop.
         if let Some(scope) = scope {
-            let prepared = self.prepare_brief_poll_eval(scope, code)?;
+            let prepared = self.prepare_brief_poll_eval(scope, code, None)?;
             // `&mut self` is released here — all polling runs lock-free below.
             let eval_result = QuickJSBridge::run_prepared_brief_poll_eval(prepared).await?;
             return Self::resolve_eval_once_result(eval_result, scope).await;
@@ -643,18 +617,36 @@ impl QuickJSBridge {
     }
 
     /// Prepares eval for brief-poll path (sync only). Caller runs the eval without holding the bridge lock.
+    ///
+    /// Enters an invocation for `scope` and binds it in `code`: `host` is the invocation
+    /// object and `__inv` its handle. When the
+    /// code continues an existing stream (a resume), `stream_session` names it so yields made
+    /// by this invocation reach that stream. Without one, the invocation joins the open
+    /// stream of exactly the same scope, if there is one: a JS tool the host calls on
+    /// behalf of a streaming turn yields into that turn's stream.
     fn prepare_brief_poll_eval(
         &mut self,
         scope: &InvocationScope,
         code: &str,
+        stream_session: Option<StreamSessionId>,
     ) -> Result<PreparedBriefPollEval> {
-        let context_id_to_exit: Option<InvocationContextId> = {
+        let stream_session = stream_session.or_else(|| {
+            self.stream_sessions.iter().find_map(|entry| {
+                let session = entry.value();
+                (!session.is_terminated() && session.scope == *scope.as_scope())
+                    .then_some(*entry.key())
+            })
+        });
+        let invocation_id: InvocationContextId = {
             let correlation_id = correlation::current_correlation_id();
             let mut guard = self.invocation_context_registry.lock().map_err(|_| {
                 BamlRtError::QuickJs("invocation context registry lock poisoned".to_string())
             })?;
-            Some(guard.enter(scope.as_scope().clone(), correlation_id))
+            guard.enter(scope.as_scope().clone(), correlation_id, stream_session)
         };
+        let invocation_literal =
+            serde_json::to_string(&invocation_id.0).map_err(BamlRtError::Json)?;
+        let context_id_to_exit = Some(invocation_id);
 
         let eval_token = next_invocation_token();
         let mut lifecycle_guard = EvalLifecycleGuard::new(
@@ -671,7 +663,11 @@ impl QuickJSBridge {
         self.eval_results_by_token.insert(eval_token.clone(), None);
         lifecycle_guard.mark_eval_slot_registered();
 
-        let code_expr_body = eval::normalize_code_to_expr_body(code);
+        let code_expr_body = format!(
+            "(function(__inv, host) {{ return {}\n}})({lit}, globalThis.__host_invocation({lit}))",
+            eval::normalize_code_to_expr_body(code),
+            lit = invocation_literal
+        );
         let token_literal = eval_token.0.replace('\\', "\\\\").replace('"', "\\\"");
         let direct_code = eval::build_eval_direct_code(&code_expr_body, &token_literal);
         let direct_script = Script::new("eval_direct.js", &direct_code);
@@ -755,7 +751,7 @@ impl QuickJSBridge {
     ) -> Result<Value> {
         let prepared = {
             let mut guard = bridge.lock().await;
-            guard.prepare_brief_poll_eval(scope, js_code)?
+            guard.prepare_brief_poll_eval(scope, js_code, None)?
         }; // MutexGuard dropped here — bridge lock released before polling
         let eval_result = Self::run_prepared_brief_poll_eval(prepared).await?;
         Self::resolve_eval_once_result(eval_result, scope).await
@@ -879,20 +875,17 @@ impl QuickJSBridge {
                     })?
             };
             let inv_scope = InvocationScope::new(scope);
-            let mut message = request
+            let message = request
                 .get("params")
                 .and_then(|p| p.get("message"))
                 .cloned()
                 .unwrap_or(request);
-            if let Some(obj) = message.as_object_mut() {
-                obj.insert("__session".to_string(), json!(session_id.0));
-            }
             (inv_scope, message)
         };
         tracing::debug!(
             session_id = %session_id,
             context_id = %inv_scope.context_id(),
-            "resume: session scope resolved and message tagged"
+            "resume: session scope resolved"
         );
         let context_id_for_log = inv_scope.context_id().to_string();
         // Return the promise (do not await). run_eval_once_for_brief_poll wraps this in
@@ -908,7 +901,7 @@ impl QuickJSBridge {
                     if (func === undefined || typeof func !== 'function') {{
                         return JSON.stringify({{ error: "JS function not found: onChatMessage" }});
                     }}
-                    return func(args);
+                    return func(args, host);
                 }} catch (error) {{
                     return JSON.stringify({{ error: error.message || String(error) }});
                 }}
@@ -925,7 +918,7 @@ impl QuickJSBridge {
             // worker and TaskManager can make progress (fixes resume deadlock).
             let prepared = {
                 let mut guard = bridge.lock().await;
-                guard.prepare_brief_poll_eval(&inv_scope, &js_code)?
+                guard.prepare_brief_poll_eval(&inv_scope, &js_code, Some(session_id))?
             };
             tracing::debug!(
                 token = %prepared.eval_token.0,

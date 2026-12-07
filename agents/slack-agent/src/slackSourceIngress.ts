@@ -155,9 +155,9 @@ export async function onSlackSourceDispatch(ctx: DispatchRunContext): Promise<Ho
           unitKey: group.conversationKey,
           records: group.records as unknown as JsonObject[],
         },
-        async () => {
+        async (unitCtx) => {
           unitsStarted += 1;
-          const intentResult = await InferSlackIntent({});
+          const intentResult = await unitCtx.baml.InferSlackIntent({});
           if (isNotRelevant(intentResult)) {
             return;
           }

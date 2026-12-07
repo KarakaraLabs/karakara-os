@@ -110,7 +110,7 @@ async fn test_e2e_streaming_greeting() {
         (() => __awaitAndStringify(
             (async () => {
                 const chunks = [];
-                const stream = SimpleGreetingStream({ name: "Streaming Test" });
+                const stream = host.baml.SimpleGreetingStream({ name: "Streaming Test" });
                 for await (const chunk of stream) {
                     chunks.push(chunk);
                 }

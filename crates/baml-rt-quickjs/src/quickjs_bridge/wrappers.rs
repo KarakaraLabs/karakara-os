@@ -2,72 +2,118 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-/// Tool wrapper: takes only args (no token). Host resolves invocation context from active context stack.
-pub(crate) fn build_token_args_wrapper(function_name: &str, invoke_expr: &str) -> String {
-    const ARG_BLOCK: &str = r#"
-                const argObj = {};
-                if (args.length === 1 && typeof args[0] === 'object') {
-                    Object.assign(argObj, args[0]);
-                } else {
-                    args.forEach((arg, idx) => {
-                        argObj[`arg${idx}`] = arg;
-                    });
+//! JS side of the per-invocation host surface.
+//!
+//! Agent code never calls a scope-resolving native directly. The host builds one
+//! invocation object per invocation with `__host_invocation(handle)` and passes it to the
+//! JS entrypoint; its methods close over the handle and hand it to the natives.
+
+/// Installs `globalThis.__host_invocation(handle)`.
+///
+/// The returned object carries the host calls that belong to one invocation: tool
+/// sessions, one-shot tools, BAML functions (`baml.<Name>` and `baml.<Name>Stream`) and the
+/// stream yield sink. BAML function names are read from `globalThis.__baml_function_names`
+/// when the object is built, so functions registered later are picked up.
+pub(crate) const HOST_INVOCATION_FACTORY_JS: &str = r#"(function() {
+    function toArgObject(args) {
+        const argObj = {};
+        if (args.length === 1 && typeof args[0] === 'object') {
+            Object.assign(argObj, args[0]);
+        } else {
+            args.forEach((arg, idx) => {
+                argObj[`arg${idx}`] = arg;
+            });
+        }
+        return argObj;
+    }
+
+    globalThis.__baml_function_names = globalThis.__baml_function_names || [];
+
+    globalThis.__host_invocation = function(inv) {
+        const ctx = { __inv: inv, baml: {} };
+
+        for (const name of globalThis.__baml_function_names) {
+            ctx.baml[name] = async function(...args) {
+                return await __baml_invoke(inv, name, JSON.stringify(toArgObject(args)));
+            };
+            ctx.baml[name + "Stream"] = async function(...args) {
+                return await __baml_stream(inv, name, JSON.stringify(toArgObject(args)));
+            };
+        }
+
+        ctx.yield = function(chunk) {
+            __baml_chat_yield_host(inv, JSON.stringify(chunk));
+        };
+
+        ctx.openToolSession = async function(toolName, openInput) {
+            const sessionId = await __tool_session_open(inv, toolName, JSON.stringify(openInput ?? {}));
+            let phase = "Open";
+            const isTerminal = () => phase === "Finish" || phase === "Abort";
+            const assertNotTerminal = (op) => {
+                if (isTerminal()) {
+                    throw new Error(`Tool session ${sessionId} cannot ${op} after terminal phase ${phase}`);
                 }
-"#;
+            };
+            return {
+                sessionId,
+                phase: function() {
+                    return phase;
+                },
+                send: async function(args) {
+                    assertNotTerminal("send");
+                    const argObj = args ?? {};
+                    const out = await __tool_session_send(inv, sessionId, JSON.stringify(argObj));
+                    phase = "Send";
+                    return out;
+                },
+                continue: async function(readInput) {
+                    assertNotTerminal("continue");
+                    const out = await __tool_session_read(inv, sessionId, JSON.stringify(readInput ?? {}));
+                    phase = "Continue";
+                    return out;
+                },
+                finish: async function() {
+                    assertNotTerminal("finish");
+                    const out = await __tool_session_finish(inv, sessionId);
+                    phase = "Finish";
+                    return out;
+                },
+                abort: async function(reason) {
+                    assertNotTerminal("abort");
+                    const out = await __tool_session_abort(inv, sessionId, reason);
+                    phase = "Abort";
+                    return out;
+                }
+            };
+        };
 
-    let key_escaped = function_name.replace('\\', "\\\\").replace('"', "\\\"");
+        // Guest JS tools run directly with this invocation; host one-shot tools go through
+        // __tool_invoke_one_shot, which enforces the manifest allowlist and OneShot
+        // capability before driving the session.
+        ctx.invokeTool = async function(toolName, args) {
+            const jsTools = globalThis.__js_tools || {};
+            if (typeof jsTools[toolName] === 'function') {
+                const argsObj = typeof args === 'object' && args !== null ? args : { value: args };
+                return await jsTools[toolName](argsObj, ctx);
+            }
+            return await __tool_invoke_one_shot(inv, toolName, JSON.stringify(args));
+        };
 
+        return ctx;
+    };
+})()"#;
+
+/// Script that makes `function_names` available as `baml.<Name>` on invocation objects.
+pub(crate) fn build_baml_function_names_script(function_names: &[String]) -> String {
+    let names = serde_json::to_string(function_names)
+        .expect("a list of function names always serializes to JSON");
     format!(
-        r#"
-            globalThis["{key_escaped}"] = async function(...args) {{
-{arg_block}                return await {invoke_expr};
-            }};
-            "#,
-        key_escaped = key_escaped,
-        arg_block = ARG_BLOCK,
-        invoke_expr = invoke_expr
+        r#"(function() {{
+            const known = globalThis.__baml_function_names || [];
+            for (const name of {names}) {{
+                if (known.indexOf(name) < 0) known.push(name);
+            }}
+            globalThis.__baml_function_names = known;
+        }})()"#
     )
-}
-
-/// Concatenate per-tool invoke wrappers into one script (single `eval` vs N× `eval`).
-pub(crate) fn build_tool_invoke_wrappers_batch(tool_names: &[String]) -> String {
-    tool_names
-        .iter()
-        .map(|tool_name| {
-            let escaped = tool_name.replace('\\', "\\\\").replace('"', "\\\"");
-            build_token_args_wrapper(
-                tool_name,
-                &format!("__tool_invoke(\"{escaped}\", JSON.stringify(argObj))"),
-            )
-        })
-        .collect()
-}
-
-/// Batch register `globalThis[name]` → `__baml_invoke(name, ...)`.
-pub(crate) fn build_baml_invoke_wrappers_batch(function_names: &[String]) -> String {
-    function_names
-        .iter()
-        .map(|function_name| {
-            let escaped = function_name.replace('\\', "\\\\").replace('"', "\\\"");
-            build_token_args_wrapper(
-                function_name,
-                &format!("__baml_invoke(\"{escaped}\", JSON.stringify(argObj))"),
-            )
-        })
-        .collect()
-}
-
-/// Batch register `globalThis[nameStream]` → `__baml_stream(name, ...)`.
-pub(crate) fn build_baml_stream_wrappers_batch(function_names: &[String]) -> String {
-    function_names
-        .iter()
-        .map(|function_name| {
-            let stream_function_name = format!("{}Stream", function_name);
-            let escaped = function_name.replace('\\', "\\\\").replace('"', "\\\"");
-            build_token_args_wrapper(
-                &stream_function_name,
-                &format!("__baml_stream(\"{escaped}\", JSON.stringify(argObj))"),
-            )
-        })
-        .collect()
 }

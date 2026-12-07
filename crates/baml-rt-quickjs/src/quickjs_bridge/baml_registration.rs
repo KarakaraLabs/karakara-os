@@ -67,8 +67,8 @@ use tokio::sync::mpsc;
 
 use super::{
     QuickJSBridge,
-    scope::{InvocationToken, resolve_scope_from_active_context, resolve_scope_from_session},
-    stream_yield, tools,
+    scope::{InvocationCall, InvocationToken, take_invocation},
+    stream_yield,
     types::InFlightGuard,
     wrappers,
 };
@@ -554,7 +554,7 @@ fn validate_step_executor_transition(
     Ok(())
 }
 
-/// Register __baml_invoke. Tokenless: host resolves scope from active context.
+/// Register `__baml_invoke(invocation, function_name, args_json)`.
 pub(super) async fn register_baml_invoke_helper(bridge: &QuickJSBridge) -> Result<()> {
     let manager_clone = bridge.baml_manager().clone();
     let registry = bridge.invocation_context_registry().clone();
@@ -564,7 +564,8 @@ pub(super) async fn register_baml_invoke_helper(bridge: &QuickJSBridge) -> Resul
         &[],
         "__baml_invoke",
         move |_realm: &QuickJsRealmAdapter, args: Vec<JsValueFacade>| -> std::result::Result<JsValueFacade, quickjs_runtime::jsutils::JsError> {
-            let scope = resolve_scope_from_active_context(&registry)?;
+            let InvocationCall { frame, args, .. } = take_invocation(&registry, args)?;
+                let scope = frame.scope.clone();
             if args.len() < 2 {
                 return Err(quickjs_runtime::jsutils::JsError::new_str("Expected (function_name, args)"));
             }
@@ -588,11 +589,7 @@ pub(super) async fn register_baml_invoke_helper(bridge: &QuickJSBridge) -> Resul
 
             let func_name_clone = func_name.clone();
             let manager_for_promise = manager_clone.clone();
-            let correlation_id = registry
-                .lock()
-                .ok()
-                .and_then(|g| g.current_frame().ok())
-                .and_then(|f| f.correlation_id);
+            let correlation_id = frame.correlation_id.clone();
             let scope_for_tools = scope.clone();
 
             in_flight.fetch_add(1, Ordering::Release);
@@ -812,9 +809,11 @@ pub(super) async fn register_step_executor_runtime_helpers(bridge: &QuickJSBridg
             move |_realm: &QuickJsRealmAdapter,
                   args: Vec<JsValueFacade>|
                   -> std::result::Result<JsValueFacade, quickjs_runtime::jsutils::JsError> {
+                let InvocationCall { frame, args, .. } = take_invocation(&registry_clone, args)?;
+                let scope = frame.scope;
                 if args.len() < 2 || !args[0].is_string() || !args[1].is_string() {
                     return Err(quickjs_runtime::jsutils::JsError::new_str(
-                        "__run_step_executor expects (function_name: string, args_json: string, options_json?: string)",
+                        "__run_step_executor expects (invocation, function_name: string, args_json: string, options_json?: string)",
                     ));
                 }
                 let function_name = args[0].get_str().to_string();
@@ -823,11 +822,6 @@ pub(super) async fn register_step_executor_runtime_helpers(bridge: &QuickJSBridg
                     .get(2)
                     .filter(|v| v.is_string())
                     .map(|v| v.get_str().to_string());
-
-                let scope =
-                    crate::quickjs_bridge::scope::resolve_scope_from_active_context(
-                        &registry_clone,
-                    )?;
 
                 let manager = manager_clone4.clone();
 
@@ -918,7 +912,7 @@ fn execution_session_operation_name(cmd: &ExecutionSessionCommand) -> &'static s
     }
 }
 
-/// Register `__execution_session_invoke(payload_json)` so execution-session state lives in Rust.
+/// Register `__execution_session_invoke(inv, payload_json)` so execution-session state lives in Rust.
 pub(super) async fn register_execution_session_helper(bridge: &QuickJSBridge) -> Result<()> {
     let manager_clone = bridge.baml_manager().clone();
     let registry = bridge.invocation_context_registry().clone();
@@ -930,6 +924,7 @@ pub(super) async fn register_execution_session_helper(bridge: &QuickJSBridge) ->
         &[],
         "__execution_session_invoke",
         move |_realm: &QuickJsRealmAdapter, args: Vec<JsValueFacade>| -> std::result::Result<JsValueFacade, quickjs_runtime::jsutils::JsError> {
+            let InvocationCall { frame, args, .. } = take_invocation(&registry, args)?;
             if args.is_empty() || !args[0].is_string() {
                 return Err(quickjs_runtime::jsutils::JsError::new_str(
                     "Expected execution-session payload JSON string",
@@ -956,7 +951,7 @@ pub(super) async fn register_execution_session_helper(bridge: &QuickJSBridge) ->
                 | ExecutionSessionCommand::SubmitGrounding { session_id, .. } => Some(session_id.clone()),
             };
             let invocation_scope = match &cmd {
-                ExecutionSessionCommand::Open => resolve_scope_from_active_context(&registry)?,
+                ExecutionSessionCommand::Open => frame.scope.clone(),
                 _ => {
                     let session_id = session_id_for_scope.as_ref().ok_or_else(|| {
                         quickjs_runtime::jsutils::JsError::new_str(
@@ -973,11 +968,7 @@ pub(super) async fn register_execution_session_helper(bridge: &QuickJSBridge) ->
 
             let manager_for_promise = manager_clone.clone();
             let scope_for_run = invocation_scope.clone();
-            let correlation_id = registry
-                .lock()
-                .ok()
-                .and_then(|g| g.current_frame().ok())
-                .and_then(|f| f.correlation_id);
+            let correlation_id = frame.correlation_id.clone();
             let state_store = session_state.clone();
             let lineage_epoch_store = lineage_epoch.clone();
 
@@ -1510,8 +1501,9 @@ pub(super) async fn register_execution_session_helper(bridge: &QuickJSBridge) ->
     Ok(())
 }
 
-/// Register all `globalThis[fn]` → `__baml_invoke` wrappers in one eval.
-pub(super) async fn register_baml_invoke_wrappers_batch(
+/// Make every BAML function available as `baml.<Name>` / `baml.<Name>Stream` on the
+/// invocation objects built by `__host_invocation`.
+pub(super) async fn register_baml_function_names(
     bridge: &QuickJSBridge,
     function_names: &[String],
 ) -> Result<()> {
@@ -1519,8 +1511,8 @@ pub(super) async fn register_baml_invoke_wrappers_batch(
         return Ok(());
     }
 
-    let js_code = wrappers::build_baml_invoke_wrappers_batch(function_names);
-    let script = Script::new("register_functions_batch.js", &js_code);
+    let js_code = wrappers::build_baml_function_names_script(function_names);
+    let script = Script::new("register_function_names.js", &js_code);
     bridge
         .runtime()
         .eval(None, script)
@@ -1532,50 +1524,23 @@ pub(super) async fn register_baml_invoke_wrappers_batch(
 
     tracing::debug!(
         function_count = function_names.len(),
-        "Registered BAML invoke wrappers with QuickJS (batch eval)"
+        "Registered BAML function names with QuickJS"
     );
     Ok(())
 }
 
-/// Register all `globalThis[fnStream]` → `__baml_stream` wrappers in one eval.
-pub(super) async fn register_baml_stream_wrappers_batch(
-    bridge: &QuickJSBridge,
-    function_names: &[String],
-) -> Result<()> {
-    if function_names.is_empty() {
-        return Ok(());
-    }
-
-    let js_code = wrappers::build_baml_stream_wrappers_batch(function_names);
-    let script = Script::new("register_stream_functions_batch.js", &js_code);
-    bridge
-        .runtime()
-        .eval(None, script)
-        .await
-        .map_err(|e| BamlRtError::QuickJsWithSource {
-            context: "Failed to register BAML stream functions (batch)".to_string(),
-            source: Box::new(e),
-        })?;
-
-    tracing::debug!(
-        function_count = function_names.len(),
-        "Registered BAML stream wrappers with QuickJS (batch eval)"
-    );
-    Ok(())
-}
-
-/// Register __baml_stream. Tokenless: host resolves scope from active context. JS calls (function_name, args).
+/// Register `__baml_stream(invocation, function_name, args_json)`.
 pub(super) async fn register_baml_stream_helper(bridge: &QuickJSBridge) -> Result<()> {
     let manager_clone = bridge.baml_manager().clone();
     let registry = bridge.invocation_context_registry().clone();
     let in_flight = bridge.in_flight_invoke_count_arc().clone();
-    let stream_sessions = bridge.stream_sessions().clone();
 
     bridge.runtime().set_function(
         &[],
         "__baml_stream",
         move |_realm: &QuickJsRealmAdapter, args: Vec<JsValueFacade>| -> std::result::Result<JsValueFacade, quickjs_runtime::jsutils::JsError> {
-            let scope = resolve_scope_from_active_context(&registry)?;
+            let InvocationCall { frame, args, .. } = take_invocation(&registry, args)?;
+                let scope = frame.scope.clone();
             if args.len() < 2 {
                 return Err(quickjs_runtime::jsutils::JsError::new_str(
                     "Expected (function_name, args)",
@@ -1607,19 +1572,10 @@ pub(super) async fn register_baml_stream_helper(bridge: &QuickJSBridge) -> Resul
                 ))
             })?;
 
-            let stream_session_id_for_chunks = stream_sessions
-                .iter()
-                .find(|entry| !entry.value().is_terminated() && entry.value().scope == scope)
-                .map(|entry| entry.key().0);
-
             let func_name_clone = func_name.clone();
             let manager_for_promise = manager_clone.clone();
             let scope_for_scope = scope.clone();
-            let correlation_id = registry
-                .lock()
-                .ok()
-                .and_then(|g| g.current_frame().ok())
-                .and_then(|f| f.correlation_id);
+            let correlation_id = frame.correlation_id.clone();
 
             in_flight.fetch_add(1, Ordering::Release);
             let guard_counter = in_flight.clone();
@@ -1663,20 +1619,11 @@ pub(super) async fn register_baml_stream_helper(bridge: &QuickJSBridge) -> Resul
                                     None::<fn()>,
                                     Some(move |fr: baml_runtime::FunctionResult| {
                                         if let Some(Ok(parsed)) = fr.parsed().as_ref()
-                                            && let Ok(mut v) =
+                                            && let Ok(v) =
                                                 serde_json::to_value(parsed.serialize_partial())
+                                            && let Err(e) = tx_closure.try_send(v)
                                         {
-                                            if let Some(session_id) = stream_session_id_for_chunks
-                                                && let Some(obj) = v.as_object_mut()
-                                            {
-                                                obj.insert(
-                                                    "__session".to_string(),
-                                                    serde_json::Value::from(session_id),
-                                                );
-                                            }
-                                            if let Err(e) = tx_closure.try_send(v) {
-                                                tracing::warn!(error = ?e, "Stream chunk dropped: channel full");
-                                            }
+                                            tracing::warn!(error = ?e, "Stream chunk dropped: channel full");
                                         }
                                     }),
                                     &ctx_manager,
@@ -1713,243 +1660,5 @@ pub(super) async fn register_baml_stream_helper(bridge: &QuickJSBridge) -> Resul
     })?;
 
     tracing::debug!("Registered __baml_stream helper function");
-    Ok(())
-}
-
-/// Register `__baml_invoke_session(session_id, function_name, args_json)`.
-pub(super) async fn register_baml_invoke_session_helper(bridge: &QuickJSBridge) -> Result<()> {
-    let manager_clone = bridge.baml_manager().clone();
-    let stream_sessions = bridge.stream_sessions().clone();
-    let in_flight = bridge.in_flight_invoke_count_arc().clone();
-
-    bridge.runtime().set_function(
-        &[],
-        "__baml_invoke_session",
-        move |_realm: &QuickJsRealmAdapter, args: Vec<JsValueFacade>| -> std::result::Result<JsValueFacade, quickjs_runtime::jsutils::JsError> {
-            let session_id = tools::parse_session_id_arg(&args)?;
-            let (scope, session) = match resolve_scope_from_session(&stream_sessions, session_id) {
-                Ok(pair) => pair,
-                Err(e) => {
-                    let msg = e.to_string();
-                    return Ok(JsValueFacade::new_promise::<JsValueFacade, _, ()>(async move {
-                        Err(quickjs_runtime::jsutils::JsError::new_str(&msg))
-                    }));
-                }
-            };
-            if args.len() < 3 {
-                return Err(quickjs_runtime::jsutils::JsError::new_str(
-                    "Expected (session_id, function_name, args_json)",
-                ));
-            }
-            let func_name = if args[1].is_string() {
-                args[1].get_str().to_string()
-            } else {
-                return Err(quickjs_runtime::jsutils::JsError::new_str(
-                    "Function name must be a string",
-                ));
-            };
-            let args_json_str = if args[2].is_string() {
-                args[2].get_str().to_string()
-            } else {
-                return Err(quickjs_runtime::jsutils::JsError::new_str(
-                    "Args must be a JSON string",
-                ));
-            };
-            let args_json: Value = serde_json::from_str(&args_json_str).map_err(|e| {
-                quickjs_runtime::jsutils::JsError::new_str(&format!(
-                    "Failed to parse JSON args: {}",
-                    e
-                ))
-            })?;
-
-            let correlation_id = session.correlation_id.clone();
-            let scope_for_tools = scope.clone();
-            let manager_for_promise = manager_clone.clone();
-            in_flight.fetch_add(1, Ordering::Release);
-            let guard_counter = in_flight.clone();
-
-            Ok(JsValueFacade::new_promise::<JsValueFacade, _, ()>(async move {
-                let _in_flight_guard = InFlightGuard(guard_counter);
-                let run = async move {
-                    context::with_scope(scope, async move {
-                        let manager = manager_for_promise.read().await;
-                        let invocation_scope = InvocationScope::new(scope_for_tools.clone());
-                        let value = manager
-                            .invoke_function(&invocation_scope, &func_name, args_json)
-                            .await
-                            .map_err(|e| quickjs_runtime::jsutils::JsError::new_str(&e.to_string()))?;
-                        let result = manager
-                            .execute_tool_from_baml_result_or_value(
-                                &scope_for_tools,
-                                value,
-                                Some(&func_name),
-                                None,
-                            )
-                            .await
-                            .map_err(|e| quickjs_runtime::jsutils::JsError::new_str(&e.to_string()))?;
-                        Ok(value_to_js_value_facade(result))
-                    })
-                    .await
-                };
-                if let Some(cid) = correlation_id {
-                    correlation::with_correlation_id(cid, run).await
-                } else {
-                    run.await
-                }
-            }))
-        },
-    )
-    .map_err(|e| BamlRtError::QuickJsWithSource {
-        context: "Failed to register __baml_invoke_session helper".to_string(),
-        source: Box::new(e),
-    })?;
-
-    tracing::debug!("Registered __baml_invoke_session helper");
-    Ok(())
-}
-
-/// Register `__baml_stream_session(session_id, function_name, args_json)`.
-pub(super) async fn register_baml_stream_session_helper(bridge: &QuickJSBridge) -> Result<()> {
-    let manager_clone = bridge.baml_manager().clone();
-    let stream_sessions = bridge.stream_sessions().clone();
-    let in_flight = bridge.in_flight_invoke_count_arc().clone();
-
-    bridge.runtime().set_function(
-        &[],
-        "__baml_stream_session",
-        move |_realm: &QuickJsRealmAdapter, args: Vec<JsValueFacade>| -> std::result::Result<JsValueFacade, quickjs_runtime::jsutils::JsError> {
-            let session_id = tools::parse_session_id_arg(&args)?;
-            let (scope, session) = match resolve_scope_from_session(&stream_sessions, session_id) {
-                Ok(pair) => pair,
-                Err(e) => {
-                    let msg = e.to_string();
-                    return Ok(JsValueFacade::new_promise::<JsValueFacade, _, ()>(async move {
-                        Err(quickjs_runtime::jsutils::JsError::new_str(&msg))
-                    }));
-                }
-            };
-            if args.len() < 3 {
-                return Err(quickjs_runtime::jsutils::JsError::new_str(
-                    "Expected (session_id, function_name, args_json)",
-                ));
-            }
-            let func_name = if args[1].is_string() {
-                args[1].get_str().to_string()
-            } else {
-                return Err(quickjs_runtime::jsutils::JsError::new_str(
-                    "Function name must be a string",
-                ));
-            };
-            let args_json_str = if args[2].is_string() {
-                args[2].get_str().to_string()
-            } else {
-                return Err(quickjs_runtime::jsutils::JsError::new_str(
-                    "Args must be a JSON string",
-                ));
-            };
-            let args_json: Value = serde_json::from_str(&args_json_str).map_err(|e| {
-                quickjs_runtime::jsutils::JsError::new_str(&format!(
-                    "Failed to parse JSON args: {}",
-                    e
-                ))
-            })?;
-
-            let stream_session_id_for_chunks = session_id.0;
-            let correlation_id = session.correlation_id.clone();
-            let scope_for_run = scope.clone();
-            let manager_for_promise = manager_clone.clone();
-            in_flight.fetch_add(1, Ordering::Release);
-            let guard_counter = in_flight.clone();
-
-            Ok(JsValueFacade::new_promise::<JsValueFacade, _, ()>(async move {
-                let _in_flight_guard = InFlightGuard(guard_counter);
-                let run = async move {
-                    context::with_scope(scope, async move {
-                        let inv = {
-                            let manager = manager_for_promise.read().await;
-                            // Resolve tags for the invoked BAML function, not the JS entrypoint:
-                            // per-function context requirements are keyed by BAML function name.
-                            let context_tags = manager
-                                .build_conversation_context_tags(&scope_for_run, &func_name)
-                                .await
-                                .map_err(|e| {
-                                    quickjs_runtime::jsutils::JsError::new_str(&e.to_string())
-                                })?;
-                            manager
-                                .invoke_function_stream(
-                                    &scope_for_run,
-                                    &func_name,
-                                    args_json.clone(),
-                                    context_tags,
-                                )
-                                .map_err(|e| {
-                                    quickjs_runtime::jsutils::JsError::new_str(&e.to_string())
-                                })?
-                        };
-
-                        let (tx, mut rx) = mpsc::channel::<Value>(64);
-                        let tx_closure = tx.clone();
-
-                        let crate::baml_execution::BamlStreamInvocation {
-                            mut stream,
-                            ctx_manager,
-                            client_registry_opt,
-                            env_vars,
-                        } = inv;
-
-                        stream_yield::scope_stream_yield(Some(tx), async move {
-                            let (_result, _call_id) = stream
-                                .run(
-                                    None::<fn()>,
-                                    Some(move |fr: baml_runtime::FunctionResult| {
-                                        if let Some(Ok(parsed)) = fr.parsed().as_ref()
-                                            && let Ok(mut v) =
-                                                serde_json::to_value(parsed.serialize_partial())
-                                        {
-                                            if let Some(obj) = v.as_object_mut() {
-                                                obj.insert(
-                                                    "__session".to_string(),
-                                                    serde_json::Value::from(stream_session_id_for_chunks),
-                                                );
-                                            }
-                                            if let Err(e) = tx_closure.try_send(v) {
-                                                tracing::warn!(error = ?e, "Stream chunk dropped: channel full");
-                                            }
-                                        }
-                                    }),
-                                    &ctx_manager,
-                                    None,
-                                    client_registry_opt.as_ref(),
-                                    env_vars,
-                                )
-                                .await;
-                        })
-                        .await;
-
-                        let mut chunks = Vec::new();
-                        while let Ok(v) = rx.try_recv() {
-                            chunks.push(v);
-                        }
-                        while let Some(v) = rx.recv().await {
-                            chunks.push(v);
-                        }
-                        Ok(value_to_js_value_facade(Value::Array(chunks)))
-                    })
-                    .await
-                };
-                if let Some(cid) = correlation_id {
-                    correlation::with_correlation_id(cid, run).await
-                } else {
-                    run.await
-                }
-            }))
-        },
-    )
-    .map_err(|e| BamlRtError::QuickJsWithSource {
-        context: "Failed to register __baml_stream_session helper".to_string(),
-        source: Box::new(e),
-    })?;
-
-    tracing::debug!("Registered __baml_stream_session helper");
     Ok(())
 }

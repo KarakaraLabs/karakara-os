@@ -29,7 +29,7 @@ __chat_register({
       if (isDelegatedFromInternalA2a(ctx.message)) {
         let reply: string;
         try {
-          const result = await ArgumentReply({ other_message: text });
+          const result = await ctx.baml.ArgumentReply({ other_message: text });
           reply = typeof result === "string" ? result : FALLBACK;
         } catch {
           reply = FALLBACK;
@@ -39,7 +39,7 @@ __chat_register({
 
       let reply: string;
       try {
-        const result = await ArgumentReply({ other_message: text });
+        const result = await ctx.baml.ArgumentReply({ other_message: text });
         reply = typeof result === "string" ? result : FALLBACK;
       } catch {
         reply = FALLBACK;
@@ -49,7 +49,7 @@ __chat_register({
       const nextText = messageText(nextMessage) || "Nothing.";
       let secondReply: string;
       try {
-        const result = await ArgumentReply({ other_message: nextText });
+        const result = await ctx.baml.ArgumentReply({ other_message: nextText });
         secondReply = typeof result === "string" ? result : FALLBACK;
       } catch {
         secondReply = FALLBACK;

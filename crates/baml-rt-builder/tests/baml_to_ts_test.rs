@@ -85,7 +85,7 @@ async fn baml_to_ts_typed_function_declaration() {
     let ts = generate_ts_from_fixture("stream-baml-tool").expect("generate TS");
     // ChooseCalcTool takes user_message + session_context (step-executor pattern).
     assert!(
-        ts.contains("declare function ChooseCalcTool(args: { user_message: string; session_context: SessionContext | null } & { __baml_invocation_token?: string }): Promise<SupportCalculateSessionPlan>"),
+        ts.contains("ChooseCalcTool(args: { user_message: string; session_context: SessionContext | null }): Promise<SupportCalculateSessionPlan>;"),
         "expected typed function declaration with session_context; got snippet:\n{}",
         ts.lines().take(30).collect::<Vec<_>>().join("\n")
     );

@@ -74,17 +74,17 @@ const STEP_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Leaf specialist: answers a delegated chat message and finishes.
 const SPECIALIST_JS: &str = r#"
-globalThis.onChatMessage = async function(message) {
+globalThis.onChatMessage = async function(message, host) {
   const text = message?.parts?.[0]?.text || "";
-  __chat_yield({ message: { parts: [{ text: `__NAME__ handled: ${text}` }] } });
-  __chat_yield({ final: true });
+  host.yield({ message: { parts: [{ text: `__NAME__ handled: ${text}` }] } });
+  host.yield({ final: true });
 };
 "#;
 
 /// Coordinator: on a dispatched alert, delegates to both specialists in turn.
 const COORDINATOR_JS: &str = r#"
-async function delegate(target, text) {
-  const session = await openToolSession("system/internal_a2a", {
+async function delegate(host, target, text) {
+  const session = await host.openToolSession("system/internal_a2a", {
     target: { agent_package: target }
   });
   await session.send({ parts: [{ text }] });
@@ -98,36 +98,36 @@ async function delegate(target, text) {
   await session.finish();
 }
 
-globalThis.onDispatch = async function(_request) {
-  await delegate("telemetry-investigator", "investigate the alert");
-  await delegate("slack-notify", "post the incident summary");
+globalThis.onDispatch = async function(_request, host) {
+  await delegate(host, "telemetry-investigator", "investigate the alert");
+  await delegate(host, "slack-notify", "post the incident summary");
   return { accepted: true, detail: "coordinator delegated" };
 };
 "#;
 
 /// Hook subscriber: receives the same alert directly from the host.
 const WATCHER_JS: &str = r#"
-globalThis.onDispatch = async function(_request) {
+globalThis.onDispatch = async function(_request, host) {
   return { accepted: true, detail: "watcher saw alert" };
 };
 "#;
 
 /// Owner of a long-running task: works until the test releases `b1/hold`.
 const HOLDING_JS: &str = r#"
-globalThis.onChatMessage = async function(_message) {
-  __chat_yield({ message: { parts: [{ text: "working" }] } });
-  await __tool_invoke("b1/hold", JSON.stringify({ label: "hold" }));
-  __chat_yield({ message: { parts: [{ text: "done" }] } });
-  __chat_yield({ final: true });
+globalThis.onChatMessage = async function(_message, host) {
+  host.yield({ message: { parts: [{ text: "working" }] } });
+  await __tool_invoke(host.__inv, "b1/hold", JSON.stringify({ label: "hold" }));
+  host.yield({ message: { parts: [{ text: "done" }] } });
+  host.yield({ final: true });
 };
 "#;
 
 /// Plain chat agent that answers anything.
 const ECHO_JS: &str = r#"
-globalThis.onChatMessage = async function(message) {
+globalThis.onChatMessage = async function(message, host) {
   const text = message?.parts?.[0]?.text || "";
-  __chat_yield({ message: { parts: [{ text: `echo: ${text}` }] } });
-  __chat_yield({ final: true });
+  host.yield({ message: { parts: [{ text: `echo: ${text}` }] } });
+  host.yield({ final: true });
 };
 "#;
 

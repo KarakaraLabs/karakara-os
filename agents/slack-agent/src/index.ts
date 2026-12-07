@@ -120,7 +120,7 @@ function validateSlackPlanForExecution(plan: SlackStructuredPlan): SlackPlanStep
 }
 
 async function runSlackStructuredPlan(
-  _ctx: RunContext,
+  ctx: RunContext,
   userText: string,
   structured: SlackStructuredPlan,
   validatedIntent: string,
@@ -128,10 +128,7 @@ async function runSlackStructuredPlan(
 ): Promise<SessionResult> {
   const goal = structured.objective.trim() || validatedIntent;
 
-  const executionSession =
-    typeof openA2aExecutionSession === "function"
-      ? await openA2aExecutionSession("slack-" + Date.now().toString())
-      : null;
+  const executionSession = await ctx.openA2aExecutionSession();
   const intentSlug = slugKey(structured.intent_description || goal);
   const intentId = "intent-slack-" + intentSlug;
   const intentPhase = executionSession
@@ -162,7 +159,7 @@ async function runSlackStructuredPlan(
       if (executable) await executable.startStep?.(stepId);
 
       if (pkg === PKG_RETRIEVE) {
-        const slackRun = await runGeneratedStepExecutor(
+        const slackRun = await ctx.runGeneratedStepExecutor(
           "ChooseSlackAction",
           {
             goal,
@@ -178,7 +175,7 @@ async function runSlackStructuredPlan(
           );
         }
       } else if (pkg === PKG_SYNTH) {
-        const finalMessage = await ReactToSlackResults({
+        const finalMessage = await ctx.baml.ReactToSlackResults({
           goal: `${goal}\nSynthesis brief: ${step.sub_message}`,
           user_message: userText,
         });
@@ -215,7 +212,7 @@ __chat_register({
     // NeedClarification must always use awaitInput so the host emits TASK_STATE_INPUT_REQUIRED — never
     // substitute a fake intent after N rounds (that completed the stream without suspending).
     while (true) {
-      const intentResult = await InferSlackIntent({});
+      const intentResult = await ctx.baml.InferSlackIntent({});
 
       if (isSlackIntent(intentResult)) {
         validatedIntent = intentResult.intent;
@@ -239,7 +236,7 @@ __chat_register({
     }
     if (!validatedIntent) return { error: "Could not determine a valid Slack intent." };
 
-    const planned = await PlanSlackWork({ intent: validatedIntent });
+    const planned = await ctx.baml.PlanSlackWork({ intent: validatedIntent });
     const structured = parseSlackStructuredPlanFromPlanning(planned);
     if (!structured) {
       return {

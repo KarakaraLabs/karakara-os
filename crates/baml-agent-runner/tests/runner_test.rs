@@ -96,7 +96,7 @@ use baml_rt_tools::BundleName;
 use common::try_load_dotenv_for_tests;
 use common::{e2e_secs_ci_or_local, e2e_serial_gate};
 
-/// Idle gap allowed on the A2A stream collector while waiting for the next `__chat_yield`.
+/// Idle gap allowed on the A2A stream collector while waiting for the next `host.yield`.
 /// Default QuickJS is **60s**; full-workspace `nextest` runs LLM tests beside heavy crates, so OpenRouter
 /// + scheduler stalls can exceed that without indicating a product bug.
 fn e2e_llm_stream_collector_idle_secs() -> Option<u64> {
@@ -544,10 +544,10 @@ async fn setup_internal_a2a_router_agents(
     let responder_manager = BamlRuntimeManager::builder().build().unwrap();
     let responder_store = test_surreal_store().await;
     let responder_code = r#"
-globalThis.onChatMessage = async function(message) {
+globalThis.onChatMessage = async function(message, host) {
   const text = message?.parts?.[0]?.text || "unknown";
-  __chat_yield({ message: { parts: [{ text: `Responder saw: ${text}` }] } });
-  __chat_yield({ final: true });
+  host.yield({ message: { parts: [{ text: `Responder saw: ${text}` }] } });
+  host.yield({ final: true });
 };
 "#;
     let responder_agent = baml_rt::A2aAgent::builder()
@@ -572,10 +572,10 @@ globalThis.onChatMessage = async function(message) {
     let target_literal = serde_json::to_string(target_package).expect("serialize target package");
     let initiator_store = test_surreal_store().await;
     let initiator_code = r#"
-globalThis.onChatMessage = async function(message) {
+globalThis.onChatMessage = async function(message, host) {
     const userText = message?.parts?.[0]?.text || "ping";
     try {
-    const session = await openToolSession("system/internal_a2a", {
+    const session = await host.openToolSession("system/internal_a2a", {
       target: { agent_package: __TARGET_PACKAGE__ }
     });
     await session.send({ parts: [{ text: userText }] });
@@ -619,13 +619,13 @@ globalThis.onChatMessage = async function(message) {
         texts.push(t);
       }
     }
-    __chat_yield({
+    host.yield({
       message: { parts: [{ text: texts.join(" | ") || "No delegated text" }] }
     });
-    __chat_yield({ final: true });
+    host.yield({ final: true });
     } catch (e) {
-      __chat_yield({ message: { parts: [{ text: `delegate_error=${String(e)}` }] } });
-      __chat_yield({ final: true });
+      host.yield({ message: { parts: [{ text: `delegate_error=${String(e)}` }] } });
+      host.yield({ final: true });
     }
 };
 "#
@@ -665,10 +665,10 @@ async fn setup_internal_a2a_parallel_fanout_agents(
     let responder_manager = BamlRuntimeManager::builder().build().unwrap();
     let responder_store = test_surreal_store().await;
     let responder_code = r#"
-globalThis.onChatMessage = async function(message) {
+globalThis.onChatMessage = async function(message, host) {
   const text = message?.parts?.[0]?.text || "unknown";
-  __chat_yield({ message: { parts: [{ text: `Responder saw: ${text}` }] } });
-  __chat_yield({ final: true });
+  host.yield({ message: { parts: [{ text: `Responder saw: ${text}` }] } });
+  host.yield({ final: true });
 };
 "#;
     let responder_agent = baml_rt::A2aAgent::builder()
@@ -690,7 +690,7 @@ globalThis.onChatMessage = async function(message) {
     let fanout_literal = fanout.to_string();
     let initiator_store = test_surreal_store().await;
     let initiator_code = r#"
-globalThis.onChatMessage = async function(message) {
+globalThis.onChatMessage = async function(message, host) {
   const baseText = message?.parts?.[0]?.text || "ping parallel";
   const count = __FANOUT__;
   const work = Array.from({ length: count }, (_v, i) => `${baseText} ${i}`);
@@ -736,7 +736,7 @@ globalThis.onChatMessage = async function(message) {
 
   const results = await Promise.all(work.map(async (text, index) => {
     try {
-      const session = await openToolSession("system/internal_a2a", {
+      const session = await host.openToolSession("system/internal_a2a", {
         target: { agent_package: __TARGET_PACKAGE__ }
       });
       await session.send({ parts: [{ text }] });
@@ -760,8 +760,8 @@ globalThis.onChatMessage = async function(message) {
     }
   }));
 
-  __chat_yield({ message: { parts: [{ text: JSON.stringify(results) }] } });
-  __chat_yield({ final: true });
+  host.yield({ message: { parts: [{ text: JSON.stringify(results) }] } });
+  host.yield({ final: true });
 };
 "#
     .replace("__TARGET_PACKAGE__", &target_literal)

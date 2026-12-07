@@ -2,16 +2,17 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-//! Host-only invocation context: no token material in JS.
+//! Per-invocation scope: every host call names the invocation it belongs to.
 //!
-//! The host maintains an active-context stack per bridge. When we enter an invocation
-//! (e.g. evaluate(Some(scope), ...) or invoke_js_function_stream), we push the scope;
-//! when we exit we pop. Native callbacks resolve scope from the current top of stack
-//! **at the moment the native is invoked** (synchronously), then capture that scope
-//! and use it for the entire async operation (e.g. tool run, BAML invoke). Completions
-//! can happen in arbitrary order—we never re-read "current" at completion time, so
-//! invocation order does not need to be serialised. Re-entrant safe (nested invocations
-//! push; resolution is LIFO). No globals; no JS token args.
+//! When the host enters an invocation (`onChatMessage`, `onDispatch`, a JS tool, a
+//! `withTask` unit) it registers a frame and hands the JS entrypoint an opaque
+//! invocation handle. Agent code reaches the host only through the invocation object
+//! built from that handle, so every native receives the handle as its first argument
+//! and resolves the scope by lookup. Nothing is ambient: however invocations interleave
+//! on the JS thread, a host call is attributed to the invocation that made it.
+//!
+//! A handle is valid from `enter` to `exit`. A call made with a handle that has already
+//! exited is rejected rather than attributed to another invocation.
 
 use std::{
     collections::HashMap,
@@ -22,47 +23,50 @@ use std::{
 };
 
 use baml_rt_core::context::RuntimeScope;
-use quickjs_runtime::values::JsValueFacade;
+use quickjs_runtime::{jsutils::JsError, values::JsValueFacade};
 
-/// Opaque host-only context id for the duration of an invocation. Never exposed to JS.
+use super::StreamSessionId;
+
+/// Opaque handle for one active invocation. Unguessable, so agent code cannot address
+/// an invocation it was not handed.
 #[derive(Debug, Clone, Eq, PartialEq, Hash)]
 pub(crate) struct InvocationContextId(pub(crate) String);
 
-static INVOCATION_CONTEXT_COUNTER: AtomicU64 = AtomicU64::new(0);
-
 pub(crate) fn next_invocation_context_id() -> InvocationContextId {
-    let n = INVOCATION_CONTEXT_COUNTER.fetch_add(1, Ordering::Relaxed);
-    InvocationContextId(format!("inv-ctx-{}", n))
+    InvocationContextId(format!("inv-{}", uuid::Uuid::new_v4().simple()))
 }
 
-/// Frame stored per active invocation: scope and optional correlation id.
+/// What the host knows about one active invocation.
 #[derive(Debug, Clone)]
 pub(crate) struct InvocationContextFrame {
     pub(crate) scope: RuntimeScope,
     pub(crate) correlation_id: Option<baml_rt_core::ids::CorrelationId>,
+    /// Stream session whose yield channel this invocation writes to, if any.
+    pub(crate) stream_session: Option<StreamSessionId>,
+    /// Invocation this one was forked from (`withTask` units). Exiting the parent
+    /// exits its units.
+    parent: Option<InvocationContextId>,
 }
 
-/// Per-bridge registry: stack of active context ids and map id -> frame.
-/// Native callbacks resolve current scope from the top of the stack (LIFO).
+/// Per-bridge map of active invocations, keyed by handle.
 pub(crate) struct InvocationContextRegistry {
-    stack: Vec<InvocationContextId>,
     by_id: HashMap<InvocationContextId, InvocationContextFrame>,
 }
 
 impl InvocationContextRegistry {
     pub(crate) fn new() -> Self {
         Self {
-            stack: Vec::new(),
             by_id: HashMap::new(),
         }
     }
 
-    /// Enter an invocation: push scope (and optional correlation_id), return the context id.
-    /// Call [`exit`](Self::exit) with this id when the invocation ends.
+    /// Enter an invocation and return its handle. Call [`exit`](Self::exit) with the
+    /// handle when the invocation ends.
     pub(crate) fn enter(
         &mut self,
         scope: RuntimeScope,
         correlation_id: Option<baml_rt_core::ids::CorrelationId>,
+        stream_session: Option<StreamSessionId>,
     ) -> InvocationContextId {
         let id = next_invocation_context_id();
         self.by_id.insert(
@@ -70,74 +74,74 @@ impl InvocationContextRegistry {
             InvocationContextFrame {
                 scope,
                 correlation_id,
+                stream_session,
+                parent: None,
             },
         );
-        self.stack.push(id.clone());
         id
     }
 
-    /// Return the runtime scope's context_id for this invocation id, if present.
-    /// Superseded by [`get_scope`] for task-scoped teardown but kept for potential future use.
-    #[expect(
-        dead_code,
-        reason = "superseded by get_scope for task-scoped teardown; retained for future use"
-    )]
-    pub(crate) fn get_context_id(
-        &self,
-        id: &InvocationContextId,
-    ) -> Option<baml_rt_core::ids::ContextId> {
-        self.by_id.get(id).map(|f| f.scope.context_id().clone())
+    /// Enter a unit forked from `parent` under `scope`. Fails when the parent has exited.
+    pub(crate) fn enter_unit(
+        &mut self,
+        parent: &InvocationContextId,
+        scope: RuntimeScope,
+    ) -> std::result::Result<InvocationContextId, JsError> {
+        let parent_frame = self.frame(parent)?;
+        let id = next_invocation_context_id();
+        self.by_id.insert(
+            id.clone(),
+            InvocationContextFrame {
+                scope,
+                correlation_id: parent_frame.correlation_id,
+                stream_session: parent_frame.stream_session,
+                parent: Some(parent.clone()),
+            },
+        );
+        Ok(id)
     }
 
-    /// Return the full runtime scope for this invocation id, if present.
-    /// Used at teardown to extract both context_id and task_id for task-scoped session cleanup.
+    /// Exit a unit entered with [`enter_unit`](Self::enter_unit). A handle that is not a
+    /// unit is left alone, so agent code cannot end its own invocation early.
+    pub(crate) fn exit_unit(&mut self, id: &InvocationContextId) {
+        if self.by_id.get(id).is_some_and(|f| f.parent.is_some()) {
+            self.exit(id);
+        }
+    }
+
+    /// Exit the invocation for this handle, and any units still open under it.
+    pub(crate) fn exit(&mut self, id: &InvocationContextId) {
+        self.by_id.remove(id);
+        let mut exited = vec![id.clone()];
+        while let Some(parent) = exited.pop() {
+            let units: Vec<InvocationContextId> = self
+                .by_id
+                .iter()
+                .filter(|(_, frame)| frame.parent.as_ref() == Some(&parent))
+                .map(|(unit, _)| unit.clone())
+                .collect();
+            for unit in units {
+                self.by_id.remove(&unit);
+                exited.push(unit);
+            }
+        }
+    }
+
+    /// Return the full runtime scope for this handle, if the invocation is active.
+    /// Used at teardown to extract context_id and task_id for task-scoped session cleanup.
     pub(crate) fn get_scope(&self, id: &InvocationContextId) -> Option<RuntimeScope> {
         self.by_id.get(id).map(|f| f.scope.clone())
     }
 
-    /// Exit the invocation for this id. Must match the id returned from [`enter`](Self::enter).
-    pub(crate) fn exit(&mut self, id: &InvocationContextId) {
-        // Remove from stack even if exits arrive out-of-order. This prevents
-        // dangling ids in `stack` that point to missing frames in `by_id`.
-        if let Some(pos) = self.stack.iter().rposition(|current| current == id) {
-            if pos + 1 != self.stack.len() {
-                tracing::warn!(
-                    exited_id = %id.0,
-                    depth = self.stack.len(),
-                    pos = pos,
-                    "Invocation context exited out of order; removing non-top frame"
-                );
-            }
-            self.stack.remove(pos);
-        }
-        self.by_id.remove(id);
-    }
-
-    /// Resolve the current (top of stack) scope. Errors if no active invocation.
-    pub(crate) fn current_scope(
+    /// Frame of an active invocation. Errors when the handle is unknown or has exited.
+    pub(crate) fn frame(
         &self,
-    ) -> std::result::Result<RuntimeScope, quickjs_runtime::jsutils::JsError> {
-        let id = self.stack.last().ok_or_else(|| {
-            quickjs_runtime::jsutils::JsError::new_str(
-                "No invocation context (native called without active host invocation)",
-            )
-        })?;
-        self.by_id.get(id).map(|f| f.scope.clone()).ok_or_else(|| {
-            quickjs_runtime::jsutils::JsError::new_str("Invalid or expired invocation context")
-        })
-    }
-
-    /// Current frame (scope + correlation_id) for the active invocation.
-    pub(crate) fn current_frame(
-        &self,
-    ) -> std::result::Result<InvocationContextFrame, quickjs_runtime::jsutils::JsError> {
-        let id = self.stack.last().ok_or_else(|| {
-            quickjs_runtime::jsutils::JsError::new_str(
-                "No invocation context (native called without active host invocation)",
-            )
-        })?;
+        id: &InvocationContextId,
+    ) -> std::result::Result<InvocationContextFrame, JsError> {
         self.by_id.get(id).cloned().ok_or_else(|| {
-            quickjs_runtime::jsutils::JsError::new_str("Invalid or expired invocation context")
+            JsError::new_str(
+                "No invocation context for this handle (the invocation has ended or the handle is invalid)",
+            )
         })
     }
 }
@@ -159,50 +163,34 @@ pub(crate) enum ClearPolicy {
     Keep,
 }
 
-/// Resolve invocation scope from the host's active context stack.
-pub(crate) fn resolve_scope_from_active_context(
-    registry: &Arc<StdMutex<InvocationContextRegistry>>,
-) -> std::result::Result<RuntimeScope, quickjs_runtime::jsutils::JsError> {
-    let guard = registry.lock().map_err(|_| {
-        quickjs_runtime::jsutils::JsError::new_str("No invocation context (registry lock poisoned)")
-    })?;
-    guard.current_scope().map_err(|e| {
-        quickjs_runtime::jsutils::JsError::new_str(&format!(
-            "No invocation context (run inside an active host invocation): {}",
-            e
-        ))
-    })
+/// A native call resolved to the invocation that made it.
+pub(crate) struct InvocationCall {
+    pub(crate) id: InvocationContextId,
+    pub(crate) frame: InvocationContextFrame,
+    /// The native's arguments after the invocation handle.
+    pub(crate) args: Vec<JsValueFacade>,
 }
 
-/// Resolve invocation scope from the stream session map by session id.
+/// Split a native's arguments into the calling invocation and the remaining arguments.
 ///
-/// Returns the session's `RuntimeScope` if the session exists and has not been
-/// terminated (closed or cancelled). Returns a `JsError` otherwise so that
-/// post-finalization callbacks get a clean rejected-promise instead of a crash.
-pub(crate) fn resolve_scope_from_session(
-    sessions: &super::StreamSessionMap,
-    session_id: super::StreamSessionId,
-) -> std::result::Result<
-    (RuntimeScope, std::sync::Arc<super::StreamInvocationSession>),
-    quickjs_runtime::jsutils::JsError,
-> {
-    let session = sessions
-        .get(&session_id)
-        .map(|r| r.clone())
-        .ok_or_else(|| {
-            quickjs_runtime::jsutils::JsError::new_str(&format!(
-                "Stream session {} not found (already finalized or never created)",
-                session_id
-            ))
-        })?;
-    if session.is_terminated() {
-        return Err(quickjs_runtime::jsutils::JsError::new_str(&format!(
-            "Stream session {} has been cancelled or closed",
-            session_id
-        )));
+/// Every scope-resolving native takes the invocation handle as its first argument. Call
+/// this synchronously when the native is invoked and keep the returned frame for the
+/// whole async operation.
+pub(crate) fn take_invocation(
+    registry: &Arc<StdMutex<InvocationContextRegistry>>,
+    mut args: Vec<JsValueFacade>,
+) -> std::result::Result<InvocationCall, JsError> {
+    if args.is_empty() || !args[0].is_string() {
+        return Err(JsError::new_str(
+            "No invocation context (the first argument must be the invocation handle)",
+        ));
     }
-    let scope = session.scope.clone();
-    Ok((scope, session))
+    let id = InvocationContextId(args.remove(0).get_str().to_string());
+    let frame = registry
+        .lock()
+        .map_err(|_| JsError::new_str("No invocation context (registry lock poisoned)"))?
+        .frame(&id)?;
+    Ok(InvocationCall { id, frame, args })
 }
 
 pub(crate) async fn run_eval_with_scope(
@@ -248,67 +236,52 @@ mod tests {
         }
     }
 
-    #[test]
-    fn exit_out_of_order_does_not_leave_dangling_stack_ids() {
-        let agent_a = AgentId::from_uuid(UuidId::new(uuid::Uuid::new_v4()));
-        let agent_b = AgentId::from_uuid(UuidId::new(uuid::Uuid::new_v4()));
-        let scope_a = InvocationScope::synthetic_message(agent_a)
-            .as_scope()
-            .clone();
-        let scope_b = InvocationScope::synthetic_message(agent_b)
-            .as_scope()
-            .clone();
-
-        let mut registry = InvocationContextRegistry::new();
-        let id_a = registry.enter(scope_a, None);
-        let id_b = registry.enter(scope_b.clone(), None);
-
-        // Simulate out-of-order exit (parent exits before child).
-        registry.exit(&id_a);
-        assert_eq!(
-            registry
-                .current_scope()
-                .expect("top scope should remain valid"),
-            scope_b
-        );
-
-        // After child exits, stack must be empty (no dangling removed ids).
-        registry.exit(&id_b);
-        let err = registry
-            .current_scope()
-            .expect_err("stack should be empty after both exits")
-            .to_string();
-        assert!(
-            err.contains("No invocation context"),
-            "expected empty-stack error, got: {}",
-            err
-        );
+    fn synthetic_scope() -> RuntimeScope {
+        let agent = AgentId::from_uuid(UuidId::new(uuid::Uuid::new_v4()));
+        InvocationScope::synthetic_message(agent).as_scope().clone()
     }
 
     #[test]
-    fn dispatch_unit_enter_exit_is_lifo_and_drains_stack() {
-        let parent_agent = AgentId::from_uuid(UuidId::new(uuid::Uuid::new_v4()));
-        let unit_agent = AgentId::from_uuid(UuidId::new(uuid::Uuid::new_v4()));
-        let parent_scope = InvocationScope::synthetic_message(parent_agent)
-            .as_scope()
-            .clone();
-        let unit_scope = InvocationScope::synthetic_message(unit_agent)
-            .as_scope()
-            .clone();
+    fn each_handle_resolves_its_own_scope_whatever_the_exit_order() {
+        let scope_a = synthetic_scope();
+        let scope_b = synthetic_scope();
 
         let mut registry = InvocationContextRegistry::new();
-        let parent_id = registry.enter(parent_scope.clone(), None);
-        let unit_id = registry.enter(unit_scope.clone(), None);
+        let id_a = registry.enter(scope_a.clone(), None, None);
+        let id_b = registry.enter(scope_b.clone(), None, None);
+        assert_eq!(registry.frame(&id_a).expect("a is active").scope, scope_a);
+        assert_eq!(registry.frame(&id_b).expect("b is active").scope, scope_b);
 
-        registry.exit(&unit_id);
+        // The invocation entered first exits first; the other is unaffected.
+        registry.exit(&id_a);
+        assert_eq!(registry.frame(&id_b).expect("b is active").scope, scope_b);
+        let err = registry
+            .frame(&id_a)
+            .expect_err("an exited handle must not resolve")
+            .to_string();
+        assert!(err.contains("No invocation context"), "got: {err}");
+    }
+
+    #[test]
+    fn exiting_an_invocation_exits_its_open_units() {
+        let mut registry = InvocationContextRegistry::new();
+        let parent = registry.enter(synthetic_scope(), None, None);
+        let unit_scope = synthetic_scope();
+        let unit = registry
+            .enter_unit(&parent, unit_scope.clone())
+            .expect("parent is active");
         assert_eq!(
-            registry.current_scope().expect("parent scope"),
-            parent_scope
+            registry.frame(&unit).expect("unit is active").scope,
+            unit_scope
         );
 
-        registry.exit(&parent_id);
+        // The parent handle is not a unit, so it cannot be ended through the unit exit.
+        registry.exit_unit(&parent);
+        registry.frame(&parent).expect("parent still active");
+
+        registry.exit(&parent);
         registry
-            .current_scope()
-            .expect_err("stack empty after matched enter/exit");
+            .frame(&unit)
+            .expect_err("unit must exit with its parent");
     }
 }

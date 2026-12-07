@@ -120,15 +120,15 @@ pub fn render_ts_declarations(
     quote_in!(tokens => $(type_decls));
     tokens.line();
 
-    let global_comment = "/** BAML functions: call these from your agent (e.g. await MyFunction(args)). Declared in global scope so they are visible when this file is used as a module. */";
+    let global_comment = "/** BAML functions: call these through the invocation your entrypoint receives (e.g. await ctx.baml.MyFunction(args)), so the call belongs to that invocation. */";
     quote_in!(tokens => $(global_comment));
     tokens.line();
-    let global_open = "declare global {";
+    let global_open = "export interface BamlFunctions {";
     let global_close = "}";
     quote_in!(tokens => $(global_open));
     tokens.line();
     for (name, args_type, return_type) in func_decls {
-        quote_in!(tokens =>   declare function $(name)(args: $(args_type) & { __baml_invocation_token?: string }): Promise<$(return_type)>;);
+        quote_in!(tokens =>   $(name)(args: $(args_type)): Promise<$(return_type)>;);
         tokens.line();
     }
     quote_in!(tokens => $(global_close));
@@ -261,7 +261,7 @@ pub fn render_ts_declarations(
         tokens.push();
         for name in &step_executor_names {
             let line = format!(
-                "  {}: {{ args: Parameters<typeof {}>[0] & StepExecutorStateInput; result: Awaited<ReturnType<typeof {}>>; }};",
+                "  {}: {{ args: Parameters<BamlFunctions[\"{}\"]>[0] & StepExecutorStateInput; result: Awaited<ReturnType<BamlFunctions[\"{}\"]>>; }};",
                 name, name, name
             );
             quote_in!(tokens => $(line));
@@ -271,10 +271,10 @@ pub fn render_ts_declarations(
         quote_in!(tokens => $(map_close));
         tokens.push();
         tokens.line();
-        let global_open = "declare global {";
+        let global_open = "export interface HostInvocation {";
         quote_in!(tokens => $(global_open));
         tokens.push();
-        let step_fn_l1 = "  function runGeneratedStepExecutor<F extends StepExecutorFunctionName>(";
+        let step_fn_l1 = "  runGeneratedStepExecutor<F extends StepExecutorFunctionName>(";
         quote_in!(tokens => $(step_fn_l1));
         tokens.push();
         let step_fn_l2 = "    stepExecutor: F,";
@@ -446,8 +446,8 @@ fn render_tool_catalog(surface: &ToolTypescriptSurface) -> Result<String> {
         "  | { status: \"done\"; result: O }",
         "  | { status: \"error\"; error: ToolFailure };",
         "",
-        "declare global {",
-        "  function invokeTool<T extends OneShotToolName>(",
+        "export interface HostInvocation {",
+        "  invokeTool<T extends OneShotToolName>(",
         "    toolName: T,",
         "    input: ToolInput<T>",
         "  ): Promise<ToolOutcome<ToolOutput<T>>>;",
@@ -509,8 +509,8 @@ export interface ToolSession<I, O> {
   abort(reason?: string): Promise<void>;
 }
 
-declare global {
-  function openToolSession<T extends ToolName>(
+export interface HostInvocation {
+  openToolSession<T extends ToolName>(
     toolName: T,
     ...args: ToolOpenArgs<T>
   ): Promise<ToolSession<ToolInput<T>, ToolOutput<T>>>;

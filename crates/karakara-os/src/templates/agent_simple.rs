@@ -165,7 +165,7 @@ import type {{ RunContext, SessionResult }} from "./baml-runtime";
 __chat_register({{
   run: async (ctx: RunContext): Promise<SessionResult> => {{
     const userText = typeof ctx.text === "string" && ctx.text.length > 0 ? ctx.text : "unknown";
-    const message = await Respond{pascal_name}({{ user_message: userText }});
+    const message = await ctx.baml.Respond{pascal_name}({{ user_message: userText }});
     return {{ message }};
   }},
 }});
@@ -184,11 +184,11 @@ __chat_register({{
   run: async (ctx: RunContext): Promise<SessionResult> => {{
     const userText = typeof ctx.text === "string" && ctx.text.length > 0 ? ctx.text : "unknown";
 
-    await runGeneratedStepExecutor("Choose{pascal_name}Action", {{
+    await ctx.runGeneratedStepExecutor("Choose{pascal_name}Action", {{
       user_message: userText,
     }}, {{ max_steps: MAX_REACT_STEPS }});
 
-    const message = await Present{pascal_name}Reply({{ user_message: userText }});
+    const message = await ctx.baml.Present{pascal_name}Reply({{ user_message: userText }});
     return {{ message }};
   }},
 }});

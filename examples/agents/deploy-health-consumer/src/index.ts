@@ -71,7 +71,7 @@ async function onDeployHealthDispatch(ctx: DispatchRunContext): Promise<HostDisp
 __chat_register({
   run: async (ctx: RunContext): Promise<SessionResult> => {
     const userText = typeof ctx.text === "string" && ctx.text.length > 0 ? ctx.text : "unknown";
-    const message = await RespondDeployHealthConsumer({ user_message: userText });
+    const message = await ctx.baml.RespondDeployHealthConsumer({ user_message: userText });
     return { message };
   },
   onDispatch: onDeployHealthDispatch,

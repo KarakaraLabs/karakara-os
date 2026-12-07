@@ -3040,9 +3040,9 @@ mod tests {
             .with_host_store(Arc::clone(&host))
             .with_effect_emitter(Arc::new(baml_rt_core::bus::BusWithEffects::new()))
             .with_init_js(
-                r#"globalThis.onChatMessage = async function() {
-                    __chat_yield({ message: { parts: [{ text: "intruder" }] } });
-                    __chat_yield({ final: true });
+                r#"globalThis.onChatMessage = async function(_message, host) {
+                    host.yield({ message: { parts: [{ text: "intruder" }] } });
+                    host.yield({ final: true });
                 };"#
                 .to_string(),
             )

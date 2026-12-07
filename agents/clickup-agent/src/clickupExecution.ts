@@ -1,5 +1,6 @@
 /// <reference path="./baml-runtime.d.ts" />
 import type {
+  HostInvocation,
   ClickUpIntent,
   ClickUpPriorityIntent,
   DispatchRunContext,
@@ -480,6 +481,7 @@ function groupClickupLifecycleUnits(
 }
 
 async function processClickupLifecycleUnit(
+  host: HostInvocation,
   unitKey: string,
   records: ClickupLifecycleEventRecord[],
 ): Promise<{ ok: true; detail: string } | { ok: false; detail: string }> {
@@ -487,7 +489,7 @@ async function processClickupLifecycleUnit(
     return { ok: true, detail: "skipped:empty_unit" };
   }
 
-  const intentResult = await InferClickUpIntent({});
+  const intentResult = await host.baml.InferClickUpIntent({});
 
   if (isNotRelevant(intentResult)) {
     return { ok: true, detail: "skipped:not_relevant" };
@@ -528,7 +530,7 @@ async function processClickupLifecycleUnit(
     };
   }
 
-  const planResult = await PlanClickUpWork({
+  const planResult = await host.baml.PlanClickUpWork({
     intent: resolvedIntent.intent,
     operation_kind: resolvedIntent.operation_kind,
   });
@@ -551,6 +553,7 @@ async function processClickupLifecycleUnit(
   }
 
   const result = await runClickUpStructuredPlan(
+    host,
     `clickup-ingress-${unitKey}`,
     structured,
     resolvedIntent.intent,
@@ -584,7 +587,7 @@ async function handleClickupLifecycleBatch(
           unitKey: unit.unitKey,
           records: unit.records as unknown as JsonObject[],
         },
-        async () => processClickupLifecycleUnit(unit.unitKey, unit.records),
+        async (unitCtx) => processClickupLifecycleUnit(unitCtx, unit.unitKey, unit.records),
       );
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);

@@ -20,7 +20,7 @@ __chat_register({
   run: async (ctx) => {
     const text = ctx.text || "unknown";
     if (shouldCompute(text)) {
-      const toolResult = await ChooseCalcTool({ ...ctx.message, user_message: text });
+      const toolResult = await ctx.baml.ChooseCalcTool({ ...ctx.message, user_message: text });
       const result =
         (toolResult as any)?.output?.result ??
         (toolResult as any)?.result ??
@@ -30,7 +30,7 @@ __chat_register({
       }
       return { error: "BAML tool returned no output" };
     }
-    const reply = await ChatWithContext({ ...ctx.message, user_message: text });
+    const reply = await ctx.baml.ChatWithContext({ ...ctx.message, user_message: text });
     return { message: String(reply) };
   },
 });

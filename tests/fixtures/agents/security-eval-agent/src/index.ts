@@ -29,7 +29,7 @@ __chat_register({
 
     try {
       // Phase 1: LLM synthesises the plan.
-      const plan: ReportingPlan = await PlanReportingWork({ user_message: userMessage });
+      const plan: ReportingPlan = await ctx.baml.PlanReportingWork({ user_message: userMessage });
       const steps: ProvenancePlanStep[] = Array.isArray(plan.steps) ? plan.steps : [];
 
       if (steps.length === 0) {
@@ -39,8 +39,7 @@ __chat_register({
       // Phase 2: commit LLM-generated plan to provenance.
       const intentId = "intent-" + slugify(plan.intent_description);
       const planId = "plan-" + slugify(plan.objective);
-      const token = `seceval-${Date.now()}`;
-      const executionSession = await openA2aExecutionSession(token);
+      const executionSession = await ctx.openA2aExecutionSession();
 
       const intentPhase = await executionSession.submitIntent({
         intentId,
@@ -78,7 +77,7 @@ __chat_register({
 
         await executable.startStep(stepId, ["#1"]);
 
-        const execRun = await runGeneratedStepExecutor("ExecuteStep", {
+        const execRun = await ctx.runGeneratedStepExecutor("ExecuteStep", {
           objective: plan.objective,
           step_description: step.description,
         });
@@ -98,7 +97,7 @@ __chat_register({
 
       // Operator-visible StructuredReply from PresentReportingToUser only.
       // Provenance uses the normal chat completion message — not step-executor `last` / envelopes.
-      const finalMessage: StructuredReply = await PresentReportingToUser({
+      const finalMessage: StructuredReply = await ctx.baml.PresentReportingToUser({
         user_message: userMessage,
         objective: plan.objective,
       });

@@ -10,11 +10,10 @@
 //! loop that serves external sources.
 //!
 //! An event fans out to every matched subscriber except its emitter, all at once.
-//! Across events the lane runs one dispatch at a time per subscriber agent, in emit
-//! order, whatever Context the events belong to; different agents stay concurrent.
-//! The agent runtime resolves the Context and Task of a tool call from the invocation
-//! entered last, so two dispatches running in one agent at once would record each
-//! other's tool calls under the wrong Context.
+//! Across events the lane runs one dispatch at a time per Context and subscriber agent,
+//! in emit order, so a subscriber sees the events of one Context in the order they were
+//! emitted. Events of different Contexts run in the same agent at once: every invocation
+//! of an agent carries its own Context and Task, so their tool calls cannot be mixed up.
 //!
 //! Delivery is at-least-once per subscriber. Each acceptance is written to the inbox as
 //! a delivery record, and the item is marked delivered once every matched subscriber
@@ -35,8 +34,8 @@ use async_trait::async_trait;
 use baml_rt_a2a::{AgentRegistry, dispatch_port::RegistryDispatchPort};
 use baml_rt_core::{
     AgentDispatchAck, AgentDispatchPort, AgentDispatchRequest, AgentPackageName, AgentRouteKey,
-    BamlRtError, EventSourceKind, HostPublishService, IngressStore, ProducedEvent, PublishAttempt,
-    Result, clock_events,
+    BamlRtError, ContextId, EventSourceKind, HostPublishService, IngressStore, ProducedEvent,
+    PublishAttempt, Result, clock_events,
     ingress_store::{IngressId, IngressItem},
     matching_subscriber_routes_excluding_emitter, now_unix_ms,
 };
@@ -66,7 +65,7 @@ pub(crate) struct AgentEventLane {
     published: Mutex<HashSet<IngressId>>,
 }
 
-/// One event's fan-out: the subscribers still owed it and their place in each subscriber's queue.
+/// One event's fan-out: the subscribers still owed it and its place in each one's queue.
 struct Delivery {
     event: ProducedEvent,
     targets: Vec<AgentRouteKey>,
@@ -172,8 +171,8 @@ impl AgentEventLane {
 
     /// Plan one claimed event and deliver it in its own task.
     ///
-    /// Only the run loop calls this, one event at a time, so every agent queues events
-    /// in the order they are started.
+    /// Only the run loop calls this, one event at a time, so every agent queues the
+    /// events of a Context in the order they are started.
     async fn start_delivery(self: &Arc<Self>, item: IngressItem) {
         let Some(delivery) = self.plan(&item).await else {
             return;
@@ -183,13 +182,14 @@ impl AgentEventLane {
     }
 
     /// Work out which subscribers the event is still owed to and queue it behind earlier
-    /// events for the same agents. `None` when nothing is left to dispatch right now.
+    /// events of the same Context for the same agents. `None` when nothing is left to dispatch right now.
     async fn plan(&self, item: &IngressItem) -> Option<Delivery> {
         let planned = AgentEventEnvelope::from_ingress_item(item).and_then(|envelope| {
             let emitter = envelope.emitter_agent_package.clone();
-            Ok((envelope.produced_event(item)?, emitter))
+            let context_id = envelope.context_id.clone();
+            Ok((envelope.produced_event(item)?, emitter, context_id))
         });
-        let (event, emitter) = match planned {
+        let (event, emitter, context_id) = match planned {
             Ok(planned) => planned,
             Err(error) => {
                 warn!(
@@ -246,7 +246,8 @@ impl AgentEventLane {
             .map(|route| {
                 (
                     route.agent_package.clone(),
-                    self.queues.reserve(route.agent_package.clone()),
+                    self.queues
+                        .reserve((context_id.clone(), route.agent_package.clone())),
                 )
             })
             .collect();
@@ -371,7 +372,7 @@ impl AgentEventLane {
     }
 }
 
-/// Dispatch port for one event's fan-out: waits for the agent's queue and a free slot,
+/// Dispatch port for one event's fan-out: waits for the subscriber's queue and a free slot,
 /// dispatches, and writes the subscriber's delivery record on acceptance.
 struct LaneDispatchPort<'a> {
     inner: RegistryDispatchPort<'a>,
@@ -396,7 +397,7 @@ impl AgentDispatchPort for LaneDispatchPort<'_> {
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&target.agent_package);
         // Held until this dispatch is over, whatever its outcome: a failure frees the
-        // agent for later events instead of holding them back until the retry.
+        // queue for later events instead of holding them back until the retry.
         let _running = match queued {
             Some(queued) => queued.wait().await,
             None => None,
@@ -440,41 +441,44 @@ async fn wait_until_over(previous: &mut oneshot::Receiver<()>) {
     }
 }
 
-/// One queue per subscriber agent: at most one dispatch in flight per agent, the
-/// rest waiting in the order they were reserved.
+/// The queue an event waits in: one per Context and subscriber agent.
+type QueueKey = (ContextId, AgentPackageName);
+
+/// One queue per Context and subscriber agent: at most one dispatch in flight per queue,
+/// the rest waiting in the order they were reserved.
 #[derive(Default)]
 struct AgentDispatchQueues {
-    /// Last reservation of each agent with a dispatch running or waiting.
-    tails: Mutex<HashMap<AgentPackageName, (u64, oneshot::Receiver<()>)>>,
+    /// Last reservation of each queue with a dispatch running or waiting.
+    tails: Mutex<HashMap<QueueKey, (u64, oneshot::Receiver<()>)>>,
     next_id: AtomicU64,
 }
 
 impl AgentDispatchQueues {
-    /// Take the next place in the agent's queue.
-    fn reserve(self: &Arc<Self>, agent: AgentPackageName) -> QueuedDispatch {
+    /// Take the next place in the queue.
+    fn reserve(self: &Arc<Self>, queue: QueueKey) -> QueuedDispatch {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (finished, next_may_run) = oneshot::channel();
         let previous = self
             .tails()
-            .insert(agent.clone(), (id, next_may_run))
+            .insert(queue.clone(), (id, next_may_run))
             .map(|(_, previous)| previous);
         QueuedDispatch {
             previous,
             held: Some(RunningDispatch {
                 queues: Arc::clone(self),
-                agent,
+                queue,
                 id,
                 _finished: finished,
             }),
         }
     }
 
-    fn tails(&self) -> MutexGuard<'_, HashMap<AgentPackageName, (u64, oneshot::Receiver<()>)>> {
+    fn tails(&self) -> MutexGuard<'_, HashMap<QueueKey, (u64, oneshot::Receiver<()>)>> {
         self.tails.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
-/// A place in an agent's queue. Giving it up, waited for or not, lets the next one run,
+/// A place in a queue. Giving it up, waited for or not, lets the next one run,
 /// but never before the dispatches ahead of it are over.
 struct QueuedDispatch {
     previous: Option<oneshot::Receiver<()>>,
@@ -482,7 +486,7 @@ struct QueuedDispatch {
 }
 
 impl QueuedDispatch {
-    /// Wait until every earlier reservation of the agent is over.
+    /// Wait until every earlier reservation of the queue is over.
     async fn wait(mut self) -> Option<RunningDispatch> {
         // `previous` stays in place while awaited: if this future is dropped half-way,
         // `Drop` still sees it and keeps the place until the earlier dispatches finish.
@@ -511,10 +515,10 @@ impl Drop for QueuedDispatch {
     }
 }
 
-/// The agent's running dispatch; dropping it hands the agent to the next reservation.
+/// The queue's running dispatch; dropping it hands the queue to the next reservation.
 struct RunningDispatch {
     queues: Arc<AgentDispatchQueues>,
-    agent: AgentPackageName,
+    queue: QueueKey,
     id: u64,
     _finished: oneshot::Sender<()>,
 }
@@ -522,8 +526,8 @@ struct RunningDispatch {
 impl Drop for RunningDispatch {
     fn drop(&mut self) {
         let mut tails = self.queues.tails();
-        if tails.get(&self.agent).is_some_and(|(id, _)| *id == self.id) {
-            tails.remove(&self.agent);
+        if tails.get(&self.queue).is_some_and(|(id, _)| *id == self.id) {
+            tails.remove(&self.queue);
         }
     }
 }

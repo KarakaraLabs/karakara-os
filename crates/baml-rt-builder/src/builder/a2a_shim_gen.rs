@@ -27,26 +27,21 @@ impl fmt::Display for GencoRenderError {
 
 impl std::error::Error for GencoRenderError {}
 
-/// Generates the A2A runtime shim (IIFE) that provides session(), __chat_yield,
-/// and __chat_register on globalThis. Emit and message-text logic are internal to the DSL.
+/// Generates the A2A runtime shim (IIFE) that provides session(), dispatch() and
+/// __chat_register on globalThis, and extends the host invocation object every
+/// entrypoint receives. Emit and message-text logic are internal to the DSL.
 pub fn render_a2a_shim() -> Result<String> {
     let shim_js = r#"
 /**
  * A2A runtime shim (library code). Prepended to agent dist/index.js.
- * Public surface: session(message) and __chat_register. Host sets __chat_yield for stream requests.
+ * Public surface: session(message, host), dispatch(request, host) and __chat_register.
+ * The host calls every entrypoint with an invocation object (`host`); all host calls go
+ * through it, so they belong to that invocation however invocations interleave.
  * Session lifecycle: run(fn) executes fn(); { message: string | StructuredReply | wire parts } -> emit message + completed; { error } or throw -> emit failed.
  * Await-input rail: emit.awaitInput(prompt) emits INPUT_REQUIRED, suspends, and resumes on next message with same task/context.
  * Defaults: missing text part yields ""; rejected promise is treated as { error: err.message }.
  */
 (function () {
-  var __chat_yield_host = globalThis.__chat_yield;
-  globalThis.__chat_yield = function (chunk) {
-    if (typeof __chat_yield_host !== "function") {
-      throw new Error("__chat_yield host sink is not installed");
-    }
-    __chat_yield_host(chunk);
-  };
-
   function newMessage(content) {
     if (content !== null && typeof content === 'object' && Array.isArray(content.parts)) {
       return content;
@@ -92,43 +87,63 @@ pub fn render_a2a_shim() -> Result<String> {
     return content;
   }
 
-  function notifyHandlerResult(kind) {
-    if (typeof globalThis.__baml_chat_handler_result_host === 'function') {
-      try {
-        globalThis.__baml_chat_handler_result_host(kind);
-      } catch (e) {}
+  function requireHost(host, caller) {
+    if (host == null || typeof host !== 'object' || typeof host.__inv !== 'string') {
+      throw new Error(caller + ' requires the host invocation object passed to the entrypoint');
     }
+    return host;
   }
 
-  function emitMessage(content) {
-    var msg = newMessage(normalizeEmitPayload(content));
-    globalThis.__chat_yield({ message: msg, task: { status: { state: "TASK_STATE_WORKING", message: msg } } });
-  }
-
-  function emitCompleted() {
-    globalThis.__chat_yield({ task: { status: { state: "TASK_STATE_COMPLETED" } } });
-  }
-
-  function emitFailed(message, retryable) {
-    if (retryable === undefined) retryable = false;
-    var msg = newMessage(message);
-    globalThis.__chat_yield({ task: { status: { state: "TASK_STATE_FAILED", message: msg } } });
-  }
-
-  function emitStatusChanged(to) {
-    globalThis.__chat_yield({ statusUpdate: { status: { state: to } } });
-  }
-
-  function emitInputRequired(prompt) {
-    var status = { state: "TASK_STATE_INPUT_REQUIRED" };
-    if (typeof prompt === 'string' && prompt.length > 0) {
-      status.message = newMessage(prompt);
+  // Emit functions for one invocation: every chunk goes to that invocation's stream.
+  function makeSink(host) {
+    function notifyHandlerResult(kind) {
+      if (typeof globalThis.__baml_chat_handler_result_host === 'function') {
+        try {
+          globalThis.__baml_chat_handler_result_host(host.__inv, kind);
+        } catch (e) {}
+      }
     }
-    globalThis.__chat_yield({ statusUpdate: { status: status } });
-  }
 
-  function emitArtifact(artifact, append, lastChunk) {
-    globalThis.__chat_yield({ artifactUpdate: { artifact: artifact, append: !!append, lastChunk: !!lastChunk } });
+    function emitMessage(content) {
+      var msg = newMessage(normalizeEmitPayload(content));
+      host.yield({ message: msg, task: { status: { state: "TASK_STATE_WORKING", message: msg } } });
+    }
+
+    function emitCompleted() {
+      host.yield({ task: { status: { state: "TASK_STATE_COMPLETED" } } });
+    }
+
+    function emitFailed(message, retryable) {
+      if (retryable === undefined) retryable = false;
+      var msg = newMessage(message);
+      host.yield({ task: { status: { state: "TASK_STATE_FAILED", message: msg } } });
+    }
+
+    function emitStatusChanged(to) {
+      host.yield({ statusUpdate: { status: { state: to } } });
+    }
+
+    function emitInputRequired(prompt) {
+      var status = { state: "TASK_STATE_INPUT_REQUIRED" };
+      if (typeof prompt === 'string' && prompt.length > 0) {
+        status.message = newMessage(prompt);
+      }
+      host.yield({ statusUpdate: { status: status } });
+    }
+
+    function emitArtifact(artifact, append, lastChunk) {
+      host.yield({ artifactUpdate: { artifact: artifact, append: !!append, lastChunk: !!lastChunk } });
+    }
+
+    return {
+      notifyHandlerResult: notifyHandlerResult,
+      emitMessage: emitMessage,
+      emitCompleted: emitCompleted,
+      emitFailed: emitFailed,
+      emitStatusChanged: emitStatusChanged,
+      emitInputRequired: emitInputRequired,
+      emitArtifact: emitArtifact
+    };
   }
 
   function sessionKeys(message) {
@@ -162,7 +177,15 @@ pub fn render_a2a_shim() -> Result<String> {
     return Object.assign({}, message, { text: function () { return messageText(message); } });
   }
 
-  function session(message) {
+  function session(message, host) {
+    var sink = makeSink(requireHost(host, 'session(message, host)'));
+    var notifyHandlerResult = sink.notifyHandlerResult;
+    var emitMessage = sink.emitMessage;
+    var emitCompleted = sink.emitCompleted;
+    var emitFailed = sink.emitFailed;
+    var emitStatusChanged = sink.emitStatusChanged;
+    var emitInputRequired = sink.emitInputRequired;
+    var emitArtifact = sink.emitArtifact;
     var keys = sessionKeys(message);
     var routedToPendingInput = false;
     for (var i = 0; i < keys.length; i++) {
@@ -279,7 +302,7 @@ pub fn render_a2a_shim() -> Result<String> {
    * Do not use this payload as the provenance copy of the user-visible reply — return
    * StructuredReply (or equivalent) from the chat handler as SessionResult.message.
    */
-  async function runGeneratedStepExecutor(stepExecutor, args, options) {
+  async function runGeneratedStepExecutor(host, stepExecutor, args, options) {
     if (typeof globalThis.__run_step_executor !== "function") {
       throw new Error("__run_step_executor host helper is not registered");
     }
@@ -287,7 +310,7 @@ pub fn render_a2a_shim() -> Result<String> {
     var baseOptions = (options != null && typeof options === "object") ? options : null;
     var invoke = async function (opts) {
       var optionsJson = opts != null ? JSON.stringify(opts) : null;
-      var resultJson = await globalThis.__run_step_executor(String(stepExecutor), argsJson, optionsJson);
+      var resultJson = await globalThis.__run_step_executor(host.__inv, String(stepExecutor), argsJson, optionsJson);
       var parsed = JSON.parse(resultJson);
       if (parsed == null || typeof parsed !== "object" || typeof parsed.outcome !== "string") {
         throw new Error("runGeneratedStepExecutor: host returned invalid step executor envelope");
@@ -318,7 +341,6 @@ pub fn render_a2a_shim() -> Result<String> {
     }
     return envelope;
   }
-  globalThis.runGeneratedStepExecutor = runGeneratedStepExecutor;
 
   function assertNonEmptyString(value, field) {
     if (typeof value !== "string" || value.trim().length === 0) {
@@ -326,12 +348,12 @@ pub fn render_a2a_shim() -> Result<String> {
     }
   }
 
-  async function openA2aExecutionSession(_token) {
+  async function openA2aExecutionSession(host) {
     if (typeof globalThis.__execution_session_invoke !== "function") {
       throw new Error("__execution_session_invoke host helper is not registered");
     }
     var invokeExecutionSession = async function(payload) {
-      var encoded = await globalThis.__execution_session_invoke(JSON.stringify(payload));
+      var encoded = await globalThis.__execution_session_invoke(host.__inv, JSON.stringify(payload));
       return JSON.parse(encoded);
     };
     var opened = await invokeExecutionSession({
@@ -391,20 +413,30 @@ pub fn render_a2a_shim() -> Result<String> {
         });
       }
     };
-    var currentRunSessions = globalThis.__a2a_current_execution_sessions;
-    if (Array.isArray(currentRunSessions)) {
-      currentRunSessions.push(api);
-    }
+    host.__executionSessions.push(api);
     return api;
   }
-  globalThis.openA2aExecutionSession = openA2aExecutionSession;
+
+  // Every invocation object the host builds also carries the execution-session and
+  // step-executor calls, bound to that invocation like the rest of its surface.
+  var baseHostInvocation = globalThis.__host_invocation;
+  globalThis.__host_invocation = function (inv) {
+    var host = baseHostInvocation(inv);
+    host.__executionSessions = [];
+    host.openA2aExecutionSession = function () {
+      return openA2aExecutionSession(host);
+    };
+    host.runGeneratedStepExecutor = function (stepExecutor, args, options) {
+      return runGeneratedStepExecutor(host, stepExecutor, args, options);
+    };
+    return host;
+  };
 
   function __chat_register(agent) {
     if (agent.run != null && typeof agent.run === 'function') {
-      globalThis.onChatMessage = async function (message) {
-        var s = session(message);
-        var executionSessions = [];
-        globalThis.__a2a_current_execution_sessions = executionSessions;
+      globalThis.onChatMessage = async function (message, host) {
+        var s = session(message, host);
+        var executionSessions = host.__executionSessions;
         var abortExecutionSessions = function(reason) {
           var tasks = [];
           for (var i = 0; i < executionSessions.length; i++) {
@@ -416,42 +448,20 @@ pub fn render_a2a_shim() -> Result<String> {
           if (tasks.length === 0) return Promise.resolve();
           return Promise.all(tasks).then(function() {});
         };
-        var prevMessageId = globalThis.__a2a_current_message_id;
-        try {
-          if (message != null && typeof message === "object") {
-            var mid = message.message_id != null ? message.message_id : message.messageId;
-            if (mid != null && String(mid).trim().length > 0) {
-              globalThis.__a2a_current_message_id = String(mid);
-            } else {
-              delete globalThis.__a2a_current_message_id;
-            }
-          } else {
-            delete globalThis.__a2a_current_message_id;
-          }
-          s.onFailed(function(err) {
-            var reason = (typeof err === "string" && err.trim().length > 0) ? err : "chat run failed";
-            return abortExecutionSessions("runtime enforced abort: " + reason);
-          });
-          await s.run(function (emit) {
-            return agent.run({ text: s.text() || '', message: message, emit: emit });
-          });
-        } finally {
-          if (typeof prevMessageId === "undefined") {
-            delete globalThis.__a2a_current_message_id;
-          } else {
-            globalThis.__a2a_current_message_id = prevMessageId;
-          }
-          if (globalThis.__a2a_current_execution_sessions === executionSessions) {
-            delete globalThis.__a2a_current_execution_sessions;
-          }
-        }
+        s.onFailed(function(err) {
+          var reason = (typeof err === "string" && err.trim().length > 0) ? err : "chat run failed";
+          return abortExecutionSessions("runtime enforced abort: " + reason);
+        });
+        await s.run(function (emit) {
+          return agent.run(Object.assign({}, host, { text: s.text() || '', message: message, emit: emit }));
+        });
       };
     } else if (agent.onChatMessage != null) {
       globalThis.onChatMessage = agent.onChatMessage;
     }
     if (agent.onDispatch != null && typeof agent.onDispatch === 'function') {
-      globalThis.onDispatch = function(request) {
-        return dispatch(request).run(function(ctx) {
+      globalThis.onDispatch = function(request, host) {
+        return dispatch(request, host).run(function(ctx) {
           return agent.onDispatch(ctx);
         });
       };
@@ -478,8 +488,8 @@ pub fn render_a2a_shim() -> Result<String> {
     return batch;
   }
 
-  function buildDispatchRunContext(request, batch) {
-    return {
+  function buildDispatchRunContext(request, batch, host) {
+    return Object.assign({}, host, {
       request: request,
       contextId: request.context_id != null ? String(request.context_id) : undefined,
       taskId: request.task_id != null ? String(request.task_id) : undefined,
@@ -498,22 +508,28 @@ pub fn render_a2a_shim() -> Result<String> {
         if (!Array.isArray(records) || records.length === 0) {
           return Promise.reject(new Error('withTask records must be a non-empty array'));
         }
-        return globalThis.__dispatch_enter_unit_task(unitKey, JSON.stringify(records))
-          .then(function(unitCtxRaw) {
-            var unitCtx = typeof unitCtxRaw === 'string' ? JSON.parse(unitCtxRaw) : unitCtxRaw;
-            return Promise.resolve(fn(unitCtx)).finally(function() {
-              return globalThis.__dispatch_exit_unit_task();
+        return globalThis.__dispatch_enter_unit_task(host.__inv, unitKey, JSON.stringify(records))
+          .then(function(unitRaw) {
+            var unit = typeof unitRaw === 'string' ? JSON.parse(unitRaw) : unitRaw;
+            // The unit is its own invocation: host calls made through unitCtx belong to
+            // the unit's Task, whatever else is running.
+            var unitHost = globalThis.__host_invocation(unit.inv);
+            delete unit.inv;
+            var unitCtx = Object.assign({}, unitHost, unit);
+            return Promise.resolve().then(function() { return fn(unitCtx); }).finally(function() {
+              return globalThis.__dispatch_exit_unit_task(unitHost.__inv);
             });
           });
       }
-    };
+    });
   }
 
-  function dispatch(request) {
+  function dispatch(request, host) {
+    requireHost(host, 'dispatch(request, host)');
     return {
       run: function(fn) {
         var batch = parseHostSourceRecordsBatch(request);
-        var ctx = buildDispatchRunContext(request, batch);
+        var ctx = buildDispatchRunContext(request, batch, host);
         return Promise.resolve(fn(ctx));
       }
     };

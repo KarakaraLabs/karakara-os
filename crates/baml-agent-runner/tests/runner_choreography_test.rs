@@ -224,6 +224,43 @@ async fn enforce_karakara_gate(client: &reqwest::Client, base_url: &str) {
     );
 }
 
+/// Send one chat message to `agent_package` and return the message texts of its turn.
+async fn send_chat(
+    client: &reqwest::Client,
+    base_url: &str,
+    agent_package: &str,
+    context_id: &ContextId,
+    message_id: &str,
+    text: &str,
+) -> Vec<String> {
+    let task_id = TaskId::for_live_stream(
+        context_id,
+        &MessageId::from_external(ExternalId::new(message_id.to_string())),
+    );
+    let request = send_stream_request_with_task(
+        message_id,
+        text,
+        &format!("corr-1735720000000-{}", message_id.len()),
+        Some(context_id.clone()),
+        Some(task_id),
+    );
+    let response = client
+        .post(format!("{base_url}/agents/{agent_package}/a2a"))
+        .json(&request)
+        .send()
+        .await
+        .expect("POST agent a2a");
+    let status = response.status();
+    let body = response.text().await.unwrap_or_default();
+    assert!(
+        status.is_success(),
+        "{agent_package} a2a failed: {status} {body}"
+    );
+    let responses =
+        baml_rt_core::parse_a2a_sse_json_rpc_chunks(&body).expect("valid A2A SSE response");
+    message_texts_from_chunks(&chunks_from_responses(&responses))
+}
+
 /// Send one command (`emit ...` or `discover ...`) to the emitter fixture; returns its reply.
 async fn send_to_emitter(
     client: &reqwest::Client,
@@ -232,37 +269,16 @@ async fn send_to_emitter(
     message_id: &str,
     command: &str,
 ) -> String {
-    let task_id = TaskId::for_live_stream(
-        context_id,
-        &MessageId::from_external(ExternalId::new(message_id.to_string())),
-    );
-    let request = send_stream_request_with_task(
-        message_id,
-        command,
-        &format!("corr-1735720000000-{}", message_id.len()),
-        Some(context_id.clone()),
-        Some(task_id),
-    );
-    let response = client
-        .post(format!("{base_url}/agents/{EMITTER}/a2a"))
-        .json(&request)
-        .send()
-        .await
-        .expect("POST emitter a2a");
-    let status = response.status();
-    let text = response.text().await.unwrap_or_default();
-    assert!(status.is_success(), "emitter a2a failed: {status} {text}");
-    let responses =
-        baml_rt_core::parse_a2a_sse_json_rpc_chunks(&text).expect("valid A2A SSE response");
-    let texts = message_texts_from_chunks(&chunks_from_responses(&responses));
+    let texts = send_chat(client, base_url, EMITTER, context_id, message_id, command).await;
     texts
-        .into_iter()
+        .iter()
+        .cloned()
         .find(|text| {
             ["emitted ", "emit failed", "discovered ", "discover failed"]
                 .iter()
                 .any(|prefix| text.starts_with(prefix))
         })
-        .unwrap_or_else(|| panic!("emitter reply missing from stream: {responses:?}"))
+        .unwrap_or_else(|| panic!("emitter reply missing from stream: {texts:?}"))
 }
 
 fn emitted_event_id(reply: &str) -> &str {
@@ -569,8 +585,9 @@ async fn slow_subscriber_does_not_hold_back_another_subscriber() {
     )
     .await;
 
-    // A second subscriber arrives, then a second event is emitted while the first
-    // dispatch is still open. The busy subscriber queues it; the new one runs it now.
+    // A second subscriber arrives, then a second event is emitted in another Context
+    // while the first dispatch is still open. Both subscribers run it now: the busy one
+    // takes it alongside the dispatch it already has open.
     publish_and_deploy_fixture(&client, &runner.base_url, &flaky_pkg).await;
     let fast_context = ContextId::new(741, 2);
     let fast_reply = send_to_emitter(
@@ -587,24 +604,49 @@ async fn slow_subscriber_does_not_hold_back_another_subscriber() {
         &runner,
         &fast_context,
         Duration::from_secs(e2e_secs_ci_or_local(20, 8)),
-        "the second event to reach the idle subscriber while the first dispatch is open",
-        |history| !dispatch_windows(history, FLAKY_SUBSCRIBER, "fast").is_empty(),
+        "the second event to be completed by both subscribers while the first dispatch is open",
+        |history| {
+            [FLAKY_SUBSCRIBER, SUBSCRIBER]
+                .iter()
+                .all(|agent| !dispatch_windows(history, agent, "fast").is_empty())
+        },
     )
     .await;
     assert!(
-        subscriber_receipts(&fast_history, "fast").is_empty(),
-        "the busy subscriber runs one dispatch at a time: {fast_history}"
+        subscriber_receipts(&fast_history, "slow").is_empty(),
+        "the open dispatch records nothing in the other Context: {fast_history}"
+    );
+
+    // A chat turn with the busy subscriber, in a third Context, also runs alongside the
+    // open dispatch and records its tool call in its own Context.
+    let chat_context = ContextId::new(741, 3);
+    send_chat(
+        &client,
+        &runner.base_url,
+        SUBSCRIBER,
+        &chat_context,
+        "choreography-chat-1",
+        "hello",
+    )
+    .await;
+    let chat_marks =
+        |history: &Value| fixture_marks(history, "system/discover_tools", "chat", "hello");
+    let chat_history = conversation_history(&client, &runner.base_url, &chat_context).await;
+    assert_eq!(
+        chat_marks(&chat_history).len(),
+        1,
+        "the chat turn records its tool call in its own Context: {chat_history}"
     );
 
     let slow_history = conversation_history(&client, &runner.base_url, &slow_context).await;
     assert!(
         subscriber_dispatches_accepted(&slow_history).is_empty(),
-        "the slow dispatch must still be running when the second event completed: \
-         {slow_history}"
+        "the slow dispatch must still be running when the second event and the chat turn \
+         completed: {slow_history}"
     );
 
-    // The slow dispatch finishes on its own and was delivered exactly once; the queued
-    // event then reaches the subscriber that was busy.
+    // The slow dispatch finishes on its own, was delivered exactly once, and recorded
+    // every one of its tool calls in its own Context.
     let slow_history = wait_for_history(
         &client,
         &runner,
@@ -615,15 +657,13 @@ async fn slow_subscriber_does_not_hold_back_another_subscriber() {
     )
     .await;
     assert_eq!(subscriber_receipts(&slow_history, "slow").len(), 1);
-    wait_for_history(
-        &client,
-        &runner,
-        &fast_context,
-        delivery_timeout(),
-        "the queued event to reach the subscriber once it is free",
-        |history| !subscriber_receipts(history, "fast").is_empty(),
-    )
-    .await;
+    assert!(
+        subscriber_receipts(&slow_history, "fast").is_empty()
+            && dispatch_windows(&slow_history, SUBSCRIBER, "fast").is_empty()
+            && chat_marks(&slow_history).is_empty(),
+        "the overlapping dispatch and chat turn record nothing in the slow Context: \
+         {slow_history}"
+    );
 }
 
 #[tokio::test]
@@ -1187,7 +1227,7 @@ async fn event_fans_out_concurrently_and_never_back_to_its_emitter() {
 }
 
 #[tokio::test]
-async fn one_dispatch_at_a_time_per_subscriber_in_emit_order() {
+async fn one_dispatch_at_a_time_per_context_and_subscriber_in_emit_order() {
     let _permit = e2e_serial_gate().acquire().await.expect("acquire e2e gate");
     let fixtures = build_fixtures().await;
     let dirs = RunnerDirs::new();
@@ -1196,8 +1236,8 @@ async fn one_dispatch_at_a_time_per_subscriber_in_emit_order() {
     deploy_fixtures(&client, &runner.base_url, &fixtures).await;
 
     // Three events for the same subscriber, emitted back to back: two in one Context
-    // and one in another. The first is still running when the other two arrive, and
-    // the Context makes no difference to the queue.
+    // and one in another. The first is still running when the other two arrive: the
+    // one in its Context waits for it, the one in the other Context runs alongside it.
     let shared_context = ContextId::new(750, 1);
     let other_context = ContextId::new(750, 2);
     for (context_id, message_id, command) in [
@@ -1244,13 +1284,21 @@ async fn one_dispatch_at_a_time_per_subscriber_in_emit_order() {
     let elsewhere = dispatch_window(&other_history, SUBSCRIBER, "elsewhere");
     assert!(
         first.ended_ms <= second.started_ms,
-        "a subscriber runs one dispatch at a time, in emit order: \
+        "a subscriber runs the events of one Context one at a time, in emit order: \
          first={first:?} second={second:?}"
     );
     assert!(
-        second.ended_ms <= elsewhere.started_ms,
-        "an event for another Context queues behind the same subscriber's earlier ones: \
-         second={second:?} elsewhere={elsewhere:?}"
+        elsewhere.overlaps(first),
+        "an event for another Context runs in the same subscriber at the same time: \
+         first={first:?} elsewhere={elsewhere:?}"
+    );
+    assert!(
+        dispatch_windows(&shared_history, SUBSCRIBER, "elsewhere").is_empty()
+            && subscriber_receipts(&shared_history, "elsewhere").is_empty()
+            && subscriber_receipts(&other_history, "first").is_empty()
+            && subscriber_receipts(&other_history, "second").is_empty(),
+        "overlapping dispatches record their tool calls in their own Context: \
+         shared={shared_history} other={other_history}"
     );
 }
 

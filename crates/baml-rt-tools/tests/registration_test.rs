@@ -430,7 +430,7 @@ async fn test_register_js_tool() {
         .register_js_tool(
             "js/greet",
             r#"
-        async function(args) {
+        async function(args, host) {
             return { greeting: `Hello, ${args.name}!` };
         }
     "#,
@@ -449,7 +449,7 @@ async fn test_register_js_tool() {
     let _js_code = r#"
         (async () => {
             try {
-                const result = await invokeTool("js/greet", { name: "World" });
+                const result = await host.invokeTool("js/greet", { name: "World" });
                 return JSON.stringify({
                     success: true,
                     greeting: result.greeting
@@ -471,7 +471,7 @@ async fn test_register_js_tool() {
 
     let check_code = r#"
         (() => JSON.stringify({
-            isAsync: typeof invokeTool === 'function'
+            isAsync: typeof globalThis.__host_invocation("probe").invokeTool === 'function'
         }))()
     "#;
 
@@ -497,7 +497,7 @@ async fn test_register_js_tool_with_complex_logic() {
 
     // Register a more complex JavaScript tool
     bridge.register_js_tool("js/calculate", r#"
-        async function(args) {
+        async function(args, host) {
             try {
                 // Simple calculator using eval (for testing only - would use safer parser in production)
                 const result = Function('"use strict"; return (' + args.expression + ')')();

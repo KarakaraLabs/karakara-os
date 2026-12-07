@@ -140,7 +140,7 @@ fn mixed_origin_typescript_authority() {
             "`{tool}` must appear in the input, output, and open-input maps"
         );
     }
-    assert_eq!(rendered.matches("function openToolSession").count(), 1);
+    assert_eq!(rendered.matches("  openToolSession<").count(), 1);
 
     // Graph DTOs survive for typed external and typed MCP tools; opaque schemas use JsonValue.
     for symbol in ["ExternalEchoInput", "McpTypedInput", "McpTypedOutput"] {

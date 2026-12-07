@@ -21,12 +21,12 @@ use test_support::common::send_stream_request;
 
 fn js_yield_n_chunks() -> String {
     r#"
-    globalThis.onChatMessage = async function(message) {
+    globalThis.onChatMessage = async function(message, host) {
         const text = message?.parts?.[0]?.text || "";
         const match = /^count:(\d+)$/.exec(text.trim());
         const n = match ? Math.min(parseInt(match[1], 10), 50) : 1;
         for (let i = 0; i < n; i++) {
-            __chat_yield({
+            host.yield({
                 index: i,
                 total: n,
                 task: {

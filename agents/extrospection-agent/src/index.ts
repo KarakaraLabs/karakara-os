@@ -202,9 +202,7 @@ __chat_register({
       intent = fallbackIntentFromOpenInput(userText);
     }
 
-    const executionSession = typeof openA2aExecutionSession === "function"
-      ? await openA2aExecutionSession("extrospection-" + Date.now().toString())
-      : null;
+    const executionSession = await ctx.openA2aExecutionSession();
     const messageId = executionMessageId(ctx.message);
     let executable: {
       startStep?: (stepId: string) => Promise<unknown>;
@@ -255,7 +253,7 @@ __chat_register({
         await executable.startStep?.("step-extrospection-query");
       }
 
-      const extrospectionRun = await runGeneratedStepExecutor(
+      const extrospectionRun = await ctx.runGeneratedStepExecutor(
         "BuildExtrospectionPlan",
         {
           intent,

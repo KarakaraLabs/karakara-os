@@ -123,8 +123,8 @@ async fn on_dispatch_tool_session_materializes_tool_calls_in_provenance() {
     bridge
         .eval_sync(
             r#"
-            globalThis.onDispatch = async function(_request) {
-                const session = await openToolSession("test/scope_echo");
+            globalThis.onDispatch = async function(_request, host) {
+                const session = await host.openToolSession("test/scope_echo");
                 await session.send({
                     context_id: globalThis.__bamlScope?.context_id ?? null,
                     message_id: globalThis.__bamlScope?.message_id ?? null,

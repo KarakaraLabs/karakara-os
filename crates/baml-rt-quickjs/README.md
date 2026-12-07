@@ -55,6 +55,12 @@ strict stream/session routing, and resumable A2A stream handling.
 ### Context and Attribution
 
 - Host-only context authority; no JS global mutable state for attribution.
+- Scope is per invocation: the host mints an unguessable handle for every chat
+  turn, dispatch, `withTask` unit and scoped eval, and every scope-resolving
+  native takes it as its first argument. JS reaches the host only through the
+  invocation object built by `__host_invocation(handle)`, which the host passes
+  to each entrypoint. Interleaved invocations of one agent therefore keep their
+  own Context and Task; an unknown or exited handle is an error.
 - No fallback routing from ambient mutable state.
 - Missing/invalid routing metadata is handled deterministically; no heuristic
   reroute.
@@ -66,7 +72,8 @@ strict stream/session routing, and resumable A2A stream handling.
 - Per-session chunk isolation by `StreamSessionId`.
 - Bounded collector loop and single terminalization.
 - No global JS helper mutation on stream finalization.
-- Stream routing is host-authoritative (`__session` + host session map).
+- Stream routing is host-authoritative: `host.yield` names its invocation, and
+  the invocation's frame carries its `StreamSessionId`.
 
 ### Liveness and Deadlock Discipline
 
@@ -77,7 +84,7 @@ strict stream/session routing, and resumable A2A stream handling.
 
 ## A2A Shim Resume Semantics
 
-- Shim registers `session(message)` and `__chat_register(...)`.
+- Shim registers `session(message, host)` and `__chat_register(...)`.
 - `awaitInput(prompt)` stores pending resolver aliases for both task and context
   session identities, so resume turn routing remains stable.
 - Resume message resolves pending input for the same logical session, then
@@ -87,7 +94,8 @@ strict stream/session routing, and resumable A2A stream handling.
 
 - Host tools are invoked from BAML via `ToolSessionPlan` FSM steps.
 - Runtime executes tool session FSM in Rust and returns final result to JS.
-- JS tools remain callable via `invokeTool`.
+- JS tools remain callable via `host.invokeTool` and receive the calling
+  invocation as their second argument.
 
 ## QuickJS Config Tuning
 

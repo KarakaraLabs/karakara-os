@@ -3,10 +3,13 @@ import type {
   ChatMessage,
   DiscoverAgentsOpenInput,
   DiscoverAgentsSendInput,
+  HostInvocation,
   RunContext,
   SessionEmitter,
   SessionResult,
+  ToolInput,
   ToolName,
+  ToolOutput,
   ToolSession,
 } from "./baml-runtime";
 
@@ -40,7 +43,7 @@ type CoordinatorGoal = {
   due_date?: string | null;
 };
 
-type SessionHandle<T extends ToolName> = Awaited<ReturnType<typeof openToolSession<T>>>;
+type SessionHandle<T extends ToolName> = ToolSession<ToolInput<T>, ToolOutput<T>>;
 
 type RouteTarget = {
   agent_package: string;
@@ -582,12 +585,13 @@ async function drainToolSession<I, O>(
 // ---------------------------------------------------------------------------
 
 async function runDiscoverAgentsSession(
+  host: HostInvocation,
   openInput: DiscoverAgentsOpenInput,
   sendInput: DiscoverAgentsSendInput,
 ): Promise<unknown> {
   let sessionHandle: SessionHandle<"system/discover_agents"> | null = null;
   try {
-    sessionHandle = await openToolSession("system/discover_agents", openInput);
+    sessionHandle = await host.openToolSession("system/discover_agents", openInput);
     await sessionHandle.send(sendInput);
     const drained = await drainToolSession(sessionHandle, MAX_SINGLE_SEND_CONTINUE_STEPS);
     if (drained.hitStepLimit) {
@@ -615,8 +619,9 @@ async function runDiscoverAgentsSession(
   }
 }
 
-async function discoverAgents(userText: string): Promise<DiscoveredAgent[]> {
+async function discoverAgents(host: HostInvocation, userText: string): Promise<DiscoveredAgent[]> {
   const response = await runDiscoverAgentsSession(
+    host,
     { reason: "Discover available specialist agents for coordinator routing" },
     { query: userText, limit: 100, offset: 0 },
   );
@@ -624,10 +629,10 @@ async function discoverAgents(userText: string): Promise<DiscoveredAgent[]> {
   return parsed?.agents || [];
 }
 
-async function delegateToAgent(target: RouteTarget, prompt: string): Promise<string[]> {
+async function delegateToAgent(host: HostInvocation, target: RouteTarget, prompt: string): Promise<string[]> {
   let sessionHandle: SessionHandle<"system/internal_a2a"> | null = null;
   try {
-    sessionHandle = await openToolSession(INTERNAL_A2A_TOOL_NAME, {
+    sessionHandle = await host.openToolSession(INTERNAL_A2A_TOOL_NAME, {
       target,
     });
     await sessionHandle.send({ parts: [{ text: prompt }] });
@@ -809,12 +814,13 @@ function renderCoordinatorAnswer(answer: CoordinatorAnswer): string {
 // ---------------------------------------------------------------------------
 
 async function collectEvidence(
+  host: HostInvocation,
   delegationPrompt: string,
   target: RouteTarget,
 ): Promise<string[]> {
   let chunkTexts: string[];
   try {
-    chunkTexts = await delegateToAgent(target, delegationPrompt);
+    chunkTexts = await delegateToAgent(host, target, delegationPrompt);
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
     return [`Delegation error: ${reason}`];
@@ -831,12 +837,13 @@ async function collectEvidence(
 // ---------------------------------------------------------------------------
 
 async function synthesize(
+  host: HostInvocation,
   userText: string,
   transcript: string,
 ): Promise<string> {
   let synthesizedRaw: unknown;
   try {
-    synthesizedRaw = await SynthesizeCoordinatorResponse({
+    synthesizedRaw = await host.baml.SynthesizeCoordinatorResponse({
       user_message: userText,
       delegated_transcript: transcript,
     });
@@ -1091,6 +1098,7 @@ function expandForeachNodeInPlan(
 }
 
 async function executeWorkflowNode(
+  host: HostInvocation,
   node: WorkflowNode,
   artifacts: Map<string, NodeArtifact>,
 ): Promise<NodeArtifact> {
@@ -1109,7 +1117,7 @@ async function executeWorkflowNode(
       }
 
       const prompt = interpolateTemplate(node.prompt_template, artifacts);
-      const snippets = await collectEvidence(prompt, node.target);
+      const snippets = await collectEvidence(host, prompt, node.target);
       const joined = normalizeText(snippets.join("\n\n---\n\n"));
       if (!joined) {
         return {
@@ -1211,6 +1219,7 @@ async function executeWorkflowNode(
 }
 
 async function executeWave(
+  host: HostInvocation,
   wave: WorkflowNode[],
   artifacts: Map<string, NodeArtifact>,
   emit?: SessionEmitter,
@@ -1224,7 +1233,7 @@ async function executeWave(
       );
     }
     const settled = await Promise.allSettled(
-      batch.map((node) => executeWorkflowNode(node, artifacts)),
+      batch.map((node) => executeWorkflowNode(host, node, artifacts)),
     );
     for (let j = 0; j < settled.length; j++) {
       const outcome = settled[j];
@@ -1430,6 +1439,7 @@ function renderWorkflowExecutionNotes(summary: WorkflowExecutionSummary): string
 }
 
 async function executeWorkflowPlanPhase3(
+  host: HostInvocation,
   plan: WorkflowPlan,
   userText: string,
   emit?: SessionEmitter,
@@ -1484,7 +1494,7 @@ async function executeWorkflowPlanPhase3(
         };
       }
 
-      const results = await executeWave(ready, artifacts, emit);
+      const results = await executeWave(host, ready, artifacts, emit);
       for (const result of results) {
         artifacts.set(result.node_id, result);
       }
@@ -1528,7 +1538,7 @@ async function executeWorkflowPlanPhase3(
           userText,
           finalNode.synthesis_template,
         );
-        const base = await synthesize(synthesisUserMessage, transcript);
+        const base = await synthesize(host, synthesisUserMessage, transcript);
         return { kind: "final", result: appendExecutionNotes(base) };
       }
     }
@@ -1562,7 +1572,7 @@ async function executeWorkflowPlanPhase3(
       ),
     };
   }
-  const base = await synthesize(userText, transcript);
+  const base = await synthesize(host, userText, transcript);
   return { kind: "final", result: appendExecutionNotes(base) };
 }
 
@@ -1578,7 +1588,7 @@ async function runWorkflowCoordinator(ctx: RunContext): Promise<SessionResult> {
   let agents: DiscoveredAgent[];
   try {
     ctx.emit.message("Discovering available specialist agents...");
-    agents = await discoverAgents(baseUserText);
+    agents = await discoverAgents(ctx, baseUserText);
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
     return { message: `Agent discovery failed: ${reason}` };
@@ -1612,7 +1622,7 @@ async function runWorkflowCoordinator(ctx: RunContext): Promise<SessionResult> {
       };
     }
 
-    const outcome = await executeWorkflowPlanPhase3(plan, effectiveUserText, ctx.emit);
+    const outcome = await executeWorkflowPlanPhase3(ctx, plan, effectiveUserText, ctx.emit);
     if (outcome.kind === "final") {
       return outcome.result;
     }

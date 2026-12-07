@@ -19,7 +19,12 @@
  * The host must never dispatch those back to their emitter. `onDispatch` accepts, so
  * a self-delivery that did happen shows up as an accepted host dispatch to this agent.
  */
-import type { DispatchRunContext, HostDispatchAck, SessionResult } from "./baml-runtime";
+import type {
+  DispatchRunContext,
+  HostDispatchAck,
+  HostInvocation,
+  SessionResult,
+} from "./baml-runtime";
 
 type EmitCommand = {
   schemaVersion: string;
@@ -64,10 +69,11 @@ function parseEmitCommand(text: string): EmitCommand | null {
 
 /** Send one input to a one-request host tool and return its terminal output. */
 async function callHostTool<Output>(
+  host: HostInvocation,
   toolName: "system/emit_event" | "system/discover_agents",
   input: Record<string, unknown>,
 ): Promise<Output> {
-  const session = await openToolSession(toolName);
+  const session = await host.openToolSession(toolName);
   try {
     await session.send(input as never);
     for (let step = 0; step < 8; step += 1) {
@@ -93,7 +99,7 @@ async function callHostTool<Output>(
   }
 }
 
-async function emitEvent(command: EmitCommand): Promise<string> {
+async function emitEvent(host: HostInvocation, command: EmitCommand): Promise<string> {
   const payload: Record<string, unknown> = { token: command.token, holdMs: command.holdMs };
   if (command.rejectUntilMs !== undefined) payload.rejectUntilMs = command.rejectUntilMs;
   if (command.failUntilMs !== undefined) payload.failUntilMs = command.failUntilMs;
@@ -101,6 +107,7 @@ async function emitEvent(command: EmitCommand): Promise<string> {
   if (command.topic !== undefined) input.topic = command.topic;
   if (command.dedupeKey !== undefined) input.dedupeKey = command.dedupeKey;
   const output = await callHostTool<{ eventId: string; enqueued: boolean }>(
+    host,
     "system/emit_event",
     input,
   );
@@ -113,8 +120,8 @@ type DiscoveredCard = {
   subscriptions?: { schemaVersions?: string[] }[];
 };
 
-async function discoverAgent(agentPackage: string): Promise<string> {
-  const output = await callHostTool<{ agents: DiscoveredCard[] }>("system/discover_agents", {
+async function discoverAgent(host: HostInvocation, agentPackage: string): Promise<string> {
+  const output = await callHostTool<{ agents: DiscoveredCard[] }>(host, "system/discover_agents", {
     query: agentPackage,
   });
   const card = output.agents.find((agent) => agent.agentPackage === agentPackage);
@@ -136,7 +143,7 @@ __chat_register({
     const discover = /^discover\s+(\S+)$/.exec(text);
     if (discover) {
       try {
-        return { message: await discoverAgent(discover[1]) };
+        return { message: await discoverAgent(ctx, discover[1]) };
       } catch (error) {
         return {
           message: `discover failed: ${error instanceof Error ? error.message : String(error)}`,
@@ -152,7 +159,7 @@ __chat_register({
             "[topic=<topic>] [dedupe=<key>] [reject=<ms>] [fail=<ms>] | discover <agentPackage>",
         };
       }
-      return { message: await emitEvent(command) };
+      return { message: await emitEvent(ctx, command) };
     } catch (error) {
       return {
         message: `emit failed: ${error instanceof Error ? error.message : String(error)}`,

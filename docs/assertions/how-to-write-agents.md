@@ -43,6 +43,7 @@ Agents run inside QuickJS with a generated **A2A task DSL** (all in `baml-runtim
 
 - Register once: `**__chat_register({ run })`** and implement `**run(ctx: RunContext)**`. The runtime maps this to `onChatMessage`.
 - `**ctx.text**` — first text part of the inbound message; `**ctx.message**` — full message; `**ctx.emit**` — emit assistant messages, artifacts, or `**await ctx.emit.awaitInput(prompt)**` to suspend with INPUT_REQUIRED until the user continues.
+- `**ctx` is also the invocation** (`HostInvocation`): every host call goes through it — `ctx.baml.MyFunction(args)`, `ctx.openToolSession(...)`, `ctx.invokeTool(...)`, `ctx.runGeneratedStepExecutor(...)`, `ctx.openA2aExecutionSession()`. There are no global host functions. One agent serves many Contexts at once and its invocations interleave at every `await`; the invocation object is what records a call under the right Context and Task. Pass it to your own helpers (`async function fetchPage(host: HostInvocation, ...)`). The same holds for `onDispatch(ctx)`, for the `unitCtx` a `withTask` callback receives (a unit is its own invocation, under the unit's Task), and for JS tools, which receive it as their second argument.
 
 For API details and invariants, see [crates/baml-rt-quickjs/README.md](../../crates/baml-rt-quickjs/README.md).
 
@@ -50,7 +51,7 @@ For API details and invariants, see [crates/baml-rt-quickjs/README.md](../../cra
 
 ### Event-driven semantic ingress
 
-Agents can also register `onDispatch(request)` (or `dispatch(request).run(ctx)` when using the generated dispatch DSL) for host-delivered events. This is the right place for source-family semantic ingress:
+Agents can also register `onDispatch(ctx)` in `__chat_register` (the runtime maps it to `dispatch(request, host).run(ctx)`) for host-delivered events. This is the right place for source-family semantic ingress:
 
 - accept `host.source-records.v1` batches from the wire
 - choose cardinality (one task for the whole poll vs `withTask` per unit)
@@ -363,10 +364,10 @@ __chat_register({
 
     // Phase 1: LLM synthesises the plan. Return type is a plain class here,
     // but tool sessions can also feed planning (e.g. discovery sessions in the persona agent).
-    const plan: ReportingPlan = await PlanReportingWork({ user_message: userMessage });
+    const plan: ReportingPlan = await ctx.baml.PlanReportingWork({ user_message: userMessage });
 
     // Phase 2: commit plan to provenance (intent → plan → steps).
-    const executionSession = await openA2aExecutionSession(`reporting-${Date.now()}`);
+    const executionSession = await ctx.openA2aExecutionSession();
     const intentPhase = await executionSession.submitIntent({
       intentId: "intent-q3-revenue",
       description: plan.intent_description,
@@ -388,7 +389,7 @@ __chat_register({
     for (const step of plan.steps) {
       await executable.startStep(step.step_id, ["#1"]);
 
-      await runGeneratedStepExecutor("ExecuteStep", {
+      await ctx.runGeneratedStepExecutor("ExecuteStep", {
         objective: plan.objective,
         step_description: step.description,
       }, { max_steps: 10 });
@@ -399,7 +400,7 @@ __chat_register({
     await executable.finish();
 
     // Phase 4: synthesise the operator-visible StructuredReply.
-    const finalMessage: StructuredReply = await PresentReportingToUser({
+    const finalMessage: StructuredReply = await ctx.baml.PresentReportingToUser({
       user_message: userMessage,
       objective: plan.objective,
     });
@@ -425,13 +426,13 @@ Generated `BaseName__entry` functions for unified-primary roots use **PhaseHop::
 
 Reference: fixture [`tests/fixtures/agents/unified-step-harness-demo/baml_src/unified_step_executors.json`](../../tests/fixtures/agents/unified-step-harness-demo/baml_src/unified_step_executors.json). Coordinators that call **`runGeneratedStepExecutor`** on normal `*SessionPlan` tool umbrellas (e.g. **`GetDiscoverAgentsPlan`**, **`DecideDelegationAction`**) typically **omit** this file — those roots already use the classic session-plan **`__entry` / `__active__*`** path.
 
-### 3.7 Direct `await MyBamlFunction(...)` (single hop)
+### 3.7 Direct `await ctx.baml.MyBamlFunction(...)` (single hop)
 
 When QuickJS calls a BAML function via the bridge, a return value that parses as a **tool session fragment** triggers **one** execute pass: the runtime runs that single `Open` / `Send` / `SearchRead` / `PageRead` / `Finish` / `Abort` and returns the **tool outcome** to JS (not the raw plan JSON). Continuing the session requires another call (or use `runGeneratedStepExecutor`).
 
-### 3.8 Imperative option — `openToolSession`
+### 3.8 Imperative option — `ctx.openToolSession`
 
-Generated `**baml-runtime.d.ts**` owns `openToolSession` for every tool in the manifest. Do **not** add a local `declare function openToolSession` shim: the generated global is typed from the tool schema graph. Its signature is generic over `ToolName`, so the compiler rejects tool names outside the allowlist and rejects a missing Open input when the tool schema requires one. Absent Open input is omitted; optional Open input stays optional.
+Generated `**baml-runtime.d.ts**` owns `openToolSession` for every tool in the manifest, as a member of the invocation (`HostInvocation`). Do **not** add a local declaration for it: the generated member is typed from the tool schema graph. Its signature is generic over `ToolName`, so the compiler rejects tool names outside the allowlist and rejects a missing Open input when the tool schema requires one. Absent Open input is omitted; optional Open input stays optional.
 
 The handle exposes `sessionId`, `phase()`, `send(input)`, `continue(readInput?)`, `finish()`, and `abort(reason?)`. `continue` returns a `ToolStep` discriminated by `status`: `streaming`, `suspended`, `done` (`output: O | null`), or `error` (`error: ToolFailure`). Use this when you own the loop (e.g. parsing `**plan_steps**` from a coordinator). References: [coordinator-smoke](../../tests/fixtures/agents/coordinator-smoke/src/index.ts), [slack-smoke-tool](../../tests/fixtures/agents/slack-smoke-tool/src/index.ts), [dispatch-echo](../../tests/fixtures/agents/dispatch-echo/src/index.ts), and the mixed-origin authority fixture [mixed-origin-tools](../../tests/fixtures/mixed-origin-tools/src/index.ts).
 
@@ -447,7 +448,7 @@ ReAct here means **observe → plan or revise → act**, using **runtime plannin
 
 ### 4.1 Runtime primitives (first-class planning)
 
-Use `**openA2aExecutionSession`** and the **intent / plan protocol** declared in generated `**baml-runtime.d.ts`**:
+Use `**ctx.openA2aExecutionSession()`** and the **intent / plan protocol** declared in generated `**baml-runtime.d.ts`**:
 
 1. `**submitIntent**` — commit what you are trying to achieve (`intentId`, `description`; optional `**supersession`: `"refined"`  `"replaced"**` when replacing or tightening intent).
 2. `**submitPlan**` — commit executable rows (`planId`, `**steps**` with `**stepId**`, `**order**`, `**dependsOn**` / `**depends_on**` for DAG ordering). Optional `**supersession**` on the plan when this plan **supersedes** a prior plan for the same task scope.

@@ -246,7 +246,7 @@ import type {{ RunContext, SessionResult }} from "./baml-runtime";
 __chat_register({{
   run: async (ctx: RunContext): Promise<SessionResult> => {{
     const text = typeof ctx.text === "string" && ctx.text.length > 0 ? ctx.text : "unknown";
-    const result = await {fn_name}({args});
+    const result = await ctx.baml.{fn_name}({args});
     return {{ message: String(result) }};
   }},
 }});

@@ -579,7 +579,7 @@ async fn test_generated_a2a_shim_emits_planning_effects() {
 
     let js = r##"
       (async function() {
-        const session = await openA2aExecutionSession("tok-generated-shim");
+        const session = await host.openA2aExecutionSession();
         await session.submitIntent({
           intentId: "intent-shim-1",
           description: "Generated shim planning intent",
@@ -649,9 +649,7 @@ async fn test_generated_a2a_shim_emits_data_only_structured_reply() {
         AgentId::from_uuid(UuidId::parse_str("00000000-0000-0000-0000-00000000bb12").unwrap());
     let (mut bridge, _capture) = make_capturing_bridge(agent_id.clone()).await;
     bridge
-        .eval_sync(
-            "globalThis.__chunks = []; globalThis.__chat_yield = function(chunk) { globalThis.__chunks.push(chunk); };",
-        )
+        .eval_sync("globalThis.__chunks = [];")
         .await
         .expect("install chat chunk capture");
 
@@ -686,7 +684,7 @@ async fn test_generated_a2a_shim_emits_data_only_structured_reply() {
           messageId: "msg-shim-data-only-1",
           taskId: "task-shim-data-only-1",
           parts: [{ text: "list tasks" }]
-        });
+        }, Object.assign({}, host, { yield: (chunk) => globalThis.__chunks.push(chunk) }));
         return globalThis.__chunks;
       })()
     "##;
@@ -714,11 +712,6 @@ async fn test_generated_a2a_shim_aborts_planning_on_run_failure() {
     let agent_id =
         AgentId::from_uuid(UuidId::parse_str("00000000-0000-0000-0000-00000000bb11").unwrap());
     let (mut bridge, capture) = make_capturing_bridge(agent_id.clone()).await;
-    bridge
-        .eval_sync("globalThis.__chat_yield = function(_chunk) {};")
-        .await
-        .expect("install dummy chat yield host");
-
     let shim_js = render_a2a_shim().expect("render generated shim");
     bridge
         .eval_sync(&shim_js)
@@ -735,7 +728,7 @@ async fn test_generated_a2a_shim_aborts_planning_on_run_failure() {
       (async function() {
         __chat_register({
           run: async function(ctx) {
-            const session = await openA2aExecutionSession("tok-generated-fail");
+            const session = await host.openA2aExecutionSession();
             const intent = await session.submitIntent({
               intentId: "intent-shim-fail",
               description: "Generated shim failure path",
@@ -756,7 +749,7 @@ async fn test_generated_a2a_shim_aborts_planning_on_run_failure() {
           messageId: "msg-shim-fail-1",
           taskId: "task-shim-fail-1",
           parts: [{ text: "trigger fail" }]
-        });
+        }, Object.assign({}, host, { yield: (_chunk) => {} }));
         return { ok: true };
       })()
     "##;

@@ -665,7 +665,7 @@ pub async fn assert_tool_registered_in_js(
                 }});
             }}
             try {{
-                const session = await openToolSession("{}");
+                const session = await host.openToolSession("{}");
                 return JSON.stringify({{
                     toolExists: true,
                     source: "rust",

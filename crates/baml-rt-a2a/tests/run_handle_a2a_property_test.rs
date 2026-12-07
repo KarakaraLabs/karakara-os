@@ -151,8 +151,7 @@ impl LLMInterceptor for StubChooseCalcToolInterceptor {
 
 fn interleaving_js_handler() -> String {
     r#"
-    globalThis.onChatMessage = async function(message) {
-        const tag = (chunk) => (message?.__session !== undefined ? Object.assign({}, chunk, { __session: message.__session }) : chunk);
+    globalThis.onChatMessage = async function(message, host) {
         const text = message?.parts?.[0]?.text || "";
         const [kind, hopsRaw, contextToken] = text.split(":");
         const contextId = contextToken || "no-context";
@@ -161,38 +160,38 @@ fn interleaving_js_handler() -> String {
             await Promise.resolve();
         }
         if (kind === "a2a") {
-            __chat_yield(tag({ message: { parts: [{ text: `A2A:${contextId}` }] } }));
-            __chat_yield(tag({ final: true }));
+            host.yield({ message: { parts: [{ text: `A2A:${contextId}` }] } });
+            host.yield({ final: true });
             return;
         }
         if (kind === "input-ask") {
-            __chat_yield(tag({
+            host.yield({
                 task: {
                     status: { state: "TASK_STATE_INPUT_REQUIRED" },
                     metadata: { prompt: "Need additional input" }
                 }
-            }));
+            });
             return;
         }
         if (kind === "input-answer") {
-            __chat_yield(tag({ message: { parts: [{ text: `INPUT:${contextId}` }] } }));
-            __chat_yield(tag({ final: true }));
+            host.yield({ message: { parts: [{ text: `INPUT:${contextId}` }] } });
+            host.yield({ final: true });
             return;
         }
         if (kind === "tool") {
-            const session = await openToolSession("support/calculate");
+            const session = await host.openToolSession("support/calculate");
             await session.send({ expression: { left: 2, operation: "Add", right: 3 } });
             const step = await session.continue();
             const result = step?.output?.result ?? 5;
-            __chat_yield(tag({ message: { parts: [{ text: `TOOL:${contextId}:${result}` }] } }));
-            __chat_yield(tag({ final: true }));
+            host.yield({ message: { parts: [{ text: `TOOL:${contextId}:${result}` }] } });
+            host.yield({ final: true });
             return;
         }
         // kind === "llm" (or fallback)
-        const plan = await ChooseCalcTool({ user_message: "compute 2+3" });
+        const plan = await host.baml.ChooseCalcTool({ user_message: "compute 2+3" });
         const stepCount = Array.isArray(plan?.steps) ? plan.steps.length : 0;
-        __chat_yield(tag({ message: { parts: [{ text: `LLM:${contextId}:${stepCount}` }] } }));
-        __chat_yield(tag({ final: true }));
+        host.yield({ message: { parts: [{ text: `LLM:${contextId}:${stepCount}` }] } });
+        host.yield({ final: true });
     };
     "#
     .to_string()

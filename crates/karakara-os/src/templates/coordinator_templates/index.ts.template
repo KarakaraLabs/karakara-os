@@ -5,6 +5,7 @@
 
 /// <reference path="./baml-runtime.d.ts" />
 import type {
+  HostInvocation,
   ReplyPart,
   RunContext,
   SessionResult,
@@ -124,6 +125,7 @@ async function drainToolSession(
 }
 
 async function runSingleSendSession(
+  host: HostInvocation,
   toolName: ToolName,
   openInput: Record<string, unknown>,
   sendInput: Record<string, unknown>,
@@ -131,7 +133,7 @@ async function runSingleSendSession(
   let sessionHandle: ToolSessionHandle | null = null;
   try {
     // The open args are dynamic here: this helper serves any tool in the allowlist.
-    sessionHandle = await openToolSession(toolName, openInput as never);
+    sessionHandle = await host.openToolSession(toolName, openInput as never);
     await sessionHandle.send(sendInput);
     const drained = await drainToolSession(sessionHandle, MAX_SINGLE_SEND_CONTINUE_STEPS);
     const terminal = drained.steps[drained.steps.length - 1] || null;
@@ -168,8 +170,9 @@ function parseDiscoveredAgent(value: unknown): DiscoveredAgent | null {
   };
 }
 
-async function discoverAgents(userText: string): Promise<DiscoveredAgent[]> {
+async function discoverAgents(host: HostInvocation, userText: string): Promise<DiscoveredAgent[]> {
   const response = await runSingleSendSession(
+    host,
     DISCOVER_AGENTS_TOOL_NAME,
     { reason: "Discover available specialist agents for coordinator routing" },
     { query: userText, limit: 100, offset: 0 },
@@ -182,13 +185,14 @@ async function discoverAgents(userText: string): Promise<DiscoveredAgent[]> {
 
 // Agent delegation
 async function delegateToAgent(
+  host: HostInvocation,
   target: RouteTarget,
   prompt: string,
   declaredRoute: DeclaredRoutePayload | null = null,
 ): Promise<string[]> {
   let sessionHandle: ToolSessionHandle | null = null;
   try {
-    sessionHandle = await openToolSession(INTERNAL_A2A_TOOL_NAME, { target });
+    sessionHandle = await host.openToolSession(INTERNAL_A2A_TOOL_NAME, { target });
     // The declared route rides with the message as a data part. Specialists that understand it skip
     // their own classifier; everyone else ignores it and keeps working from the text.
     const parts: { text?: string; data?: DeclaredRoutePayload }[] = [{ text: prompt }];
@@ -343,12 +347,13 @@ function parseWorkflowPlan(value: unknown): WorkflowPlan | null {
 }
 
 async function planWorkflow(
+  host: HostInvocation,
   userText: string,
   agents: DiscoveredAgent[],
   conversationSummary: string | null,
 ): Promise<WorkflowPlan> {
   const candidates = buildAgentCandidates(agents);
-  const rawPlan = await PlanCoordinatorWorkflow({
+  const rawPlan = await host.baml.PlanCoordinatorWorkflow({
     user_message: userText,
     available_agents: candidates,
     conversation_context: conversationSummary || null,
@@ -360,6 +365,7 @@ async function planWorkflow(
 
 // Workflow execution
 async function executeWorkflow(
+  host: HostInvocation,
   plan: WorkflowPlan,
   artifacts: Map<string, NodeArtifact>,
 ): Promise<void> {
@@ -379,7 +385,7 @@ async function executeWorkflow(
     await Promise.all(batch.map(async (node) => {
       pending.delete(node.id);
       try {
-        const artifact = await executeNode(node, artifacts);
+        const artifact = await executeNode(host, node, artifacts);
         artifacts.set(node.id, artifact);
         completed.add(node.id);
       } catch (err) {
@@ -395,11 +401,12 @@ async function executeWorkflow(
 }
 
 async function executeNode(
+  host: HostInvocation,
   node: WorkflowNode,
   artifacts: Map<string, NodeArtifact>,
 ): Promise<NodeArtifact> {
   if (node.kind === "call_agent" && node.target && node.prompt_template) {
-    const texts = await delegateToAgent(node.target, node.prompt_template);
+    const texts = await delegateToAgent(host, node.target, node.prompt_template);
     return { node_id: node.id, status: "completed", output_text: texts.join("\n") };
   }
 
@@ -460,12 +467,13 @@ function renderCoordinatorAnswer(answer: CoordinatorAnswer): string {
 }
 
 async function synthesize(
+  host: HostInvocation,
   userText: string,
   transcript: string,
   conversationSummary: string | null,
 ): Promise<StructuredReply> {
   try {
-    const raw = await SynthesizeCoordinatorResponse({
+    const raw = await host.baml.SynthesizeCoordinatorResponse({
       user_message: userText,
       delegated_transcript: transcript,
       conversation_context: conversationSummary || null,
@@ -493,7 +501,7 @@ async function runWorkflowCoordinator(ctx: RunContext): Promise<SessionResult> {
   const userText = typeof ctx.text === "string" && ctx.text.length > 0 ? ctx.text : "unknown";
 
   ctx.emit.message("Discovering available specialist agents...");
-  const agents = await discoverAgents(userText);
+  const agents = await discoverAgents(ctx, userText);
 
   if (agents.length === 0) {
     return { message: textReply("No specialist agents are currently available. Please try again later.") };
@@ -505,7 +513,7 @@ async function runWorkflowCoordinator(ctx: RunContext): Promise<SessionResult> {
   let route: ParsedRoute | null = null;
   try {
     route = parseRoute(
-      await RouteCoordinatorRequest({
+      await ctx.baml.RouteCoordinatorRequest({
         user_message: userText,
         available_agents: buildAgentCandidates(agents),
         conversation_context: null,
@@ -520,7 +528,7 @@ async function runWorkflowCoordinator(ctx: RunContext): Promise<SessionResult> {
   if (directTarget && route) {
     const declared = declaredRoutePayload(route, route.targets[0]!.capability, userText);
     try {
-      const texts = await delegateToAgent(directTarget, route.goal, declared);
+      const texts = await delegateToAgent(ctx, directTarget, route.goal, declared);
       const answer = texts.join("\n").trim();
       if (answer) return { message: textReply(answer) };
     } catch (err) {
@@ -531,7 +539,7 @@ async function runWorkflowCoordinator(ctx: RunContext): Promise<SessionResult> {
   ctx.emit.message("Planning workflow...");
   let plan: WorkflowPlan;
   try {
-    plan = await planWorkflow(userText, agents, null);
+    plan = await planWorkflow(ctx, userText, agents, null);
   } catch (err) {
     return { error: `Workflow planning failed: ${err instanceof Error ? err.message : String(err)}` };
   }
@@ -541,7 +549,7 @@ async function runWorkflowCoordinator(ctx: RunContext): Promise<SessionResult> {
     const reply = await ctx.emit.awaitInput(clarifyNode.prompt_template);
     const clarifiedText = messageText(reply).trim();
     if (clarifiedText) {
-      plan = await planWorkflow(clarifiedText, agents, userText);
+      plan = await planWorkflow(ctx, clarifiedText, agents, userText);
     }
   }
 
@@ -553,7 +561,7 @@ async function runWorkflowCoordinator(ctx: RunContext): Promise<SessionResult> {
   ctx.emit.message("Executing workflow...");
   const artifacts = new Map<string, NodeArtifact>();
   try {
-    await executeWorkflow(plan, artifacts);
+    await executeWorkflow(ctx, plan, artifacts);
   } catch (err) {
     return { error: `Workflow execution failed: ${err instanceof Error ? err.message : String(err)}` };
   }
@@ -569,7 +577,7 @@ async function runWorkflowCoordinator(ctx: RunContext): Promise<SessionResult> {
   }
 
   const transcript = buildTranscript(plan, artifacts);
-  const response = await synthesize(userText, transcript, null);
+  const response = await synthesize(ctx, userText, transcript, null);
 
   return { message: response };
 }

@@ -96,7 +96,7 @@ async fn system_one_generated_contract_authority() {
         "export type ToolOutcome<O> =",
         "  | { status: \"done\"; result: O }",
         "  | { status: \"error\"; error: ToolFailure };",
-        "function invokeTool<T extends OneShotToolName>(",
+        "  invokeTool<T extends OneShotToolName>(",
         ": Promise<ToolOutcome<ToolOutput<T>>>;",
     ] {
         assert!(

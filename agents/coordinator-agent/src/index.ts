@@ -24,6 +24,7 @@ import {
   type SpecialistAnswer,
 } from "./routing";
 import type {
+  HostInvocation,
   A2aExecutionSessionExecutable,
   AgentCardDto,
   CoordinatorAgentCandidate,
@@ -77,8 +78,8 @@ function isUsableReadyIntent(raw: string): boolean {
   return true;
 }
 
-async function discoverAgents(query: string): Promise<CoordinatorAgentCandidate[]> {
-  const session = await openToolSession("system/discover_agents", {
+async function discoverAgents(host: HostInvocation, query: string): Promise<CoordinatorAgentCandidate[]> {
+  const session = await host.openToolSession("system/discover_agents", {
     reason: "Discover available specialist agents for coordinator routing",
   });
   const agents = new Map<string, AgentCardDto>();
@@ -176,7 +177,7 @@ async function forwardDelegation(
   agent_package: string,
   goal: string,
 ): Promise<StructuredReply> {
-  const session = await openToolSession("system/internal_a2a", {
+  const session = await ctx.openToolSession("system/internal_a2a", {
     target: { agent_package },
   });
   let nextMessage = goal;
@@ -229,13 +230,12 @@ async function forwardDelegation(
  * before spending a classification call.
  */
 async function discoverAgentsForTurn(
+  host: HostInvocation,
   query: string,
 ): Promise<CoordinatorAgentCandidate[]> {
   let discoveryExecutable: A2aExecutionSessionExecutable | null = null;
   try {
-    const discoverySession = typeof openA2aExecutionSession === "function"
-      ? await openA2aExecutionSession("coordinator-discover-" + Date.now())
-      : null;
+    const discoverySession = await host.openA2aExecutionSession();
     const intentId = "intent-" + slug(query, "coord");
     const discoveryIntentPhase = discoverySession
       ? await discoverySession.submitIntent({ intentId, description: query })
@@ -256,7 +256,7 @@ async function discoverAgentsForTurn(
       : null;
 
     await discoveryExecutable?.startStep("step-discover");
-    const agents = await discoverAgents(query);
+    const agents = await discoverAgents(host, query);
     await discoveryExecutable?.completeStep("step-discover");
     await discoveryExecutable?.finish();
     return agents;
@@ -288,7 +288,7 @@ __chat_register({
     const agentsForText = async (query: string): Promise<CoordinatorAgentCandidate[]> => {
       if (discoveredFor === query) return availableAgents;
       try {
-        const agents = await discoverAgentsForTurn(query);
+        const agents = await discoverAgentsForTurn(ctx, query);
         availableAgents = agents;
         discoveredFor = query;
         return agents;
@@ -301,7 +301,7 @@ __chat_register({
 
     while (true) {
       const agents = await agentsForText(text);
-      const rawTurn = await ClassifyCoordinatorTurn({
+      const rawTurn = await ctx.baml.ClassifyCoordinatorTurn({
         user_message: text,
         available_agents: agents,
       });
@@ -363,7 +363,7 @@ __chat_register({
             ],
             citations: null,
           }
-        : await MakeStructuredPlan({
+        : await ctx.baml.MakeStructuredPlan({
             user_message: text,
             available_agents: availableAgents,
           })) as StandardStructuredPlan;
@@ -383,9 +383,7 @@ __chat_register({
       const planIntentId = "intent-" + slug(plan?.intent_description ?? objective, "plan");
       const planId = "plan-" + slug(objective, "plan");
 
-      const session = typeof openA2aExecutionSession === "function"
-        ? await openA2aExecutionSession("coordinator-plan-" + Date.now())
-        : null;
+      const session = await ctx.openA2aExecutionSession();
 
       const planIntentPhase = session
         ? await session.submitIntent({
@@ -403,7 +401,7 @@ __chat_register({
             })
           : null;
         await capExecutable?.startStep("step-caps");
-        const cap = (await FormatCapabilities({ user_message: text })) as StructuredReply;
+        const cap = (await ctx.baml.FormatCapabilities({ user_message: text })) as StructuredReply;
         await capExecutable?.completeStep("step-caps");
         await capExecutable?.finish();
         return { message: cap };
@@ -455,7 +453,7 @@ __chat_register({
         await delegateExecutable?.completeStep(stepId);
       }
 
-      const reacted = (await CoordinatorSynthesizeReply({
+      const reacted = (await ctx.baml.CoordinatorSynthesizeReply({
         user_message: text,
         plan_objective: objective,
         specialist_answers: answers,
