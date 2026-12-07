@@ -216,6 +216,9 @@ async fn main() -> Result<()> {
         ("regen_agents", production_agents_dir()?),
     ];
 
+    // Every agent is attempted so one run reports all failures, then the run fails: an agent
+    // left behind keeps stale generated files that nothing else would flag.
+    let mut failed: Vec<String> = Vec::new();
     for (label, dir) in roots {
         let mut entries: Vec<_> = std::fs::read_dir(&dir)?
             .filter_map(|e| e.ok())
@@ -227,13 +230,19 @@ async fn main() -> Result<()> {
             let name = entry.file_name();
             eprintln!("{label}: {}", name.to_string_lossy());
             if let Err(e) = regen_fixture(&entry.path()).await {
-                eprintln!(
-                    "{label}: WARN: skipping {} — {:#}",
-                    name.to_string_lossy(),
-                    e
-                );
+                eprintln!("{label}: ERROR: {} — {:#}", name.to_string_lossy(), e);
+                failed.push(name.to_string_lossy().into_owned());
             }
         }
+    }
+    if !failed.is_empty() {
+        bail!(
+            "regen failed for {} agent(s): {}. A missing registry snapshot for a first-party \
+             tool means this binary was built without the feature that provides it; \
+             `just regen-fixtures` builds with all of them.",
+            failed.len(),
+            failed.join(", ")
+        );
     }
     Ok(())
 }
