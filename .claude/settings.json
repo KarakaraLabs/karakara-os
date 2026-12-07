@@ -1,0 +1,33 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(git status *)",
+      "Bash(git log *)",
+      "Bash(git diff *)",
+      "Bash(git show *)",
+      "Bash(git branch --show-current)",
+      "Bash(git rev-parse *)",
+      "Bash(git ls-files *)",
+      "Bash(git blame *)",
+      "Bash(git grep *)",
+      "Bash(cargo check *)",
+      "Bash(cargo clippy *)",
+      "Bash(cargo fmt *)",
+      "Bash(cargo nextest run *)",
+      "Bash(cargo test *)",
+      "Bash(tsc --noEmit *)",
+      "Bash(just fmt)",
+      "Bash(just clippy)",
+      "Bash(just test)",
+      "Bash(just test-unit)",
+      "Bash(just test-build)",
+      "Bash(just test-crate *)",
+      "Bash(just regen-fixtures)",
+      "Bash(just check-host)",
+      "Bash(bash scripts/check-shell-hygiene.sh *)",
+      "Bash(gh issue view *)",
+      "Bash(gh pr view *)",
+      "Bash(gh pr diff *)"
+    ]
+  }
+}
