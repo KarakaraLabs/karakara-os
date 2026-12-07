@@ -473,43 +473,44 @@ async fn trusted_invoke_attaches_to_operator_daemon() {
         .expect("second attached invoke");
     assert!(matches!(again, GuestMessage::Result { ok: true, .. }));
 
-    let events = events.lock().unwrap();
-    let invokes = events
-        .iter()
-        .filter_map(|event| match event {
-            ExternalLifecycleEvent::TrustedInvoke {
-                agent_id,
-                tool_digest,
-                node,
-                context_id,
-                invocation_id,
-                trace_id,
-                ..
-            } => Some((
-                agent_id,
-                tool_digest,
-                node,
-                context_id,
-                invocation_id,
-                trace_id,
-            )),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(
-        invokes.len(),
-        2,
-        "each attached invocation must be recorded"
-    );
-    assert_eq!(invokes[0].0, &ctx.agent_id.to_string());
-    assert_eq!(invokes[0].1, &audited.tool_digest.to_string());
-    assert_eq!(invokes[0].2, "local");
-    assert_eq!(invokes[0].3, &ctx.context_id.to_string());
-    assert_eq!(invokes[0].4, "invoke-1");
-    assert_eq!(invokes[0].5, "trace-1");
-    assert_eq!(invokes[1].4, "invoke-2");
-    assert_eq!(invokes[1].5, "trace-2");
-    drop(events);
+    {
+        let events = events.lock().unwrap();
+        let invokes = events
+            .iter()
+            .filter_map(|event| match event {
+                ExternalLifecycleEvent::TrustedInvoke {
+                    agent_id,
+                    tool_digest,
+                    node,
+                    context_id,
+                    invocation_id,
+                    trace_id,
+                    ..
+                } => Some((
+                    agent_id,
+                    tool_digest,
+                    node,
+                    context_id,
+                    invocation_id,
+                    trace_id,
+                )),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            invokes.len(),
+            2,
+            "each attached invocation must be recorded"
+        );
+        assert_eq!(invokes[0].0, &ctx.agent_id.to_string());
+        assert_eq!(invokes[0].1, &audited.tool_digest.to_string());
+        assert_eq!(invokes[0].2, "local");
+        assert_eq!(invokes[0].3, &ctx.context_id.to_string());
+        assert_eq!(invokes[0].4, "invoke-1");
+        assert_eq!(invokes[0].5, "trace-1");
+        assert_eq!(invokes[1].4, "invoke-2");
+        assert_eq!(invokes[1].5, "trace-2");
+    }
 
     // Shutting the host down must leave the operator's daemon socket alone.
     host.shutdown().await;

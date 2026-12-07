@@ -23,7 +23,7 @@ if [[ $# -eq 0 ]]; then
 fi
 
 echo "regen-fixtures: staged changes touch builder/tools/agents; running regen_fixtures…"
-cargo run -p baml-rt-builder --features http-tools,memory,security-eval --bin regen_fixtures
+cargo run -p baml-rt-builder --features http-tools,memory,security-eval,dev-tools --bin regen_fixtures
 
 if ! git diff --exit-code -- agents tests/fixtures/agents; then
   echo >&2

@@ -272,12 +272,12 @@ async fn send_to_emitter(
     let texts = send_chat(client, base_url, EMITTER, context_id, message_id, command).await;
     texts
         .iter()
-        .cloned()
         .find(|text| {
             ["emitted ", "emit failed", "discovered ", "discover failed"]
                 .iter()
                 .any(|prefix| text.starts_with(prefix))
         })
+        .cloned()
         .unwrap_or_else(|| panic!("emitter reply missing from stream: {texts:?}"))
 }
 
