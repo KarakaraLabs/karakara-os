@@ -7,6 +7,11 @@
 //! Exposes strict routes `/agents` (discovery) and `/agents/{agent_package}/a2a`
 //! (SSE streaming JSON-RPC responses). Delegates to an internal [`AgentRegistry`](baml_rt_a2a::AgentRegistry) implementation.
 
+#![allow(
+    clippy::result_large_err,
+    reason = "HttpApiProblem (152 bytes) is the error type every handler in this crate returns"
+)]
+
 pub mod cluster_agents;
 pub mod cluster_deploy;
 pub mod cluster_heartbeat;

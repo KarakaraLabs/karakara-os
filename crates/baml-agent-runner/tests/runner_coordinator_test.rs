@@ -251,26 +251,27 @@ async fn coordinator_discovers_candidates_explicitly_and_delegates_once() {
 
     let (responses, harness) =
         run_coordinator(harness, ContextId::from("ctx-coordinator-route")).await;
-    let prompts = harness
-        .planner_prompts
-        .lock()
-        .expect("planner prompt mutex poisoned");
-    assert_eq!(prompts.len(), 1, "planner should run exactly once");
-    let prompt = &prompts[0];
-    let available_start = prompt
-        .find("---AVAILABLE AGENTS---")
-        .expect("planner prompt must contain explicit available-agent section");
-    let available_end = prompt[available_start..]
-        .find("---END AVAILABLE AGENTS---")
-        .map(|offset| available_start + offset)
-        .expect("planner prompt must close explicit available-agent section");
-    let available = &prompt[available_start..available_end];
-    assert!(available.contains("clickup-agent"), "prompt: {prompt}");
-    assert!(
-        !available.contains("coordinator-agent"),
-        "coordinator must be filtered from routing candidates: {available}"
-    );
-    drop(prompts);
+    {
+        let prompts = harness
+            .planner_prompts
+            .lock()
+            .expect("planner prompt mutex poisoned");
+        assert_eq!(prompts.len(), 1, "planner should run exactly once");
+        let prompt = &prompts[0];
+        let available_start = prompt
+            .find("---AVAILABLE AGENTS---")
+            .expect("planner prompt must contain explicit available-agent section");
+        let available_end = prompt[available_start..]
+            .find("---END AVAILABLE AGENTS---")
+            .map(|offset| available_start + offset)
+            .expect("planner prompt must close explicit available-agent section");
+        let available = &prompt[available_start..available_end];
+        assert!(available.contains("clickup-agent"), "prompt: {prompt}");
+        assert!(
+            !available.contains("coordinator-agent"),
+            "coordinator must be filtered from routing candidates: {available}"
+        );
+    }
 
     let calls = harness.handler.snapshot_calls().await;
     assert_eq!(calls.len(), 1, "coordinator must delegate exactly once");
