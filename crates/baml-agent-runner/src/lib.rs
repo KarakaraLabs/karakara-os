@@ -247,6 +247,7 @@ async fn run_inner(cli: Cli) -> anyhow::Result<()> {
     baml_rt_tools::install_ingress_store(
         deployment_state.clone() as Arc<dyn baml_rt_core::IngressStore>
     );
+    baml_tools_system::emit_event::set_max_hops(config.max_hops);
     // Project this binary's linked static (compiled-in) tool inventory into the
     // wire catalog and inject it so `GET /repository/static-tools/snapshots`
     // reflects the slim-runner reality. This binary — not the CLI — is the
@@ -1723,7 +1724,18 @@ globalThis.onDispatch = async function(_request, host) {
                 baml_rt_core::event_subscription::EventSourceKey::parse("agent:emitter").unwrap(),
             ),
             producer_key: None,
-            metadata: None,
+            metadata: Some(
+                baml_rt_core::AgentEventCausation {
+                    emitter_agent: baml_rt_core::AgentPackageName::parse("emitter").unwrap(),
+                    emitter_agent_id: baml_rt_core::AgentId::from_uuid(
+                        baml_rt_core::ids::UuidId::new(uuid::Uuid::new_v4()),
+                    ),
+                    causation_task_id: None,
+                    causation_message_id: None,
+                    hop_count: 1,
+                }
+                .into_metadata(),
+            ),
         }
     }
 

@@ -242,6 +242,8 @@ fn session_ctx_with(secrets: ToolSecrets) -> ToolSessionContext {
         config_version: None,
         secrets,
         task_id: None,
+        message_id: None,
+        hop_count: 0,
         execution_classifier: None,
     }
 }

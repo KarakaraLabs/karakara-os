@@ -5,7 +5,8 @@
 //! Typed host ingress transcript identity parts (no stringly `unknown` buckets).
 
 use baml_rt_core::{
-    AgentDispatchRequest, AgentDispatchRoutingKey, EventSchemaVersion, ids::ContextId,
+    AgentDispatchRequest, AgentDispatchRoutingKey, AgentEventCausation, EventSchemaVersion,
+    ids::{AgentId, ContextId, TaskId},
 };
 use serde::{Deserialize, Serialize};
 
@@ -14,6 +15,7 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "snake_case")]
 pub enum HostIngressKind {
     SourcePollRecorded,
+    AgentEventEmitted,
     DispatchAccepted,
     DispatchRejected,
     DispatchTransportError,
@@ -24,6 +26,7 @@ impl HostIngressKind {
     pub const fn as_wire_str(self) -> &'static str {
         match self {
             Self::SourcePollRecorded => "source_poll_recorded",
+            Self::AgentEventEmitted => "agent_event_emitted",
             Self::DispatchAccepted => "dispatch_accepted",
             Self::DispatchRejected => "dispatch_rejected",
             Self::DispatchTransportError => "dispatch_transport_error",
@@ -123,6 +126,52 @@ pub struct HostIngressDispatchOutcomeKey {
     pub target_package: String,
     pub target_instance: String,
     pub source: HostIngressSourceRef,
+    /// Set for a dispatch of an agent-emitted event, so each event an emitter sends a
+    /// subscriber within one Context keeps its own row.
+    pub event_id: Option<String>,
+}
+
+/// Why a subscriber was dispatched, when the delivered event was emitted by an agent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostDispatchCausation {
+    /// Host-fixed message id of the delivered event (`agent-event:<id>`).
+    pub event_id: String,
+    /// Task the subscriber handled the event under.
+    pub dispatch_task_id: TaskId,
+    pub emitter_package: String,
+    pub emitter_agent_id: AgentId,
+    /// Task the event was emitted from; absent when the emitting Invocation had none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emitting_task_id: Option<TaskId>,
+    pub hop_count: u32,
+}
+
+impl HostDispatchCausation {
+    /// Causation of the dispatch `request`, when it delivers an agent-emitted event to a
+    /// Task of its own.
+    ///
+    /// # Errors
+    /// An agent-emitted event whose host-stamped causation is missing or malformed.
+    pub fn from_dispatch_request(
+        request: &AgentDispatchRequest,
+    ) -> baml_rt_core::Result<Option<Self>> {
+        let Some(causation) = AgentEventCausation::from_dispatch_request(request)? else {
+            return Ok(None);
+        };
+        let (Some(event_id), Some(dispatch_task_id)) =
+            (request.message_id.clone(), request.task_id.clone())
+        else {
+            return Ok(None);
+        };
+        Ok(Some(Self {
+            event_id,
+            dispatch_task_id,
+            emitter_package: causation.emitter_agent.to_string(),
+            emitter_agent_id: causation.emitter_agent_id,
+            emitting_task_id: causation.causation_task_id,
+            hop_count: causation.hop_count,
+        }))
+    }
 }
 
 /// Inputs for `ProvEvent::host_dispatch_rejected` (clippy-friendly).

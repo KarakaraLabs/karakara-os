@@ -7,7 +7,7 @@
 use std::{collections::HashMap, sync::Arc};
 
 use baml_rt_core::{
-    AgentDispatchRequest, BamlRtError, DispatchTarget, HostIngressRecorder,
+    AgentDispatchRequest, AgentEventCausation, BamlRtError, DispatchTarget, HostIngressRecorder,
     IngressPollUserMessageRef, ProducedEvent, Result,
     context::RuntimeScope,
     dispatch_ingress::{
@@ -21,11 +21,14 @@ use uuid::Uuid;
 
 use crate::{
     ProvEvent, ProvenanceWriter, SurrealProvenanceStore,
-    events::{GateDecisionOutcome, GatePrincipal, ProvEventData},
+    events::{AgentEventEmittedSpec, GateDecisionOutcome, GatePrincipal, ProvEventData},
     host_ingress_identity::{
         activity_anchor_for_ingress_poll_user, activity_anchor_for_ingress_unit_user,
     },
-    host_ingress_types::{HostDispatchFailureKind, HostDispatchRejectedSpec, HostIngressSourceRef},
+    host_ingress_types::{
+        HostDispatchCausation, HostDispatchFailureKind, HostDispatchRejectedSpec,
+        HostIngressSourceRef,
+    },
     task_agent_binding::{TaskAgentBinding, TaskAgentBindingSource},
 };
 
@@ -369,6 +372,38 @@ impl HostIngressRecorder for HostIngressRecorderImpl {
             .map_err(|error| BamlRtError::BamlRuntime(error.to_string()))
     }
 
+    async fn record_agent_event_emitted(&self, event: &ProducedEvent) -> Result<()> {
+        let missing = |what: &str| {
+            BamlRtError::InvalidArgument(format!("agent-emitted ProducedEvent missing {what}"))
+        };
+        let causation = AgentEventCausation::from_produced_event(event)?
+            .ok_or_else(|| missing("host-stamped causation metadata"))?;
+        let prov_event = ProvEvent::agent_event_emitted(AgentEventEmittedSpec {
+            context_id: event
+                .context_id
+                .clone()
+                .ok_or_else(|| missing("context_id"))?,
+            event_id: event
+                .message_id
+                .clone()
+                .ok_or_else(|| missing("message_id"))?
+                .into(),
+            schema_version: event.schema_version.as_str().to_string(),
+            source_key: event.source_key.as_str().to_string(),
+            emitter_package: causation.emitter_agent.to_string(),
+            emitter_agent_id: causation.emitter_agent_id,
+            emitter_task_id: causation.causation_task_id,
+            hop_count: causation.hop_count,
+        });
+        // Fail the publish so the event is retried rather than fanned out with no
+        // record of who emitted it; the row's id comes from the event, so a retry
+        // overwrites it.
+        self.store
+            .add_event(prov_event)
+            .await
+            .map_err(|error| BamlRtError::BamlRuntime(error.to_string()))
+    }
+
     async fn record_ingress_poll_user_message(
         &self,
         event: &ProducedEvent,
@@ -456,6 +491,11 @@ impl HostIngressRecorder for HostIngressRecorderImpl {
             source_key,
             request.producer_key.clone(),
         );
+        // A dispatch of an agent-emitted event is linked back to the emitting Task.
+        let prov_event = match HostDispatchCausation::from_dispatch_request(request)? {
+            Some(causation) => prov_event.caused_by_agent_event(causation),
+            None => prov_event,
+        };
         self.store
             .add_event_with_logging(prov_event, "host dispatch accepted")
             .await;

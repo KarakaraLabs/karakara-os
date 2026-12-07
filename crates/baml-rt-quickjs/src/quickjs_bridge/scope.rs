@@ -82,6 +82,9 @@ impl InvocationContextRegistry {
     }
 
     /// Enter a unit forked from `parent` under `scope`. Fails when the parent has exited.
+    ///
+    /// The unit inherits the parent's hop count: a `withTask` unit is the same hop of an
+    /// event chain as the Dispatch it was forked from.
     pub(crate) fn enter_unit(
         &mut self,
         parent: &InvocationContextId,
@@ -92,7 +95,7 @@ impl InvocationContextRegistry {
         self.by_id.insert(
             id.clone(),
             InvocationContextFrame {
-                scope,
+                scope: scope.with_hop_count(parent_frame.scope.hop_count()),
                 correlation_id: parent_frame.correlation_id,
                 stream_session: parent_frame.stream_session,
                 parent: Some(parent.clone()),

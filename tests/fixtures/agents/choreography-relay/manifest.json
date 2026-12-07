@@ -1,0 +1,32 @@
+{
+  "version": "1.0.0",
+  "name": "choreography-relay",
+  "entry_point": "src/index.ts",
+  "signature": "choreography-relay@1.0.0",
+  "tools": [
+    "system/emit_event",
+    "system/discover_tools"
+  ],
+  "discovery": {
+    "description": "Fixture: answers each agent-emitted event with another one, emitted from inside a withTask unit",
+    "capabilities": [
+      "choreography:subscribe",
+      "choreography:emit"
+    ],
+    "subscriptions": [
+      {
+        "schema_versions": [
+          "choreography.chain.v1",
+          "choreography.ping.v1"
+        ]
+      }
+    ],
+    "emits": [
+      "choreography.probe.v1",
+      "choreography.pong.v1"
+    ]
+  },
+  "tags": [
+    "fixture"
+  ]
+}

@@ -103,6 +103,7 @@ fn host_dispatch_accepted_requires_context() {
             source_key: "slack:C123".to_string(),
             producer_key: None,
             target_agent_id: None,
+            causation: None,
         },
     });
     validate_event(&event).expect("valid");
@@ -1278,5 +1279,125 @@ async fn task_scoped_conversation_history_includes_llm_call_failed() {
                 if op.summary.contains("OtherFn")
         )),
         "task filter must exclude other task failures: {task_items:?}"
+    );
+}
+
+/// An agent-emitted event is recorded as its emitter's, and the subscriber's dispatch
+/// Task is linked back to the Task the event was emitted from.
+#[tokio::test]
+async fn agent_event_is_attributed_to_its_emitter_and_links_the_subscriber_task_to_its_cause() {
+    use baml_rt_conversation::{operational::OperationalEventKind, view::ConversationItemContent};
+    use baml_rt_core::AgentEventCausation;
+    use baml_rt_provenance::vocabulary::{a2a_relations, semantic_labels};
+
+    let store = Arc::new(build_isolated_store().await);
+    let recorder = HostIngressRecorderImpl::new(Arc::clone(&store));
+    let ctx = ContextId::new(31, 7);
+    let emitter_id = test_agent_id();
+    let subscriber_id = test_agent_id();
+    boot_test_agent(&store, emitter_id.clone(), "diagnoser", "diagnoser@1.0.0").await;
+    boot_test_agent(&store, subscriber_id.clone(), "notifier", "notifier@1.0.0").await;
+    let emitting_task = TaskId::from_external(baml_rt_id::ExternalId::new("diagnose-task"));
+    let dispatch_task = TaskId::from_external(baml_rt_id::ExternalId::new("notify-task"));
+
+    let event = ProducedEvent {
+        routing_key: AgentDispatchRoutingKey::parse("agent:event").expect("routing"),
+        schema_version: EventSchemaVersion::parse("incident.diagnosed.v1").expect("schema"),
+        source_kind: EventSourceKind::parse("agent").expect("kind"),
+        source_key: EventSourceKey::parse("agent:diagnoser").expect("key"),
+        messages: vec![json!({"incident": "i-1"})],
+        context_id: Some(ctx.clone()),
+        task_id: None,
+        message_id: Some("agent-event:e-1".into()),
+        producer_key: None,
+        metadata: Some(
+            AgentEventCausation {
+                emitter_agent: AgentPackageName::parse("diagnoser").expect("package"),
+                emitter_agent_id: emitter_id.clone(),
+                causation_task_id: Some(emitting_task.clone()),
+                causation_message_id: Some(MessageId::from("diagnose-msg")),
+                hop_count: 2,
+            }
+            .into_metadata(),
+        ),
+    };
+    recorder
+        .record_agent_event_emitted(&event)
+        .await
+        .expect("emission lineage");
+    // Recording the same emission again (a publish retried after a restart) adds nothing.
+    recorder
+        .record_agent_event_emitted(&event)
+        .await
+        .expect("emission lineage, again");
+    let mut request = event.clone().into_dispatch_request();
+    request.task_id = Some(dispatch_task.clone());
+    recorder
+        .record_dispatch_accepted(&request, dispatch_target("notifier", subscriber_id.clone()))
+        .await
+        .expect("dispatch accepted");
+
+    let items = store
+        .conversation_context(&ctx, None)
+        .await
+        .expect("conversation_context");
+    let rows = items
+        .iter()
+        .filter_map(|item| match &item.content {
+            ConversationItemContent::Operational(op) => Some((item, op)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(rows.len(), 2, "one emission and one dispatch: {items:?}");
+    let task_of = |item: &baml_rt_conversation::view::ProvenanceConversationContextItem| {
+        item.attribution
+            .as_ref()
+            .and_then(|attribution| attribution.task_id.clone())
+    };
+    let (emission_item, emission) = rows
+        .iter()
+        .find(|(_, op)| op.kind == OperationalEventKind::AgentEventEmitted)
+        .expect("emission row");
+    assert_eq!(emission.agent_package.as_deref(), Some("diagnoser"));
+    assert_eq!(emission.hop_count, Some(2));
+    assert_eq!(task_of(emission_item), Some(emitting_task.clone()));
+    let (dispatch_item, dispatch) = rows
+        .iter()
+        .find(|(_, op)| op.kind == OperationalEventKind::DispatchAccepted)
+        .expect("dispatch row");
+    assert_eq!(dispatch.agent_package.as_deref(), Some("notifier"));
+    assert_eq!(dispatch.hop_count, Some(2));
+    assert_eq!(
+        dispatch.causation_task_id.as_deref(),
+        Some(emitting_task.as_str())
+    );
+    assert_eq!(task_of(dispatch_item), Some(dispatch_task.clone()));
+
+    let exported = GraphExporter::new(Arc::clone(&store))
+        .export_by_context(ctx.as_str())
+        .await
+        .expect("export");
+    let caused_by = exported
+        .edges
+        .iter()
+        .filter(|edge| edge.relation == semantic_labels::WAS_CAUSED_BY)
+        .collect::<Vec<_>>();
+    assert_eq!(caused_by.len(), 1, "{:?}", exported.edges);
+    assert!(
+        caused_by[0].from.contains(dispatch_task.as_str())
+            && caused_by[0].to.contains(emitting_task.as_str()),
+        "the subscriber's Task was caused by the emitting Task: {:?}",
+        caused_by[0]
+    );
+    let emitter_edges = exported
+        .edges
+        .iter()
+        .filter(|edge| edge.relation == a2a_relations::AGENT_EVENT_EMITTER)
+        .collect::<Vec<_>>();
+    assert_eq!(emitter_edges.len(), 1, "{:?}", exported.edges);
+    assert!(
+        emitter_edges[0].to.contains(emitter_id.as_str()),
+        "the emission is linked to the emitting Agent: {:?}",
+        emitter_edges[0]
     );
 }

@@ -76,7 +76,7 @@ The host checks every call the same way, whether deterministic TypeScript or the
 
 ### Addressing and `topic`
 
-Addressing is host-stamped: `source_kind = "agent"` and `source_key = "agent:<package>"`. The optional `topic` input narrows the key to `agent:<package>/<topic>`, so a subscriber can filter with `source_keys` or `source_key_prefixes` (for example `agent:grafana-investigator/payments`).
+Addressing is host-stamped: `source_kind = "agent"`, `source_key = "agent:<package>"`, `routing_key = "agent:event"` and `message_id = "agent-event:<eventId>"`. `source_kind = "agent"` is internal-only: `POST /events/publish`, `POST /agents/{pkg}/dispatch` and the Event Console refuse it, so `system/emit_event` is the only way onto the spine with that kind. The optional `topic` input narrows the key to `agent:<package>/<topic>`, so a subscriber can filter with `source_keys` or `source_key_prefixes` (for example `agent:grafana-investigator/payments`).
 
 A topic is one or more `/`-separated segments of ASCII letters, digits, `_`, `-` and `.`, at most 128 characters. A segment may not start with `.`, which rules out `.` and `..`. Whitespace, `:`, empty segments and leading or trailing `/` are refused. Topics are case-sensitive, as source keys and prefixes are. A prefix is a plain string prefix, so end it with `/` when it must stop at a segment boundary.
 
@@ -90,6 +90,31 @@ Without `dedupeKey` every call emits a new event. An empty `topic` or `dedupeKey
 
 Delivered agent events stay in the ingress inbox, which is what keeps the dedupe window open.
 
+### Causation metadata and `hopCount`
+
+The host stamps the causation of every emitted event and delivers it as the `metadata` of each subscriber's dispatch request:
+
+```json
+{
+  "emitterAgent": "grafana-investigator",
+  "emitterAgentId": "<AgentId of the emitter>",
+  "causationTaskId": "<Task the event was emitted from>",
+  "causationMessageId": "<message the emitting Invocation was handling>",
+  "hopCount": 1
+}
+```
+
+- Every field comes from the emitting Invocation. None is read from the tool input: a `hopCount`, `metadata` or emitter field a caller adds to the `system/emit_event` input changes nothing.
+- `hopCount` counts the agent-emitted events in the chain up to and including this one. An event emitted from a conversational turn, or while handling an event from an external source, carries `1`. An event emitted while handling an agent-emitted event carries that event's `hopCount + 1`.
+- The count travels on the Invocation the host opens for a dispatch and is inherited by its `withTask` units. An event emitted inside a unit is the same hop as one emitted outside it, and names the unit's Task as `causationTaskId`.
+- Delegation (`system/internal_a2a`) and `system/callback` open a conversational turn or a new dispatch of their own, which start again at `0`. A chain that passes through one of them is counted from there.
+
+### `max_hops`
+
+`system/emit_event` refuses an emission whose `hopCount` would be greater than the runner's `max_hops` (`--max-hops`, default 16, at least 1). The tool call fails with an error naming the hop and the limit; nothing is stored and nothing is dispatched.
+
+Self-delivery exclusion does not stop a cycle between two agents (A emits to B, B emits back to A), and every hop is an agent turn. `max_hops` is the runtime backstop for that and stays one: a later deploy-time cycle check over `emits` and `subscriptions` would complement it, not replace it. With `max_hops = 3`, the chain A → B → A → B runs and B's next emission is refused.
+
 ### Fan-out and delivery guarantees
 
 - **Concurrent fan-out.** Every subscriber matched by an event is dispatched at once; none waits for another's turn.
@@ -97,6 +122,8 @@ Delivered agent events stay in the ingress inbox, which is what keeps the dedupe
 - **One dispatch at a time per Context and subscriber.** Agent-emitted events of one Context run one after another in a subscriber, in emit order. Events of other Contexts run in the same subscriber at the same time, and other subscribers are not held back. The order is best-effort: a dispatch that failed and awaits retry does not block later events. A slow `onDispatch` therefore delays later agent events of its own Context for that agent, and no others.
 - **At-least-once, per subscriber.** The host writes a delivery record per `(event, subscriber)` when that subscriber accepts. An event is delivered once every matched subscriber has a record. A subscriber that rejects (`accepted: false`) or fails is dispatched again on each sweep of the agent event lane (`--event-poll-interval-secs`, 30 s when unset), and only that subscriber: the ones that accepted are not run again, also across a runner restart.
 - **Subscribers must be idempotent.** A redelivery carries the same `task_id` and `message_id` as the first attempt; that pair is the dedupe anchor.
+- **One Context, one Task per subscriber.** An emitted event always inherits the emitter's `context_id`; there is no override. Each matched subscriber handles it under a Task of its own, minted by the host from the Context, the event and the subscriber.
+- **Dispatch honours the Execution Lease and Revision Pinning.** Before `onDispatch` runs, for every source kind, the host admits the Context's pinned Revision for the subscriber and claims the `(Context, Agent)` Execution Lease, as conversational turns and Delegation do. When another boot holds the pair, the dispatch does not run here and counts as a delivery failure, so it is retried.
 - **No retry bound.** A subscriber that never accepts is retried on every sweep for as long as it is deployed and subscribed. Backoff, attempt limits and a dead-letter state are not implemented.
 
 ## Dispatch Protocol
@@ -119,16 +146,17 @@ The agent responds with `AgentDispatchAck { accepted: bool, detail: Option<Strin
 
 **HTTP endpoint**: `POST /agents/{pkg}/dispatch` (single-agent delivery; programmatic and callback paths).
 
-**Publish ingress**: `POST /events/publish` accepts a `ProducedEvent`, records `HostSourcePollRecorded` in provenance, matches all deployed agent subscriptions, and fans out dispatch to each subscriber. **Write ownership (single-writer):**
+**Publish ingress**: `POST /events/publish` accepts a `ProducedEvent`, records `HostSourcePollRecorded` in provenance, matches all deployed agent subscriptions, and fans out dispatch to each subscriber. Agent-emitted events take the same publish spine from the agent event lane and record `AgentEventEmitted` in its place. **Write ownership (single-writer):**
 
 | Outcome | Writer |
 | --- | --- |
-| `HostSourcePollRecorded` | Publish handler (`record_source_poll`) |
+| `HostSourcePollRecorded` | Publish handler (`record_source_poll`), every source kind except `agent` |
+| `AgentEventEmitted` | Publish spine, first publish of an agent-emitted event (`record_agent_event_emitted`) |
 | `HostDispatchAccepted` | Runner dispatch boundary (`record_dispatch_accepted`) |
 | `HostDispatchRejected` (agent `accepted: false`) | Runner dispatch boundary (`record_dispatch_rejected`, `failure_kind: rejected`) |
 | `HostDispatchRejected` / transport (`dispatch_transport_error`) | Publish handler only when fan-out returns `SubscriberDeliveryFailure::Dispatch` (transport; dispatch never reached an agent ack) |
 
-Each row uses content-addressable identity (`HostIngressPollKey`, `HostIngressDispatchOutcomeKey`) so re-emits UPSERT one graph `Message` node. **`HOST_DISPATCH_TARGET` edges resolve to the stable `Agent`** identified by `target_agent_id` on the dispatch event (via [`DispatchTarget`](../../crates/baml-rt-core/src/agent_routing/dispatch_target.rs) at write time). The route is the package name alone; it is not used to mint stub agent nodes. When no agent is deployed, transport rejects may omit `target_agent_id` and write the operational row only.
+Each row uses content-addressable identity (`HostIngressPollKey`, `HostIngressDispatchOutcomeKey`) so re-emits UPSERT one graph `Message` node. The accepted dispatch of an agent-emitted event is keyed by the event as well, so each event an emitter sends a subscriber within one Context keeps its own row. **`HOST_DISPATCH_TARGET` edges resolve to the stable `Agent`** identified by `target_agent_id` on the dispatch event (via [`DispatchTarget`](../../crates/baml-rt-core/src/agent_routing/dispatch_target.rs) at write time). The route is the package name alone; it is not used to mint stub agent nodes. When no agent is deployed, transport rejects may omit `target_agent_id` and write the operational row only.
 
 Host poll ingress user messages attach processing to the runner control-plane instance (`RunnerRuntimeInstance`); they do not mint `WAS_EXECUTED_BY` edges to a nil agent id.
 
@@ -165,9 +193,20 @@ The runtime wires `onDispatch` onto `globalThis`. When a dispatch request arrive
 
 ## Provenance
 
-`HostSourcePollRecorded`, `HostDispatchAccepted`, and `HostDispatchRejected` emit **event-level lineage** (ops/Mermaid) and project to **`operational_event` conversation-history rows** (`role: host`, kinds such as `source_poll_recorded`, `dispatch_accepted`, `dispatch_rejected`, `dispatch_transport_error`). These rows appear in HTTP `profile=full` only; `profile=compact` strips them. They are **not** included in BAML `conversation_transcript` projection.
+`HostSourcePollRecorded`, `AgentEventEmitted`, `HostDispatchAccepted`, and `HostDispatchRejected` emit **event-level lineage** (ops/Mermaid) and project to **`operational_event` conversation-history rows** (`role: host`, kinds such as `source_poll_recorded`, `agent_event_emitted`, `dispatch_accepted`, `dispatch_rejected`, `dispatch_transport_error`). These rows appear in HTTP `profile=full` only; `profile=compact` strips them. They are **not** included in BAML `conversation_transcript` projection.
 
 For `host.source-records.v1`, actionable ingress text is **also** written per dispatch unit in each `withTask` prelude (task-scoped ingress `user` `Message` with `user_speaker_kind: ingress` and derived activity anchor); publish does **not** also emit a global poll-batch `user` line. Each `withTask` prelude injects the unit’s `records[]` slice as **wire JSON** (delimiter `--- host.source-records.v1 ---` + pretty-printed `{ "records": [...] }`) — the same fields the agent receives in dispatch `messages[0]`; the host does **not** rewrite records into title/description summaries. Agents own interpretation in `onDispatch` / BAML. Dispatch requests carry optional `context_id`, `task_id`, and `message_id`; scope is built via `invocation_scope_for_agent_dispatch` in `crates/baml-rt-core/src/dispatch.rs`.
+
+### Agent-emitted events
+
+An agent's emission is recorded as the emitter's, never as a host poll:
+
+- **No poll row.** An agent-emitted event writes no `source_poll_recorded` row. That also keeps the Karakara Gate's flow origin where the Context's real ingress put it: a chain started from a chat stays a live-chat flow.
+- **Emission row.** The first publish writes one `AgentEventEmitted` row (`agent_event_emitted`) per event. It carries the emitter's Agent Package, the event's `hop_count`, and as `task_id` the Task the event was emitted from, and is linked to the emitting Agent (`A2A_AGENT_EVENT_EMITTER`). Its identity is derived from the event, so a publish repeated after a restart overwrites the row.
+- **Causal edge.** When a subscriber accepts, its `dispatch_accepted` row carries the subscriber's own Task as `task_id`, the emitting Task as `causation_task_id`, and the `hop_count`. The graph gets one edge per subscriber: dispatch `Task` → emitting `Task`, `WAS_CAUSED_BY`. A chain is read by following those edges from Task to Task.
+- **One Context.** Every row and Task of the chain is in the Context of the first emission.
+
+`GET /contexts/{context_id}/conversation-history` (`profile=full`) returns these fields on the `operational_event` rows.
 
 Failed tool calls, LLM failures (`llm_call_failed`), prompt rejections (`prompt_rejected`), and terminal task status transitions (`task_status_changed`) also project as `operational_event` rows with `role: system` when present in the provenance graph.
 

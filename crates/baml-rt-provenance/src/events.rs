@@ -27,11 +27,12 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     host_ingress_identity::{
-        activity_anchor_for_dispatch_outcome, activity_anchor_for_poll, dispatch_outcome_key,
+        activity_anchor_for_agent_event_emitted, activity_anchor_for_dispatch_outcome,
+        activity_anchor_for_poll, dispatch_outcome_key,
     },
     host_ingress_types::{
-        HostDispatchFailureKind, HostDispatchRejectedSpec, HostIngressKind, HostIngressPollKey,
-        HostIngressSourceRef,
+        HostDispatchCausation, HostDispatchFailureKind, HostDispatchRejectedSpec, HostIngressKind,
+        HostIngressPollKey, HostIngressSourceRef,
     },
     metamodel::TaskStatusKind,
 };
@@ -563,6 +564,22 @@ pub enum ProvEventData {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         source_message_ts: Vec<String>,
     },
+    /// An Agent emitted an event onto the Host Event Spine (`system/emit_event`).
+    ///
+    /// Recorded once per event before fan-out, in place of the poll row an external
+    /// source gets: the emission belongs to the emitting Agent and Task, not to the host.
+    AgentEventEmitted {
+        /// Host-fixed message id of the event (`agent-event:<id>`).
+        event_id: MessageId,
+        schema_version: String,
+        source_key: String,
+        emitter_package: String,
+        emitter_agent_id: AgentId,
+        /// Task the event was emitted from; absent when the emitting Invocation had none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        emitter_task_id: Option<TaskId>,
+        hop_count: u32,
+    },
     /// Host delivered a source-records batch to an agent instance.
     HostDispatchAccepted {
         routing_key: String,
@@ -575,6 +592,10 @@ pub enum ProvEventData {
         producer_key: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target_agent_id: Option<AgentId>,
+        /// Set when the delivered event was emitted by an agent: the normalizer links
+        /// the subscriber's Task back to the emitting Task.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        causation: Option<HostDispatchCausation>,
     },
     /// Host dispatch to a subscriber failed (agent rejected or transport error).
     HostDispatchRejected {
@@ -657,6 +678,19 @@ pub struct GlobalEvent {
     pub context_id: ContextId,
     pub timestamp_ms: u64,
     pub data: ProvEventData,
+}
+
+/// Host-stamped facts of one agent event emission ([`ProvEvent::agent_event_emitted`]).
+#[derive(Debug, Clone)]
+pub struct AgentEventEmittedSpec {
+    pub context_id: ContextId,
+    pub event_id: MessageId,
+    pub schema_version: String,
+    pub source_key: String,
+    pub emitter_package: String,
+    pub emitter_agent_id: AgentId,
+    pub emitter_task_id: Option<TaskId>,
+    pub hop_count: u32,
 }
 
 /// Full field set of a typed delegation lineage record.
@@ -2126,6 +2160,68 @@ impl ProvEvent {
                 source_key,
                 producer_key,
                 target_agent_id: target.agent_id,
+                causation: None,
+            },
+        })
+    }
+
+    /// Mark an accepted dispatch as caused by an agent-emitted event. The row is then
+    /// keyed by that event too, so a later event to the same subscriber does not replace it.
+    #[must_use]
+    pub fn caused_by_agent_event(mut self, cause: HostDispatchCausation) -> Self {
+        let ProvEvent::Global(event) = &mut self else {
+            return self;
+        };
+        let ProvEventData::HostDispatchAccepted {
+            routing_key,
+            target_package,
+            target_instance,
+            source_kind,
+            source_key,
+            causation,
+            ..
+        } = &mut event.data
+        else {
+            return self;
+        };
+        let outcome = dispatch_outcome_key(
+            event.context_id.clone(),
+            HostIngressKind::DispatchAccepted,
+            routing_key.as_str(),
+            target_package.clone(),
+            target_instance.clone(),
+            HostIngressSourceRef::from_fields(source_kind, source_key),
+        )
+        .for_event(Some(cause.event_id.clone()));
+        event.id = activity_anchor_for_dispatch_outcome(&outcome);
+        *causation = Some(cause);
+        self
+    }
+
+    /// An Agent emitted `event_id` onto the Host Event Spine.
+    pub fn agent_event_emitted(spec: AgentEventEmittedSpec) -> Self {
+        let AgentEventEmittedSpec {
+            context_id,
+            event_id,
+            schema_version,
+            source_key,
+            emitter_package,
+            emitter_agent_id,
+            emitter_task_id,
+            hop_count,
+        } = spec;
+        ProvEvent::Global(GlobalEvent {
+            id: activity_anchor_for_agent_event_emitted(&context_id, event_id.as_str()),
+            context_id,
+            timestamp_ms: now_millis(),
+            data: ProvEventData::AgentEventEmitted {
+                event_id,
+                schema_version,
+                source_key,
+                emitter_package,
+                emitter_agent_id,
+                emitter_task_id,
+                hop_count,
             },
         })
     }

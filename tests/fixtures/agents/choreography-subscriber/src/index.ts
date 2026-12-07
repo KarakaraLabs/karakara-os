@@ -7,7 +7,8 @@
  *
  * Each dispatch first records a receipt: a `system/discover_tools` call whose query
  * spells out the addressing the host stamped on the request, so runner tests can read
- * what the subscriber actually received from the Context's history. When the payload
+ * what the subscriber actually received from the Context's history, the causation
+ * metadata the host stamped on an agent-emitted event included. When the payload
  * carries `holdMs`, the turn is then kept open for at least that long by awaiting host
  * tool sessions (the JS thread is not blocked), so deliveries can overlap in time.
  * A last call, `window`, records when the turn started and ended.
@@ -62,10 +63,14 @@ __chat_register({
       source_kind?: string;
       source_key?: string;
     };
+    const stamped = request.metadata || {};
     await probeHost(ctx,
       `receipt token=${token} message_id=${request.message_id} task_id=${request.task_id} ` +
         `context_id=${request.context_id} routing_key=${request.routing_key} ` +
-        `source_kind=${request.source_kind} source_key=${request.source_key}`,
+        `source_kind=${request.source_kind} source_key=${request.source_key} ` +
+        `hop_count=${stamped.hopCount} emitter=${stamped.emitterAgent} ` +
+        `emitter_agent_id=${stamped.emitterAgentId} causation_task=${stamped.causationTaskId} ` +
+        `causation_message=${stamped.causationMessageId}`,
     );
     const startedAt = Date.now();
     while (Date.now() - startedAt < holdMs) {

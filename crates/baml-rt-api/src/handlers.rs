@@ -1632,6 +1632,21 @@ pub async fn post_dispatch(
             return (AxumStatus::BAD_REQUEST, e.to_string()).into_response();
         }
     };
+    // As on publish: the host trusts the causation metadata of an agent-emitted event
+    // (its `hopCount`, its emitting Task), so no caller may hand one in.
+    if request
+        .source_kind
+        .as_ref()
+        .is_some_and(|kind| kind.as_str() == baml_rt_core::AGENT_EVENT_SOURCE_KIND)
+    {
+        record_metric("bad_request");
+        return bad_request_problem(format!(
+            "source_kind '{}' is reserved for events emitted by agents through \
+             system/emit_event",
+            baml_rt_core::AGENT_EVENT_SOURCE_KIND
+        ))
+        .into_response();
+    }
 
     match state.registry.handle_dispatch(&key, request).await {
         Ok(ack) => {

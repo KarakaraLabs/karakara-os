@@ -86,6 +86,8 @@ pub fn session_ctx(value: &str) -> ToolSessionContext {
             &[ToolSecretRequest::api_key(SECRET, "fixture", "fixture")],
         ),
         task_id: None,
+        message_id: None,
+        hop_count: 0,
         execution_classifier: None,
     }
 }

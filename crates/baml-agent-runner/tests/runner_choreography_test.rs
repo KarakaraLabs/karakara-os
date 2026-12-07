@@ -39,7 +39,13 @@ const EMITTER: &str = "choreography-emitter";
 const SUBSCRIBER: &str = "choreography-subscriber";
 /// A second subscriber to the probe schema that rejects or fails on demand.
 const FLAKY_SUBSCRIBER: &str = "choreography-flaky-subscriber";
+/// Answers a chain or ping event with another event, emitted from a `withTask` unit.
+const RELAY: &str = "choreography-relay";
 const PROBE_SCHEMA: &str = "choreography.probe.v1";
+/// The relay answers it with the probe schema: emitter → relay → subscriber.
+const CHAIN_SCHEMA: &str = "choreography.chain.v1";
+/// The relay answers it with a pong, which the emitter answers with another ping.
+const PING_SCHEMA: &str = "choreography.ping.v1";
 /// Long enough that only the emit wake-up, never the periodic sweep, can deliver in time.
 const LONG_POLL_INTERVAL_SECS: u64 = 3600;
 /// The shortest sweep the runner accepts, for tests that watch a delivery being retried.
@@ -81,6 +87,15 @@ struct RunningRunnerProcess {
 
 impl RunningRunnerProcess {
     async fn start(dirs: &RunnerDirs, event_poll_interval_secs: u64) -> Self {
+        Self::start_with_max_hops(dirs, event_poll_interval_secs, None).await
+    }
+
+    /// [`Self::start`] with `--max-hops` set, or the runner's default when `None`.
+    async fn start_with_max_hops(
+        dirs: &RunnerDirs,
+        event_poll_interval_secs: u64,
+        max_hops: Option<u32>,
+    ) -> Self {
         let addr = reserve_ephemeral_addr("127.0.0.1");
         let base_url = format!("http://{addr}");
         let log_path = std::env::temp_dir().join(format!(
@@ -109,6 +124,7 @@ impl RunningRunnerProcess {
             .arg(TEST_RUNNER_TOKEN)
             .arg("--event-poll-interval-secs")
             .arg(event_poll_interval_secs.to_string())
+            .args(max_hops.map(|max_hops| format!("--max-hops={max_hops}")))
             .env(
                 "RUST_LOG",
                 "info,baml_rt_provenance=warn,baml_rt_core::bus=warn",
@@ -316,6 +332,67 @@ fn history_contents(history: &Value) -> impl Iterator<Item = &Value> {
         .into_iter()
         .flatten()
         .filter_map(|item| item.get("content"))
+}
+
+/// Operational rows of `kind` in the Context's history, oldest first.
+fn operational_rows<'a>(history: &'a Value, kind: &str) -> Vec<&'a Value> {
+    history
+        .get("items")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|item| item.pointer("/content/kind").and_then(Value::as_str) == Some(kind))
+        .collect()
+}
+
+/// String at `pointer` in a history item; panics with the item when it is missing.
+fn row_str<'a>(row: &'a Value, pointer: &str) -> &'a str {
+    row.pointer(pointer)
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("history row carries no `{pointer}`: {row}"))
+}
+
+/// The row recording that `agent_package` emitted an event at hop `hop_count`.
+fn emission_row<'a>(history: &'a Value, agent_package: &str, hop_count: u64) -> &'a Value {
+    let rows = operational_rows(history, "agent_event_emitted")
+        .into_iter()
+        .filter(|row| {
+            row.pointer("/content/agent_package")
+                .and_then(Value::as_str)
+                == Some(agent_package)
+                && row.pointer("/content/hop_count").and_then(Value::as_u64) == Some(hop_count)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        rows.len(),
+        1,
+        "exactly one emission by {agent_package} at hop {hop_count} expected: {history}"
+    );
+    rows[0]
+}
+
+/// The accepted dispatch of an agent-emitted event to `agent_package` at hop `hop_count`.
+fn caused_dispatch_row<'a>(history: &'a Value, agent_package: &str, hop_count: u64) -> &'a Value {
+    let rows = operational_rows(history, "dispatch_accepted")
+        .into_iter()
+        .filter(|row| {
+            row.pointer("/content/agent_package")
+                .and_then(Value::as_str)
+                == Some(agent_package)
+                && row.pointer("/content/hop_count").and_then(Value::as_u64) == Some(hop_count)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        rows.len(),
+        1,
+        "exactly one accepted dispatch to {agent_package} at hop {hop_count} expected: {history}"
+    );
+    rows[0]
+}
+
+/// Marks the relay fixture recorded for `token`, one per dispatch it handled.
+fn relay_marks(history: &Value, token: &str) -> Vec<String> {
+    fixture_marks(history, "system/discover_tools", "relay", token)
 }
 
 /// Marks a fixture left in the Context's history for `token`: the queries of its
@@ -764,6 +841,31 @@ async fn publish_api_rejects_events_claiming_the_agent_source_kind() {
         "rejection should say the source kind is reserved: {body}"
     );
 
+    // Direct dispatch is no way around it: a request claiming the kind could carry a
+    // causation of its caller's choosing, `hopCount` included.
+    let dispatched = client
+        .post(format!("{}/agents/{SUBSCRIBER}/dispatch", runner.base_url))
+        .header("X-Runner-Token", TEST_RUNNER_TOKEN)
+        .json(&json!({
+            "routing_key": "agent:event",
+            "message_type": PROBE_SCHEMA,
+            "source_kind": "agent",
+            "source_key": format!("agent:{EMITTER}"),
+            "messages": [{ "token": "forged", "holdMs": 0 }],
+            "context_id": forged_context.to_string(),
+            "message_id": "dispatched-forged",
+            "metadata": { "emitterAgent": EMITTER, "hopCount": 0 },
+        }))
+        .send()
+        .await
+        .expect("POST /agents/{pkg}/dispatch");
+    assert_eq!(dispatched.status(), StatusCode::BAD_REQUEST);
+    let body = dispatched.text().await.unwrap_or_default();
+    assert!(
+        body.contains("reserved"),
+        "rejection should say the source kind is reserved: {body}"
+    );
+
     // Same event under an external source kind is published and reaches the subscriber,
     // so the rejection above is about the kind and nothing else.
     let operator_context = ContextId::new(743, 2);
@@ -940,6 +1042,8 @@ async fn discovery_exposes_each_agents_outbound_contract() {
             "choreography.probe.v1",
             "choreography.unheard.v1",
             "choreography.scoped.v1",
+            "choreography.chain.v1",
+            "choreography.ping.v1",
             "system.reserved.v1"
         ])
     );
@@ -964,7 +1068,8 @@ async fn discovery_exposes_each_agents_outbound_contract() {
             EMITTER,
             format!(
                 "discovered {EMITTER} emits=[choreography.probe.v1,choreography.unheard.v1,\
-                 choreography.scoped.v1,system.reserved.v1] subscribes=[]"
+                 choreography.scoped.v1,choreography.chain.v1,choreography.ping.v1,\
+                 system.reserved.v1] subscribes=[]"
             ),
         ),
         (
@@ -1058,8 +1163,9 @@ async fn topic_scopes_the_source_key_for_prefix_subscribers() {
 
     let receipts = subscriber_receipts(&history, "scoped");
     assert_eq!(receipts.len(), 1, "{history}");
-    assert!(
-        receipts[0].ends_with(&format!("source_key=agent:{EMITTER}/payments")),
+    assert_eq!(
+        mark_field(&receipts[0], "source_key"),
+        format!("agent:{EMITTER}/payments"),
         "the host must build the source key from package and topic: {}",
         receipts[0]
     );
@@ -1443,4 +1549,324 @@ async fn subscriber_that_accepted_is_not_dispatched_again_after_restart() {
             "{attempt}"
         );
     }
+}
+
+#[tokio::test]
+async fn host_stamps_causation_and_ignores_hop_count_in_tool_input() {
+    let _permit = e2e_serial_gate().acquire().await.expect("acquire e2e gate");
+    let fixtures = build_fixtures().await;
+    let dirs = RunnerDirs::new();
+    let runner = RunningRunnerProcess::start(&dirs, LONG_POLL_INTERVAL_SECS).await;
+    let client = reqwest::Client::new();
+    enforce_karakara_gate(&client, &runner.base_url).await;
+    deploy_fixtures(&client, &runner.base_url, &fixtures).await;
+
+    // `hop=7` puts `hopCount: 7` in the tool input. The host ignores the stray field:
+    // the event leaves as the first hop it is.
+    let context_id = ContextId::new(752, 1);
+    emit(
+        &client,
+        &runner,
+        &context_id,
+        "choreography-forged-hop",
+        &format!("emit {PROBE_SCHEMA} forged hop=7"),
+    )
+    .await;
+    emit(
+        &client,
+        &runner,
+        &context_id,
+        "choreography-honest-hop",
+        &format!("emit {PROBE_SCHEMA} honest"),
+    )
+    .await;
+    let history = wait_for_history(
+        &client,
+        &runner,
+        &context_id,
+        delivery_timeout(),
+        "both events to be delivered",
+        |history| {
+            !dispatch_windows(history, SUBSCRIBER, "honest").is_empty()
+                && !dispatch_windows(history, SUBSCRIBER, "forged").is_empty()
+        },
+    )
+    .await;
+
+    let mut receipts = subscriber_receipts(&history, "honest");
+    receipts.extend(subscriber_receipts(&history, "forged"));
+    assert_eq!(receipts.len(), 2, "{history}");
+
+    let emitter_task = TaskId::for_live_stream(
+        &context_id,
+        &MessageId::from_external(ExternalId::new("choreography-honest-hop".to_string())),
+    );
+    for receipt in &receipts {
+        assert_eq!(mark_field(receipt, "hop_count"), "1", "{receipt}");
+        assert_eq!(mark_field(receipt, "emitter"), EMITTER, "{receipt}");
+        uuid::Uuid::parse_str(mark_field(receipt, "emitter_agent_id"))
+            .unwrap_or_else(|_| panic!("emitterAgentId must be the emitter's AgentId: {receipt}"));
+    }
+    let honest = &receipts[0];
+    assert_eq!(
+        mark_field(honest, "causation_task"),
+        emitter_task.as_str(),
+        "causationTaskId is the Task the event was emitted from: {honest}"
+    );
+    assert_eq!(
+        mark_field(honest, "causation_message"),
+        "choreography-honest-hop",
+        "causationMessageId is the message the emitting turn was handling: {honest}"
+    );
+}
+
+#[tokio::test]
+async fn chain_through_a_with_task_unit_counts_hops_and_links_each_task_to_its_cause() {
+    let _permit = e2e_serial_gate().acquire().await.expect("acquire e2e gate");
+    let fixtures = build_fixtures().await;
+    let (relay_pkg, _relay_cleanup) = build_fixture(RELAY).await;
+    let dirs = RunnerDirs::new();
+    let runner = RunningRunnerProcess::start(&dirs, LONG_POLL_INTERVAL_SECS).await;
+    let client = reqwest::Client::new();
+    enforce_karakara_gate(&client, &runner.base_url).await;
+    deploy_fixtures(&client, &runner.base_url, &fixtures).await;
+    publish_and_deploy_fixture(&client, &runner.base_url, &relay_pkg).await;
+
+    // emitter --chain--> relay --probe (from a withTask unit)--> subscriber, and the
+    // emitter too: it subscribes to every agent event but its own.
+    let context_id = ContextId::new(753, 1);
+    emit(
+        &client,
+        &runner,
+        &context_id,
+        "choreography-chain",
+        &format!("emit {CHAIN_SCHEMA} chain"),
+    )
+    .await;
+    let history = wait_for_history(
+        &client,
+        &runner,
+        &context_id,
+        delivery_timeout(),
+        "the chain to reach the subscriber and every dispatch to be recorded",
+        |history| {
+            !dispatch_windows(history, SUBSCRIBER, "chain").is_empty()
+                && operational_rows(history, "dispatch_accepted").len() >= 3
+        },
+    )
+    .await;
+
+    let relay_marks = relay_marks(&history, "chain");
+    assert_eq!(relay_marks.len(), 1, "{history}");
+    let relay_mark = &relay_marks[0];
+    let receipts = subscriber_receipts(&history, "chain");
+    assert_eq!(receipts.len(), 1, "{history}");
+    let receipt = &receipts[0];
+
+    // What each hop was handed: the count grows by one per emission, and an event
+    // emitted inside a withTask unit names the unit's Task as its cause.
+    let emitter_task = TaskId::for_live_stream(
+        &context_id,
+        &MessageId::from_external(ExternalId::new("choreography-chain".to_string())),
+    );
+    let relay_task = mark_field(relay_mark, "task_id");
+    let relay_unit_task = mark_field(relay_mark, "unit_task_id");
+    let subscriber_task = mark_field(receipt, "task_id");
+    assert_eq!(mark_field(relay_mark, "hop_count"), "1", "{relay_mark}");
+    assert_eq!(mark_field(receipt, "hop_count"), "2", "{receipt}");
+    assert_eq!(mark_field(receipt, "emitter"), RELAY, "{receipt}");
+    assert_eq!(
+        mark_field(receipt, "causation_task"),
+        relay_unit_task,
+        "{receipt}"
+    );
+    assert_eq!(
+        mark_field(receipt, "context_id"),
+        context_id.as_str(),
+        "the whole chain stays in the emitter's Context: {receipt}"
+    );
+    let tasks = [
+        emitter_task.as_str(),
+        relay_task,
+        relay_unit_task,
+        subscriber_task,
+    ];
+    for (index, task) in tasks.iter().enumerate() {
+        assert!(
+            !tasks[..index].contains(task),
+            "every participant runs under a Task of its own: {tasks:?}"
+        );
+    }
+
+    // What the Context's history shows: each emission belongs to its emitter and Task.
+    let first_emission = emission_row(&history, EMITTER, 1);
+    assert_eq!(
+        row_str(first_emission, "/content/task_id"),
+        emitter_task.as_str()
+    );
+    let second_emission = emission_row(&history, RELAY, 2);
+    assert_eq!(
+        row_str(second_emission, "/content/task_id"),
+        relay_unit_task
+    );
+    assert!(
+        operational_rows(&history, "source_poll_recorded").is_empty(),
+        "an agent's emission is never recorded as a host poll: {history}"
+    );
+
+    // Each dispatch is recorded under the subscriber's own Task and names its cause.
+    let relay_dispatch = caused_dispatch_row(&history, RELAY, 1);
+    assert_eq!(row_str(relay_dispatch, "/content/task_id"), relay_task);
+    assert_eq!(
+        row_str(relay_dispatch, "/content/causation_task_id"),
+        emitter_task.as_str()
+    );
+    let subscriber_dispatch = caused_dispatch_row(&history, SUBSCRIBER, 2);
+    assert_eq!(
+        row_str(subscriber_dispatch, "/content/task_id"),
+        subscriber_task
+    );
+    assert_eq!(
+        row_str(subscriber_dispatch, "/content/causation_task_id"),
+        relay_unit_task
+    );
+    let emitter_dispatch = caused_dispatch_row(&history, EMITTER, 2);
+    assert_eq!(
+        row_str(emitter_dispatch, "/content/causation_task_id"),
+        relay_unit_task
+    );
+    assert_ne!(
+        row_str(emitter_dispatch, "/content/task_id"),
+        subscriber_task,
+        "two subscribers of one event get a Task each: {history}"
+    );
+}
+
+/// A tool call the model chooses is executed one-shot, not through a session the
+/// agent's TypeScript opened; the event it emits is the same hop with the same cause.
+#[tokio::test]
+async fn event_emitted_by_one_shot_tool_execution_is_counted_and_attributed_alike() {
+    let _permit = e2e_serial_gate().acquire().await.expect("acquire e2e gate");
+    let fixtures = build_fixtures().await;
+    let (relay_pkg, _relay_cleanup) = build_fixture(RELAY).await;
+    let dirs = RunnerDirs::new();
+    let runner = RunningRunnerProcess::start(&dirs, LONG_POLL_INTERVAL_SECS).await;
+    let client = reqwest::Client::new();
+    enforce_karakara_gate(&client, &runner.base_url).await;
+    deploy_fixtures(&client, &runner.base_url, &fixtures).await;
+    publish_and_deploy_fixture(&client, &runner.base_url, &relay_pkg).await;
+
+    let context_id = ContextId::new(755, 1);
+    emit(
+        &client,
+        &runner,
+        &context_id,
+        "choreography-oneshot",
+        &format!("emit {CHAIN_SCHEMA} oneshot"),
+    )
+    .await;
+    let history = wait_for_history(
+        &client,
+        &runner,
+        &context_id,
+        delivery_timeout(),
+        "the relay's one-shot emission to reach the subscriber and every dispatch to be recorded",
+        |history| {
+            !dispatch_windows(history, SUBSCRIBER, "oneshot").is_empty()
+                && operational_rows(history, "dispatch_accepted").len() >= 3
+        },
+    )
+    .await;
+
+    let relay_marks = relay_marks(&history, "oneshot");
+    assert_eq!(relay_marks.len(), 1, "{history}");
+    let relay_unit_task = mark_field(&relay_marks[0], "unit_task_id");
+    let receipts = subscriber_receipts(&history, "oneshot");
+    assert_eq!(receipts.len(), 1, "{history}");
+    let receipt = &receipts[0];
+    assert_eq!(mark_field(receipt, "hop_count"), "2", "{receipt}");
+    assert_eq!(mark_field(receipt, "emitter"), RELAY, "{receipt}");
+    assert_eq!(
+        mark_field(receipt, "causation_task"),
+        relay_unit_task,
+        "{receipt}"
+    );
+    let subscriber_dispatch = caused_dispatch_row(&history, SUBSCRIBER, 2);
+    assert_eq!(
+        row_str(subscriber_dispatch, "/content/causation_task_id"),
+        relay_unit_task
+    );
+}
+
+#[tokio::test]
+async fn max_hops_cuts_off_a_cycle_between_two_agents() {
+    const MAX_HOPS: u32 = 3;
+    let _permit = e2e_serial_gate().acquire().await.expect("acquire e2e gate");
+    ensure_fixture_runtime_types();
+    let (emitter_pkg, _emitter_cleanup) = build_fixture(EMITTER).await;
+    let (relay_pkg, _relay_cleanup) = build_fixture(RELAY).await;
+    let dirs = RunnerDirs::new();
+    let runner =
+        RunningRunnerProcess::start_with_max_hops(&dirs, RETRY_SWEEP_INTERVAL_SECS, Some(MAX_HOPS))
+            .await;
+    let client = reqwest::Client::new();
+    enforce_karakara_gate(&client, &runner.base_url).await;
+    publish_and_deploy_fixture(&client, &runner.base_url, &emitter_pkg).await;
+    publish_and_deploy_fixture(&client, &runner.base_url, &relay_pkg).await;
+
+    // ping (hop 1) → relay → pong (hop 2) → emitter → ping (hop 3) → relay, whose next
+    // pong would be hop 4.
+    let context_id = ContextId::new(754, 1);
+    emit(
+        &client,
+        &runner,
+        &context_id,
+        "choreography-cycle",
+        &format!("emit {PING_SCHEMA} cycle"),
+    )
+    .await;
+    let history = wait_for_history(
+        &client,
+        &runner,
+        &context_id,
+        delivery_timeout(),
+        "the relay to be refused the emission past max_hops",
+        |history| {
+            relay_marks(history, "cycle")
+                .iter()
+                .any(|mark| mark.contains(" error="))
+        },
+    )
+    .await;
+
+    let marks = relay_marks(&history, "cycle");
+    assert_eq!(
+        marks.len(),
+        2,
+        "the relay is reached at hops 1 and 3: {history}"
+    );
+    assert_eq!(mark_field(&marks[0], "hop_count"), "1", "{}", marks[0]);
+    assert!(marks[0].contains(" emitted="), "{}", marks[0]);
+    assert_eq!(mark_field(&marks[1], "hop_count"), "3", "{}", marks[1]);
+    let refusal = mark_field(&marks[1], "error");
+    assert!(
+        refusal.contains("hop_4") && refusal.contains(&format!("max_hops={MAX_HOPS}")),
+        "the refusal should name the hop and the limit: {refusal}"
+    );
+
+    // Several sweeps later the chain has not moved: the refused event was never
+    // enqueued, so nothing was emitted or dispatched past hop 3.
+    sleep(Duration::from_secs(3 * RETRY_SWEEP_INTERVAL_SECS)).await;
+    let history = conversation_history(&client, &runner.base_url, &context_id).await;
+    assert_eq!(relay_marks(&history, "cycle").len(), 2, "{history}");
+    let emitted_hops = operational_rows(&history, "agent_event_emitted")
+        .iter()
+        .map(|row| row.pointer("/content/hop_count").and_then(Value::as_u64))
+        .collect::<Vec<_>>();
+    assert_eq!(emitted_hops, vec![Some(1), Some(2), Some(3)], "{history}");
+    assert_eq!(
+        operational_rows(&history, "dispatch_accepted").len(),
+        3,
+        "one dispatch per emitted event, none for the refused one: {history}"
+    );
 }

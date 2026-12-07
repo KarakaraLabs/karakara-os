@@ -504,6 +504,8 @@ mod tests {
                 &[ToolSecretRequest::api_key("API_KEY", "test", "test")],
             ),
             task_id: None,
+            message_id: None,
+            hop_count: 0,
             execution_classifier: None,
         }
     }

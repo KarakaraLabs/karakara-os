@@ -31,6 +31,11 @@ pub trait HostIngressRecorder: Send + Sync {
     /// Persist poll ingestion before subscriber fan-out.
     async fn record_source_poll(&self, event: &ProducedEvent) -> Result<()>;
 
+    /// Persist an agent-emitted event before subscriber fan-out, attributed to the
+    /// Agent and Task it was emitted from. Takes the place of
+    /// [`Self::record_source_poll`] for events with the agent source kind.
+    async fn record_agent_event_emitted(&self, event: &ProducedEvent) -> Result<()>;
+
     /// Write a global poll-batch `user` message (explicit/tests only; not used on
     /// `host.source-records.v1` publish — unit preludes own actionable ingress text).
     async fn record_ingress_poll_user_message(

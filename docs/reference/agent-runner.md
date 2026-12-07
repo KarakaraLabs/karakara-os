@@ -228,6 +228,8 @@ karak serve \
   --runner-token "$RUNNER_TOKEN"
 ```
 
+`--max-hops <n>` (default 16, at least 1) bounds a chain of agent-emitted events: `system/emit_event` refuses an emission whose `hopCount` would exceed it. See [host-to-agent-event-delivery.md](../assertions/host-to-agent-event-delivery.md#max_hops).
+
 ## Debugging and Observability
 
 ### Logging

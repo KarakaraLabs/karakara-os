@@ -24,6 +24,19 @@ pub fn format_source_poll_summary(
     )
 }
 
+/// Summary line for `AgentEventEmitted` transcript rows.
+#[must_use]
+pub fn format_agent_event_emitted_summary(
+    schema_version: &str,
+    emitter_package: &str,
+    source_key: &str,
+    hop_count: u32,
+) -> String {
+    format!(
+        "Agent event emitted ({schema_version}) by {emitter_package} as {source_key}, hop {hop_count}"
+    )
+}
+
 /// Summary line for `HostDispatchAccepted` transcript rows.
 #[must_use]
 pub fn format_dispatch_accepted_summary(
@@ -84,6 +97,20 @@ pub fn host_ingress_summary_from_props(
                 count,
             ))
         }
+        "agent_event_emitted" => {
+            let schema = prop_str(props, a2a::HOST_INGRESS_SCHEMA_VERSION)
+                .unwrap_or_else(|| "unknown".to_string());
+            let emitter = prop_str(props, a2a::HOST_INGRESS_EMITTER_PACKAGE)
+                .unwrap_or_else(|| "unknown".into());
+            let source_key =
+                prop_str(props, a2a::HOST_INGRESS_SOURCE_KEY).unwrap_or_else(|| "unknown".into());
+            Some(format_agent_event_emitted_summary(
+                &schema,
+                &emitter,
+                &source_key,
+                prop_u32(props, a2a::HOST_INGRESS_HOP_COUNT).unwrap_or(0),
+            ))
+        }
         "dispatch_accepted" => {
             let routing =
                 prop_str(props, a2a::HOST_INGRESS_ROUTING_KEY).unwrap_or_else(|| "dispatch".into());
@@ -137,6 +164,15 @@ fn prop_str(props: &Map<String, Value>, key: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+fn prop_u32(props: &Map<String, Value>, key: &str) -> Option<u32> {
+    let storage_key = key.replace(':', "_");
+    props
+        .get(&storage_key)
+        .or_else(|| props.get(key))
+        .and_then(Value::as_u64)
+        .and_then(|value| u32::try_from(value).ok())
+}
+
 /// Map a host-role Message node to an operator [`OperationalEventContent`].
 #[must_use]
 pub fn operational_from_host_message(
@@ -147,6 +183,10 @@ pub fn operational_from_host_message(
     let (kind, severity) = match ingress_kind.as_str() {
         "source_poll_recorded" => (
             OperationalEventKind::SourcePollRecorded,
+            OperationalEventSeverity::Info,
+        ),
+        "agent_event_emitted" => (
+            OperationalEventKind::AgentEventEmitted,
             OperationalEventSeverity::Info,
         ),
         "dispatch_accepted" => (
@@ -170,7 +210,13 @@ pub fn operational_from_host_message(
     };
     // Message `a2a_content` for dispatch outcomes already embeds `a2a:reason` in the summary line.
     let detail = prop_str(props, a2a::REASON).filter(|reason| !summary.contains(reason));
-    let agent_package = prop_str(props, a2a::HOST_INGRESS_TARGET_PACKAGE);
+    // An emission row belongs to its emitter; a dispatch row to its target.
+    let agent_package = match kind {
+        OperationalEventKind::AgentEventEmitted => {
+            prop_str(props, a2a::HOST_INGRESS_EMITTER_PACKAGE)
+        }
+        _ => prop_str(props, a2a::HOST_INGRESS_TARGET_PACKAGE),
+    };
     let agent_instance = prop_str(props, a2a::HOST_INGRESS_TARGET_INSTANCE);
     Some(OperationalEventContent {
         kind,
@@ -183,6 +229,8 @@ pub fn operational_from_host_message(
         failure_evidence: None,
         old_status: None,
         new_status: None,
+        causation_task_id: prop_str(props, a2a::HOST_INGRESS_CAUSATION_TASK_ID),
+        hop_count: prop_u32(props, a2a::HOST_INGRESS_HOP_COUNT),
     })
 }
 

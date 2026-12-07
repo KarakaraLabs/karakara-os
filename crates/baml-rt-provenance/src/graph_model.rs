@@ -177,6 +177,7 @@ pub enum EventGraphKind {
     ExternalToolLifecycle,
     CallbackDispatchContextsLinked,
     HostSourcePollRecorded,
+    AgentEventEmitted,
     HostDispatchAccepted,
     HostDispatchRejected,
     ContextCompactionRecorded,
@@ -184,7 +185,7 @@ pub enum EventGraphKind {
     AuditDecision,
 }
 
-pub const ALL_EVENT_KINDS: [EventGraphKind; 26] = [
+pub const ALL_EVENT_KINDS: [EventGraphKind; 27] = [
     EventGraphKind::IntentResolved,
     EventGraphKind::PlanGenerated,
     EventGraphKind::PlanStepStatusChanged,
@@ -206,6 +207,7 @@ pub const ALL_EVENT_KINDS: [EventGraphKind; 26] = [
     EventGraphKind::ExternalToolLifecycle,
     EventGraphKind::CallbackDispatchContextsLinked,
     EventGraphKind::HostSourcePollRecorded,
+    EventGraphKind::AgentEventEmitted,
     EventGraphKind::HostDispatchAccepted,
     EventGraphKind::HostDispatchRejected,
     EventGraphKind::ContextCompactionRecorded,
@@ -464,6 +466,22 @@ const MAPPING_HOST_SOURCE_POLL_RECORDED: EventGraphMapping = EventGraphMapping {
     ],
 };
 
+/// Agent event emission: a host-role Message attributed to the emitting Agent.
+const MAPPING_AGENT_EVENT_EMITTED: EventGraphMapping = EventGraphMapping {
+    kind: EventGraphKind::AgentEventEmitted,
+    primary_node: GraphNodeLabel::Message,
+    expected_edges: &[a2a_relations::AGENT_EVENT_EMITTER],
+    required_properties: &[
+        a2a::CONTEXT_ID,
+        a2a::ROLE,
+        a2a::HOST_INGRESS_KIND,
+        a2a::HOST_INGRESS_SOURCE_KEY,
+        a2a::HOST_INGRESS_EVENT_ID,
+        a2a::HOST_INGRESS_EMITTER_PACKAGE,
+        a2a::HOST_INGRESS_HOP_COUNT,
+    ],
+};
+
 const MAPPING_HOST_DISPATCH_ACCEPTED: EventGraphMapping = EventGraphMapping {
     kind: EventGraphKind::HostDispatchAccepted,
     primary_node: GraphNodeLabel::Message,
@@ -535,6 +553,7 @@ pub fn event_kind_from_data(data: &ProvEventData) -> EventGraphKind {
         }
         ProvEventData::DelegationLinked { .. } => EventGraphKind::DelegationLinked,
         ProvEventData::HostSourcePollRecorded { .. } => EventGraphKind::HostSourcePollRecorded,
+        ProvEventData::AgentEventEmitted { .. } => EventGraphKind::AgentEventEmitted,
         ProvEventData::HostDispatchAccepted { .. } => EventGraphKind::HostDispatchAccepted,
         ProvEventData::HostDispatchRejected { .. } => EventGraphKind::HostDispatchRejected,
         ProvEventData::ContextCompactionRecorded { .. } => {
@@ -569,6 +588,7 @@ pub fn mapping_for_event_kind(kind: EventGraphKind) -> &'static EventGraphMappin
             &MAPPING_CALLBACK_DISPATCH_CONTEXTS_LINKED
         }
         EventGraphKind::HostSourcePollRecorded => &MAPPING_HOST_SOURCE_POLL_RECORDED,
+        EventGraphKind::AgentEventEmitted => &MAPPING_AGENT_EVENT_EMITTED,
         EventGraphKind::HostDispatchAccepted => &MAPPING_HOST_DISPATCH_ACCEPTED,
         EventGraphKind::HostDispatchRejected => &MAPPING_HOST_DISPATCH_REJECTED,
         EventGraphKind::ContextCompactionRecorded => &MAPPING_CONTEXT_COMPACTION_RECORDED,

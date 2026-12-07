@@ -106,7 +106,6 @@ impl ToolSessionExecutionHandle {
     ) -> Result<ToolSessionId> {
         let scope = scope.clone();
         let context_id = scope.context_id().clone();
-        let agent_id = scope.agent_id().clone();
 
         let start = Instant::now();
         let mut metadata = build_metadata_map_with_phase(&scope, Some("open"));
@@ -191,13 +190,7 @@ impl ToolSessionExecutionHandle {
         let result = self
             .ctx
             .tool_registry
-            .open_session_scoped(
-                tool_name,
-                open_input.clone(),
-                &context_id,
-                &agent_id,
-                scope.task_id_opt(),
-            )
+            .open_session_in_scope(tool_name, open_input.clone(), &scope)
             .await;
         let duration_ms = start.elapsed().as_millis() as u64;
         let completion_result: Result<Value> = match &result {

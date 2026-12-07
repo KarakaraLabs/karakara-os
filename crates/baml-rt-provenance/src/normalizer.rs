@@ -316,6 +316,11 @@ pub enum A2aRelationType {
     LifecycleStopInformedByBoot,
     /// Host ingress dispatch outcome Message → target stable Agent.
     HostDispatchTarget,
+    /// Agent event emission Message → the stable Agent that emitted it.
+    AgentEventEmitter,
+    /// Choreography: subscriber dispatch task → the task that emitted the event
+    /// ([`semantic_labels::WAS_CAUSED_BY`]).
+    EventDispatchCausedBy,
     /// Exact package blob realizes one stable packaged-agent identity.
     ArtifactRealizesAgent,
     /// A task execution ran under this event-owned process lifetime.
@@ -362,6 +367,8 @@ impl A2aRelationType {
             A2aRelationType::CallbackDispatchScheduledFrom => semantic_labels::WAS_SCHEDULED_FROM,
             A2aRelationType::LifecycleStopInformedByBoot => semantic_labels::WAS_INFORMED_BY,
             A2aRelationType::HostDispatchTarget => a2a_relations::HOST_DISPATCH_TARGET,
+            A2aRelationType::AgentEventEmitter => a2a_relations::AGENT_EVENT_EMITTER,
+            A2aRelationType::EventDispatchCausedBy => semantic_labels::WAS_CAUSED_BY,
             A2aRelationType::ArtifactRealizesAgent => "REALIZES",
             A2aRelationType::TaskExecutionExecutedUnderBoot => "EXECUTED_UNDER_BOOT",
             A2aRelationType::DelegationParent => a2a_relations::DELEGATION_PARENT,
@@ -2612,6 +2619,81 @@ fn normalize_event_with_registry(
                 extra,
             );
         }
+        ProvEventData::AgentEventEmitted {
+            event_id,
+            schema_version,
+            source_key,
+            emitter_package,
+            emitter_agent_id,
+            emitter_task_id,
+            hop_count,
+        } => {
+            use crate::host_ingress_transcript::format_agent_event_emitted_summary;
+            let summary = format_agent_event_emitted_summary(
+                schema_version,
+                emitter_package,
+                source_key,
+                *hop_count,
+            );
+            let mut extra = HashMap::from([
+                (
+                    a2a::HOST_INGRESS_SOURCE_KIND.to_string(),
+                    Value::String(baml_rt_core::AGENT_EVENT_SOURCE_KIND.to_string()),
+                ),
+                (
+                    a2a::HOST_INGRESS_SOURCE_KEY.to_string(),
+                    Value::String(source_key.clone()),
+                ),
+                (
+                    a2a::HOST_INGRESS_SCHEMA_VERSION.to_string(),
+                    Value::String(schema_version.clone()),
+                ),
+                (
+                    a2a::HOST_INGRESS_EVENT_ID.to_string(),
+                    Value::String(event_id.as_str().to_owned()),
+                ),
+                (
+                    a2a::HOST_INGRESS_EMITTER_PACKAGE.to_string(),
+                    Value::String(emitter_package.clone()),
+                ),
+                (
+                    a2a::AGENT_ID.to_string(),
+                    Value::String(emitter_agent_id.as_str().to_string()),
+                ),
+                (
+                    a2a::HOST_INGRESS_HOP_COUNT.to_string(),
+                    Value::Number((*hop_count).into()),
+                ),
+            ]);
+            // The row is attributed to the Task the event was emitted from.
+            if let Some(task_id) = emitter_task_id {
+                extra.insert(
+                    a2a::TASK_ID.to_string(),
+                    Value::String(task_id.as_str().to_string()),
+                );
+            }
+            let message_entity = insert_host_ingress_transcript_message(
+                &mut doc,
+                event,
+                "agent_event_emitted",
+                summary,
+                extra,
+            );
+            // An event recovered after a restart can outlive its emitter's deployment;
+            // the row is still written, without the edge to an agent this boot never saw.
+            if agent_registry.contains(emitter_agent_id.as_str()) {
+                let emitter_node = agent_node_id(emitter_agent_id);
+                agent_labels
+                    .entry(emitter_node.as_str().to_string())
+                    .or_insert_with(|| "Agent".to_string());
+                derived_relations.push(A2aDerivedRelation {
+                    relation: A2aRelationType::AgentEventEmitter,
+                    from: ProvNodeRef::Entity(message_entity),
+                    to: ProvNodeRef::Agent(emitter_node),
+                    attributes: HashMap::new(),
+                });
+            }
+        }
         ProvEventData::HostDispatchAccepted {
             routing_key,
             schema_version,
@@ -2621,6 +2703,7 @@ fn normalize_event_with_registry(
             source_key,
             producer_key,
             target_agent_id,
+            causation,
         } => {
             use crate::host_ingress_transcript::format_dispatch_accepted_summary;
             let summary = format_dispatch_accepted_summary(
@@ -2661,6 +2744,49 @@ fn normalize_event_with_registry(
                     a2a::HOST_INGRESS_PRODUCER_KEY.to_string(),
                     Value::String(producer_key.clone()),
                 );
+            }
+            if let Some(causation) = causation {
+                // The row is attributed to the subscriber's own Task.
+                extra.insert(
+                    a2a::TASK_ID.to_string(),
+                    Value::String(causation.dispatch_task_id.as_str().to_string()),
+                );
+                extra.insert(
+                    a2a::HOST_INGRESS_EVENT_ID.to_string(),
+                    Value::String(causation.event_id.clone()),
+                );
+                extra.insert(
+                    a2a::HOST_INGRESS_EMITTER_PACKAGE.to_string(),
+                    Value::String(causation.emitter_package.clone()),
+                );
+                extra.insert(
+                    a2a::HOST_INGRESS_HOP_COUNT.to_string(),
+                    Value::Number(causation.hop_count.into()),
+                );
+                if let Some(emitting_task_id) = &causation.emitting_task_id {
+                    extra.insert(
+                        a2a::HOST_INGRESS_CAUSATION_TASK_ID.to_string(),
+                        Value::String(emitting_task_id.as_str().to_string()),
+                    );
+                    let mut edge_attrs = derived_attrs(event);
+                    edge_attrs.insert(
+                        a2a::HOST_INGRESS_EVENT_ID.to_string(),
+                        Value::String(causation.event_id.clone()),
+                    );
+                    edge_attrs.insert(
+                        a2a::HOST_INGRESS_HOP_COUNT.to_string(),
+                        Value::Number(causation.hop_count.into()),
+                    );
+                    derived_relations.push(A2aDerivedRelation {
+                        relation: A2aRelationType::EventDispatchCausedBy,
+                        from: ProvNodeRef::Entity(ensure_task_entity(
+                            &mut doc,
+                            &causation.dispatch_task_id,
+                        )),
+                        to: ProvNodeRef::Entity(ensure_task_entity(&mut doc, emitting_task_id)),
+                        attributes: edge_attrs,
+                    });
+                }
             }
             let message_entity = insert_host_ingress_transcript_message(
                 &mut doc,
@@ -3299,6 +3425,7 @@ pub fn validate_event(event: &ProvEvent) -> Result<()> {
             }
         }
         ProvEventData::HostSourcePollRecorded { .. }
+        | ProvEventData::AgentEventEmitted { .. }
         | ProvEventData::HostDispatchAccepted { .. }
         | ProvEventData::HostDispatchRejected { .. }
             if event.context_id_opt().is_none() =>

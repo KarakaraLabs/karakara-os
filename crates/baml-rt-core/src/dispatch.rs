@@ -8,7 +8,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 use crate::{
-    AgentRouteKey, EventSchemaVersion,
+    AGENT_EVENT_SOURCE_KIND, AgentPackageName, AgentRouteKey, EventSchemaVersion,
     context::{InvocationScope, RuntimeScope},
     event_subscription::{EventSourceKey, EventSourceKind},
     host_poll_lineage::stable_external_id,
@@ -109,6 +109,78 @@ pub fn callback_scheduling_scopes_differ_from_dispatch(
     scheduling_context_id != dispatch_context_id || scheduling_task_id != dispatch_task_id
 }
 
+/// Host-stamped causation of an agent-emitted event, carried as the `metadata` of its
+/// [`crate::ProducedEvent`] and of every [`AgentDispatchRequest`] it fans out to.
+///
+/// `system/emit_event` builds it from the emitting Invocation; nothing in it comes from
+/// tool input.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentEventCausation {
+    /// Agent Package of the emitter.
+    pub emitter_agent: AgentPackageName,
+    pub emitter_agent_id: AgentId,
+    /// Task the event was emitted from; absent when the emitting Invocation had none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub causation_task_id: Option<TaskId>,
+    /// Message the emitting Invocation was handling.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub causation_message_id: Option<MessageId>,
+    /// Hops of agent-emitted events up to and including this one; a first emission is `1`.
+    pub hop_count: u32,
+}
+
+impl AgentEventCausation {
+    /// Causation of the event `request` delivers, when that event was emitted by an agent.
+    ///
+    /// Any other source kind yields `None` whatever its metadata says: only
+    /// `system/emit_event` can put an event with the agent source kind on the spine, so
+    /// only there is this metadata host-written.
+    ///
+    /// # Errors
+    /// An agent-emitted event whose causation is missing or malformed: the host wrote
+    /// it, so there is nothing sound to assume in its place (a hop count least of all).
+    pub fn from_dispatch_request(request: &AgentDispatchRequest) -> crate::Result<Option<Self>> {
+        Self::from_source(request.source_kind.as_ref(), request.metadata.as_ref())
+    }
+
+    /// Causation of `event`, when it was emitted by an agent.
+    ///
+    /// # Errors
+    /// As [`Self::from_dispatch_request`].
+    pub fn from_produced_event(event: &crate::ProducedEvent) -> crate::Result<Option<Self>> {
+        Self::from_source(Some(&event.source_kind), event.metadata.as_ref())
+    }
+
+    fn from_source(
+        source_kind: Option<&EventSourceKind>,
+        metadata: Option<&Value>,
+    ) -> crate::Result<Option<Self>> {
+        let agent_emitted =
+            source_kind.is_some_and(|kind| kind.as_str() == AGENT_EVENT_SOURCE_KIND);
+        if !agent_emitted {
+            return Ok(None);
+        }
+        let metadata = metadata.ok_or_else(|| {
+            crate::BamlRtError::InvalidArgument(
+                "agent-emitted event carries no host-stamped causation metadata".into(),
+            )
+        })?;
+        serde_json::from_value(metadata.clone())
+            .map(Some)
+            .map_err(|source| crate::BamlRtError::InvalidArgumentWithSource {
+                message: "agent-emitted event carries malformed causation metadata".into(),
+                source: Box::new(source),
+            })
+    }
+
+    pub fn into_metadata(self) -> Value {
+        // SAFETY: every field serializes as a string or a number; there is no map with
+        // non-string keys and no fallible `Serialize` impl to fail on.
+        serde_json::to_value(self).expect("AgentEventCausation serializes to JSON")
+    }
+}
+
 /// Transport metadata for host-published events (no prompt — meaning lives in `messages[]`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DispatchMetadata {
@@ -200,30 +272,32 @@ pub fn ensure_dispatch_task_scope(request: &mut AgentDispatchRequest, target: &A
 ///
 /// When both `context_id` and `message_id` are present, scope matches the request (task-scoped if
 /// `task_id` is set). Otherwise uses a synthetic message scope (same family as ad-hoc tests/CLI).
+///
+/// The scope carries the delivered event's hop count, so an event the agent emits while
+/// handling this dispatch is stamped one hop further.
+///
+/// # Errors
+/// An agent-emitted event whose host-stamped causation is missing or malformed: running
+/// it at hop 0 would let its chain outrun `max_hops`.
 pub fn invocation_scope_for_agent_dispatch(
     agent_id: AgentId,
     request: &AgentDispatchRequest,
-) -> InvocationScope {
-    match (&request.context_id, &request.message_id) {
+) -> crate::Result<InvocationScope> {
+    let scope = match (&request.context_id, &request.message_id) {
         (Some(context_id), Some(message_id)) => {
             let message_id = MessageId::from(message_id.as_str());
             if let Some(task_id) = &request.task_id {
-                InvocationScope::new(RuntimeScope::task_scope(
-                    context_id.clone(),
-                    agent_id,
-                    message_id,
-                    task_id.clone(),
-                ))
+                RuntimeScope::task_scope(context_id.clone(), agent_id, message_id, task_id.clone())
             } else {
-                InvocationScope::new(RuntimeScope::message_scope(
-                    context_id.clone(),
-                    agent_id,
-                    message_id,
-                ))
+                RuntimeScope::message_scope(context_id.clone(), agent_id, message_id)
             }
         }
-        _ => InvocationScope::synthetic_message(agent_id),
-    }
+        _ => InvocationScope::synthetic_message(agent_id).0,
+    };
+    // Only an agent-emitted event has hops behind it; every other dispatch starts a chain.
+    let hop_count = AgentEventCausation::from_dispatch_request(request)?
+        .map_or(0, |causation| causation.hop_count);
+    Ok(InvocationScope::new(scope.with_hop_count(hop_count)))
 }
 
 #[cfg(test)]

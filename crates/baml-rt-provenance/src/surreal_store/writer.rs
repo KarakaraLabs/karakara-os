@@ -30,6 +30,9 @@ fn transcript_agent_node_id(event: &ProvEvent, context: &NormalizeContext) -> Op
         | ProvEventData::HostDispatchRejected {
             target_agent_id, ..
         } => target_agent_id.clone(),
+        ProvEventData::AgentEventEmitted {
+            emitter_agent_id, ..
+        } => Some(emitter_agent_id.clone()),
         _ => event_local_executing_agent_id(event),
     };
     event_agent
