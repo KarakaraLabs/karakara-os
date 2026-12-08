@@ -34,6 +34,7 @@ fn known_edge_labels() -> HashSet<&'static str> {
         semantic_labels::WAS_GENERATED_BY,
         semantic_labels::WAS_CREATED_BY,
         semantic_labels::WAS_EXECUTED_BY,
+        semantic_labels::WAS_ATTRIBUTED_TO,
         semantic_labels::WAS_INVOKED_BY,
         semantic_labels::WAS_CALLED_BY,
         semantic_labels::WAS_TRANSITIONED_FROM,

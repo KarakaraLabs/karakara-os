@@ -388,12 +388,20 @@ pub(crate) fn conversation_message_agent_package_clause(pkg_bind: &str) -> Strin
     format!("AND label = 'Message' AND ({msg} OR {host_dispatch})")
 }
 
-/// ToolCall / SessionStep clause for [`conversation_context_filtered`] agent-package queries.
+/// ToolCall clause for [`conversation_context_filtered`] agent-package queries.
 #[allow(dead_code)]
 pub(crate) fn conversation_call_agent_package_clause(pkg_bind: &str) -> String {
     let subq = agent_instances_in_package_subquery(pkg_bind);
     let call = call_activity_to_agent_traversal(AgentTarget::Subquery(&subq));
-    format!("AND label IN ['ToolCall', 'SessionStep'] AND {call}")
+    format!("AND label = 'ToolCall' AND {call}")
+}
+
+/// SessionStep clause for [`conversation_context_filtered`] agent-package queries.
+#[allow(dead_code)]
+pub(crate) fn conversation_session_step_agent_package_clause(pkg_bind: &str) -> String {
+    let subq = agent_instances_in_package_subquery(pkg_bind);
+    let step = session_step_to_agent_traversal(AgentTarget::Subquery(&subq));
+    format!("AND label = 'SessionStep' AND {step}")
 }
 
 /// Message-only clause using pre-resolved AgentRuntimeInstance node ids.
@@ -424,9 +432,10 @@ pub(crate) fn conversation_session_step_agent_instances_clause(instances_bind: &
 #[cfg(test)]
 pub(crate) fn conversation_node_matches_agent_package_sql(pkg_bind: &str) -> String {
     format!(
-        "AND (({}) OR ({}))",
+        "AND (({}) OR ({}) OR ({}))",
         conversation_message_agent_package_clause(pkg_bind).trim_start_matches("AND "),
         conversation_call_agent_package_clause(pkg_bind).trim_start_matches("AND "),
+        conversation_session_step_agent_package_clause(pkg_bind).trim_start_matches("AND "),
     )
 }
 
@@ -828,6 +837,44 @@ impl<S: ScopeState> GraphQuery<labels::SessionStep, S> {
         self.push_opaque(sql, vec![(bind, value)]);
         self
     }
+
+    /// Restrict to session-steps immutably attributed to `agent` via `WAS_ATTRIBUTED_TO`.
+    pub fn for_agent(mut self, agent: AgentRuntimeInstanceNodeId) -> Self {
+        let bind = self.next_bind("agent_node");
+        let value = Value::String(agent.into_string());
+        let sql = session_step_to_agent_traversal(AgentTarget::ScalarBind(&bind));
+        self.push_opaque(sql, vec![(bind, value)]);
+        self
+    }
+
+    /// Restrict to session-steps immutably attributed to any runtime instance of `package`.
+    pub fn for_agent_package(mut self, package: AgentPackage) -> Self {
+        let bind = self.next_bind("agent_pkg");
+        let value = Value::String(package.into_string());
+        let subq = agent_instances_in_package_subquery(&bind);
+        let sql = session_step_to_agent_traversal(AgentTarget::Subquery(&subq));
+        self.push_opaque(sql, vec![(bind, value)]);
+        self
+    }
+
+    /// Restrict to session-steps immutably attributed to any pre-resolved runtime instance id.
+    pub fn for_agent_instances(mut self, instance_node_ids: &[String]) -> Self {
+        if instance_node_ids.is_empty() {
+            self.push_opaque("node_id = ''".to_string(), vec![]);
+            return self;
+        }
+        let bind = self.next_bind("agent_instance_nodes");
+        let value = Value::Array(
+            instance_node_ids
+                .iter()
+                .cloned()
+                .map(Value::String)
+                .collect(),
+        );
+        let sql = session_step_to_agent_traversal(AgentTarget::InstanceIdArray(&bind));
+        self.push_opaque(sql, vec![(bind, value)]);
+        self
+    }
 }
 
 impl<S: ScopeState> GraphQuery<labels::Artifact, S> {
@@ -1202,8 +1249,10 @@ mod tests {
     fn conversation_node_matches_agent_package_uses_surreal_array_in() {
         let sql = super::conversation_node_matches_agent_package_sql("agent_pkg");
         assert!(
-            sql.contains("label IN ['ToolCall', 'SessionStep']"),
-            "expected Surreal array IN syntax: {sql}"
+            sql.contains("label = 'ToolCall'")
+                && sql.contains("label = 'SessionStep'")
+                && sql.contains("WAS_ATTRIBUTED_TO"),
+            "expected split ToolCall and immutable WAS_ATTRIBUTED_TO SessionStep clauses: {sql}"
         );
         assert!(
             !sql.contains("label IN ('"),
@@ -1387,6 +1436,20 @@ mod tests {
             !sql.contains("WAS_LAST_EXECUTED_BY"),
             "SessionStep agent filter must not depend on mutable WAS_LAST_EXECUTED_BY: {sql}"
         );
+    }
+
+    #[test]
+    fn session_step_graph_query_for_agent_uses_was_attributed_to() {
+        let (sql, binds) = GraphQuery::<labels::SessionStep, _>::new()
+            .scoped_to_ctx(ctx())
+            .for_agent(AgentRuntimeInstanceNodeId::new("agent_instance:abc"))
+            .into_surreal();
+        assert!(
+            sql.contains("WAS_ATTRIBUTED_TO") && !sql.contains("WAS_LAST_EXECUTED_BY"),
+            "GraphQuery<SessionStep>::for_agent must traverse WAS_ATTRIBUTED_TO: {sql}"
+        );
+        let obj = binds.as_object().expect("binds");
+        assert!(obj.values().any(|v| v == "agent_instance:abc"));
     }
 
     #[test]

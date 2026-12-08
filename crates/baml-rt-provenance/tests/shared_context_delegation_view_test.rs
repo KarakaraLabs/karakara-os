@@ -439,6 +439,205 @@ async fn session_step_write_requires_immutable_actor_attribution() {
     );
 }
 
+#[tokio::test]
+async fn message_scoped_session_step_is_attributed_to_message_actor_only() {
+    let store = build_isolated_store().await;
+    let ctx = ContextId::new(9407, 1);
+    let owner = agent_id("00000000-0000-0000-0000-0000000000e4");
+    let sibling = agent_id("00000000-0000-0000-0000-0000000000e5");
+    boot(&store, &owner, "owner-agent").await;
+    boot(&store, &sibling, "sibling-agent").await;
+
+    let msg_id = MessageId::from_external(ExternalId::new("owner-msg-1"));
+    store
+        .add_event(ProvEvent::message_received_global(
+            ctx.clone(),
+            msg_id.clone(),
+            "ROLE_USER".to_string(),
+            vec!["hello owner".to_string()],
+            None,
+            owner.clone(),
+            1_900_000_500_000,
+        ))
+        .await
+        .expect("owner message");
+    store
+        .add_event(ProvEvent::tool_session_step(
+            ctx.clone(),
+            CallScope::Message { message_id: msg_id },
+            "support/clickup".to_string(),
+            "session-msg-scoped".to_string(),
+            &SessionStepOp::PageRead {
+                archive_ref: "@7".to_string(),
+                offset: 0,
+                limit: 10,
+            },
+        ))
+        .await
+        .expect("message-scoped session step");
+
+    let owner_view = store
+        .context_history_view(&ctx, &owner, Some(100), None, None)
+        .await
+        .expect("owner view");
+    let sibling_view = store
+        .context_history_view(&ctx, &sibling, Some(100), None, None)
+        .await
+        .expect("sibling view");
+
+    let has_at7 = |items: &[ProvenanceConversationContextItem]| {
+        items.iter().any(|item| {
+            matches!(
+                &item.content,
+                ConversationItemContent::SessionStep(step)
+                    if matches!(&step.op, SessionStepOp::PageRead { archive_ref, .. } if archive_ref == "@7")
+            )
+        })
+    };
+    assert!(
+        has_at7(&owner_view.items),
+        "message actor must see its message-scoped SessionStep"
+    );
+    assert!(
+        !has_at7(&sibling_view.items),
+        "sibling agent must not see message-scoped SessionStep attributed to another actor"
+    );
+}
+
+#[tokio::test]
+async fn legacy_unattributed_session_step_is_operator_only_and_graph_fallback_is_immutable() {
+    let store = build_isolated_store().await;
+    let ctx = ContextId::new(9408, 1);
+    let first = agent_id("00000000-0000-0000-0000-0000000000e6");
+    let second = agent_id("00000000-0000-0000-0000-0000000000e7");
+    let task_id = task("legacy-fallback-task");
+    boot(&store, &first, "first-agent").await;
+    boot(&store, &second, "second-agent").await;
+    ensure_task(&store, &ctx, &task_id, &first).await;
+
+    // Step 1: legacy row (@legacy) that predates WAS_ATTRIBUTED_TO and index agent_scope_indexed.
+    store
+        .add_event(ProvEvent::tool_session_step(
+            ctx.clone(),
+            CallScope::Task {
+                task_id: task_id.clone(),
+            },
+            "support/clickup".to_string(),
+            "session-legacy".to_string(),
+            &SessionStepOp::PageRead {
+                archive_ref: "@legacy".to_string(),
+                offset: 0,
+                limit: 10,
+            },
+        ))
+        .await
+        .expect("seed row to downgrade to legacy shape");
+    store
+        .db()
+        .query(
+            "LET $legacy_nodes = (SELECT VALUE node_id FROM prov_node \
+                 WHERE label = 'SessionStep' AND props.archive_ref = '@legacy'); \
+             DELETE prov_edge WHERE rel_type = 'WAS_ATTRIBUTED_TO' AND from_id IN $legacy_nodes; \
+             UPDATE context_transcript_index SET agent_node_id = NONE, agent_scope_indexed = NONE \
+                 WHERE node_id IN $legacy_nodes;",
+        )
+        .await
+        .expect("downgrade row to legacy unattributed shape")
+        .check()
+        .expect("surreal statements succeeded");
+
+    // Step 2: attributed row (@1) written by `first`, followed by task reassignment to `second` (@2).
+    store
+        .add_event(ProvEvent::tool_session_step(
+            ctx.clone(),
+            CallScope::Task {
+                task_id: task_id.clone(),
+            },
+            "support/clickup".to_string(),
+            "session-first".to_string(),
+            &SessionStepOp::PageRead {
+                archive_ref: "@1".to_string(),
+                offset: 0,
+                limit: 10,
+            },
+        ))
+        .await
+        .expect("attributed first session step");
+    store
+        .add_event(ProvEvent::task_execution_started(
+            ctx.clone(),
+            task_id.clone(),
+            second.clone(),
+        ))
+        .await
+        .expect("reassign task");
+    store
+        .add_event(ProvEvent::tool_session_step(
+            ctx.clone(),
+            CallScope::Task {
+                task_id: task_id.clone(),
+            },
+            "support/clickup".to_string(),
+            "session-second".to_string(),
+            &SessionStepOp::PageRead {
+                archive_ref: "@2".to_string(),
+                offset: 0,
+                limit: 10,
+            },
+        ))
+        .await
+        .expect("attributed second session step");
+
+    // Because `agent_scope_indexed = NONE` exists on the legacy row, `context_history_view`
+    // takes the `fetch_agent_window_rows_legacy` graph-traversal fallback path.
+    let first_view = store
+        .context_history_view(&ctx, &first, Some(100), None, None)
+        .await
+        .expect("first agent legacy-fallback view");
+    let second_view = store
+        .context_history_view(&ctx, &second, Some(100), None, None)
+        .await
+        .expect("second agent legacy-fallback view");
+    let operator_view = baml_rt_provenance::ProvenanceContextReader::conversation_context(
+        store.as_ref(),
+        &ctx,
+        None,
+    )
+    .await
+    .expect("operator context view");
+
+    let archive_refs = |items: &[ProvenanceConversationContextItem]| -> Vec<String> {
+        items
+            .iter()
+            .filter_map(|item| match &item.content {
+                ConversationItemContent::SessionStep(step) => match &step.op {
+                    SessionStepOp::PageRead { archive_ref, .. } => Some(archive_ref.clone()),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect()
+    };
+
+    assert_eq!(
+        archive_refs(&first_view.items),
+        vec!["@1".to_string()],
+        "legacy graph fallback must preserve WAS_ATTRIBUTED_TO ownership and exclude unattributed legacy rows"
+    );
+    assert_eq!(
+        archive_refs(&second_view.items),
+        vec!["@2".to_string()],
+        "replacement agent must never inherit unattributed legacy rows via WAS_LAST_EXECUTED_BY"
+    );
+    let op_refs = archive_refs(&operator_view);
+    assert!(
+        op_refs.contains(&"@legacy".to_string())
+            && op_refs.contains(&"@1".to_string())
+            && op_refs.contains(&"@2".to_string()),
+        "operator context read must retain legacy unattributed SessionStep rows alongside attributed rows: {op_refs:?}"
+    );
+}
+
 /// Appending coordinator and Notion rows to a shared context must not change any row already
 /// returned to ClickUp. This pins both sibling exclusion and stable identity, order, and rendering
 /// across consecutive agent-scoped reads.

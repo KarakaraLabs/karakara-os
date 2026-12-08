@@ -458,6 +458,30 @@ impl SurrealProvenanceStore {
         context_id: &ContextId,
         message_id: &MessageId,
     ) -> Result<Option<AgentId>> {
+        match tokio::time::timeout(
+            Self::TASK_AGENT_ID_TIMEOUT,
+            self.get_message_agent_id_inner(context_id, message_id),
+        )
+        .await
+        {
+            Ok(res) => res,
+            Err(_elapsed) => {
+                tracing::warn!(
+                    context_id = context_id.as_str(),
+                    message_id = message_id.as_str(),
+                    timeout_secs = Self::TASK_AGENT_ID_TIMEOUT.as_secs(),
+                    "get_message_agent_id timed out — message-scoped actor lookup skipped"
+                );
+                Ok(None)
+            }
+        }
+    }
+
+    async fn get_message_agent_id_inner(
+        &self,
+        context_id: &ContextId,
+        message_id: &MessageId,
+    ) -> Result<Option<AgentId>> {
         let msg_node = ProvEntityId::derived::<MessageEntityId>(MessageEntityInput {
             context_id,
             message_id,

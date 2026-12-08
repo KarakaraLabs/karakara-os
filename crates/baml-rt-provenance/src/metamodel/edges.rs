@@ -28,11 +28,11 @@
 
 use crate::{
     graph_model::{
-        EDGE_A2A_TASK_MESSAGE, EDGE_WAS_ASSOCIATED_WITH, EDGE_WAS_CLASSIFIED_BY,
-        EDGE_WAS_CREATED_BY, EDGE_WAS_EMITTED_BY, EDGE_WAS_EXECUTED_BY, EDGE_WAS_GENERATED_BY,
-        EDGE_WAS_INVOKED_BY, EDGE_WAS_LAST_EXECUTED_BY, EDGE_WAS_LAST_TRANSITIONED_TO,
-        EDGE_WAS_RECEIVED_BY, EDGE_WAS_SPAWNED_BY, EDGE_WAS_TRANSITIONED_FROM, EDGE_WAS_UPDATED_BY,
-        EDGE_WAS_USED_BY,
+        EDGE_A2A_TASK_MESSAGE, EDGE_WAS_ASSOCIATED_WITH, EDGE_WAS_ATTRIBUTED_TO,
+        EDGE_WAS_CLASSIFIED_BY, EDGE_WAS_CREATED_BY, EDGE_WAS_EMITTED_BY, EDGE_WAS_EXECUTED_BY,
+        EDGE_WAS_GENERATED_BY, EDGE_WAS_INVOKED_BY, EDGE_WAS_LAST_EXECUTED_BY,
+        EDGE_WAS_LAST_TRANSITIONED_TO, EDGE_WAS_RECEIVED_BY, EDGE_WAS_SPAWNED_BY,
+        EDGE_WAS_TRANSITIONED_FROM, EDGE_WAS_UPDATED_BY, EDGE_WAS_USED_BY,
     },
     metamodel::{
         events::{self, GraphEvent},
@@ -264,6 +264,8 @@ edge_witness!(PromptRejectedWasUsedBy => WasUsedBy;
     allowed_for: [events::PromptRejected]);
 edge_witness!(CallbackDispatchWasScheduledFrom => WasGeneratedBy;
     allowed_for: [events::CallbackDispatchContextsLinked]);
+edge_witness!(SessionStepWasAttributedTo => WasAttributedTo;
+    allowed_for: [events::ToolSessionStep]);
 
 // Suppress unused-import warnings for edge constants that are only
 // referenced indirectly via `SemanticEdge::as_rel_str`. Keeping the imports
@@ -275,6 +277,7 @@ const _METAMODEL_EDGE_REFS: &[&str] = &[
     EDGE_WAS_GENERATED_BY,
     EDGE_WAS_CREATED_BY,
     EDGE_WAS_EXECUTED_BY,
+    EDGE_WAS_ATTRIBUTED_TO,
     EDGE_WAS_INVOKED_BY,
     EDGE_WAS_UPDATED_BY,
     EDGE_WAS_TRANSITIONED_FROM,
