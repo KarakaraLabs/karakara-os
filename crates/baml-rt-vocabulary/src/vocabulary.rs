@@ -251,6 +251,8 @@ pub mod semantic_labels {
     pub const WAS_GENERATED_BY: &str = "WAS_GENERATED_BY";
     pub const WAS_CREATED_BY: &str = "WAS_CREATED_BY";
     pub const WAS_EXECUTED_BY: &str = "WAS_EXECUTED_BY";
+    /// Immutable entity-to-agent attribution edge (`SessionStep -> AgentRuntimeInstance`).
+    pub const WAS_ATTRIBUTED_TO: &str = "WAS_ATTRIBUTED_TO";
     pub const WAS_INVOKED_BY: &str = "WAS_INVOKED_BY";
     pub const WAS_CALLED_BY: &str = "WAS_CALLED_BY";
     pub const WAS_TRANSITIONED_FROM: &str = "WAS_TRANSITIONED_FROM";

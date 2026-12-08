@@ -12,7 +12,7 @@ use super::{SurrealProvenanceStore, payload::payload_records_from_event};
 use crate::{
     context_agent_leases::ContextAgentFence,
     error::{ProvenanceError, Result},
-    events::{ProvEvent, ProvEventData},
+    events::{CallScope, ProvEvent, ProvEventData},
     id_semantics::agent_node_id_string,
     normalizer::{NormalizeContext, validate_event},
     payload_record::StorageKind,
@@ -98,7 +98,23 @@ impl SurrealProvenanceStore {
                     task_boot_event_id,
                 }
             }
-            None => NormalizeContext::default(),
+            None => {
+                let message_agent_id = match event.data() {
+                    ProvEventData::ToolSessionStep {
+                        scope: CallScope::Message { message_id },
+                        ..
+                    } => {
+                        self.get_message_agent_id(event.context_id(), message_id)
+                            .await?
+                    }
+                    _ => None,
+                };
+                NormalizeContext {
+                    task_agent_id: message_agent_id,
+                    linked_llm_call_scope_ordinal: None,
+                    task_boot_event_id: None,
+                }
+            }
         };
         if let crate::events::ProvEventData::PromptRejected {
             llm_call_activity_anchor,

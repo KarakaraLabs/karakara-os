@@ -388,12 +388,20 @@ pub(crate) fn conversation_message_agent_package_clause(pkg_bind: &str) -> Strin
     format!("AND label = 'Message' AND ({msg} OR {host_dispatch})")
 }
 
-/// ToolCall / SessionStep clause for [`conversation_context_filtered`] agent-package queries.
+/// ToolCall clause for [`conversation_context_filtered`] agent-package queries.
 #[allow(dead_code)]
 pub(crate) fn conversation_call_agent_package_clause(pkg_bind: &str) -> String {
     let subq = agent_instances_in_package_subquery(pkg_bind);
     let call = call_activity_to_agent_traversal(AgentTarget::Subquery(&subq));
-    format!("AND label IN ['ToolCall', 'SessionStep'] AND {call}")
+    format!("AND label = 'ToolCall' AND {call}")
+}
+
+/// SessionStep clause for [`conversation_context_filtered`] agent-package queries.
+#[allow(dead_code)]
+pub(crate) fn conversation_session_step_agent_package_clause(pkg_bind: &str) -> String {
+    let subq = agent_instances_in_package_subquery(pkg_bind);
+    let step = session_step_to_agent_traversal(AgentTarget::Subquery(&subq));
+    format!("AND label = 'SessionStep' AND {step}")
 }
 
 /// Message-only clause using pre-resolved AgentRuntimeInstance node ids.
@@ -412,10 +420,9 @@ pub(crate) fn conversation_call_agent_instances_clause(instances_bind: &str) -> 
 
 /// SessionStep clause using pre-resolved AgentRuntimeInstance node ids.
 ///
-/// SessionStep rows are linked to the task entity (`A2A_TASK_SESSION_STEP`), and the
-/// task's most-recent executing agent is the `WAS_LAST_EXECUTED_BY` head pointer, so
-/// the agent binding is a two-hop traversal instead of the `A2A_TASK_CALL` path used
-/// by ToolCall rows.
+/// Each `SessionStep` carries an immutable `WAS_ATTRIBUTED_TO` edge written when
+/// the step is recorded, independent of later `WAS_LAST_EXECUTED_BY` task head
+/// pointer updates.
 pub(crate) fn conversation_session_step_agent_instances_clause(instances_bind: &str) -> String {
     let step = session_step_to_agent_traversal(AgentTarget::InstanceIdArray(instances_bind));
     format!("AND label = 'SessionStep' AND {step}")
@@ -425,9 +432,10 @@ pub(crate) fn conversation_session_step_agent_instances_clause(instances_bind: &
 #[cfg(test)]
 pub(crate) fn conversation_node_matches_agent_package_sql(pkg_bind: &str) -> String {
     format!(
-        "AND (({}) OR ({}))",
+        "AND (({}) OR ({}) OR ({}))",
         conversation_message_agent_package_clause(pkg_bind).trim_start_matches("AND "),
         conversation_call_agent_package_clause(pkg_bind).trim_start_matches("AND "),
+        conversation_session_step_agent_package_clause(pkg_bind).trim_start_matches("AND "),
     )
 }
 
@@ -497,24 +505,18 @@ fn call_activity_to_agent_traversal(target: AgentTarget<'_>) -> String {
     call_activity_from_agent_instances(target)
 }
 
-/// Two-hop pattern for SessionStep: the step is linked to the task entity
-/// (`A2A_TASK_SESSION_STEP`), and the task entity's most-recent executing agent is
-/// the `WAS_LAST_EXECUTED_BY` head pointer.
+/// Single-hop pattern for SessionStep: each step carries an immutable
+/// `WAS_ATTRIBUTED_TO` edge to its executing `AgentRuntimeInstance`.
 ///
 /// On-disk shape:
-/// `(s:SessionStep) <-[:A2A_TASK_SESSION_STEP]- (t:A2ATask) -[:WAS_LAST_EXECUTED_BY]-> (a:AgentRuntimeInstance)`
+/// `(s:SessionStep) -[:WAS_ATTRIBUTED_TO]-> (a:AgentRuntimeInstance)`
 fn session_step_to_agent_traversal(target: AgentTarget<'_>) -> String {
-    let task_session_step = SemanticEdge::A2aTaskSessionStep.as_rel_str();
-    let last_executed = SemanticEdge::WasLastExecutedBy.as_rel_str();
+    let attributed = SemanticEdge::WasAttributedTo.as_rel_str();
     let agent_pred = target.as_predicate();
     format!(
         "node_id IN (\
-            SELECT VALUE to_id FROM {TBL_EDGE} \
-            WHERE rel_type = '{task_session_step}' \
-            AND from_id IN (\
-                SELECT VALUE from_id FROM {TBL_EDGE} \
-                WHERE rel_type = '{last_executed}' AND {agent_pred}\
-            )\
+            SELECT VALUE from_id FROM {TBL_EDGE} \
+            WHERE rel_type = '{attributed}' AND {agent_pred}\
          )"
     )
 }
@@ -832,6 +834,44 @@ impl<S: ScopeState> GraphQuery<labels::SessionStep, S> {
                 WHERE rel_type = '{edge}' AND from_id = ${bind}\
              )"
         );
+        self.push_opaque(sql, vec![(bind, value)]);
+        self
+    }
+
+    /// Restrict to session-steps immutably attributed to `agent` via `WAS_ATTRIBUTED_TO`.
+    pub fn for_agent(mut self, agent: AgentRuntimeInstanceNodeId) -> Self {
+        let bind = self.next_bind("agent_node");
+        let value = Value::String(agent.into_string());
+        let sql = session_step_to_agent_traversal(AgentTarget::ScalarBind(&bind));
+        self.push_opaque(sql, vec![(bind, value)]);
+        self
+    }
+
+    /// Restrict to session-steps immutably attributed to any runtime instance of `package`.
+    pub fn for_agent_package(mut self, package: AgentPackage) -> Self {
+        let bind = self.next_bind("agent_pkg");
+        let value = Value::String(package.into_string());
+        let subq = agent_instances_in_package_subquery(&bind);
+        let sql = session_step_to_agent_traversal(AgentTarget::Subquery(&subq));
+        self.push_opaque(sql, vec![(bind, value)]);
+        self
+    }
+
+    /// Restrict to session-steps immutably attributed to any pre-resolved runtime instance id.
+    pub fn for_agent_instances(mut self, instance_node_ids: &[String]) -> Self {
+        if instance_node_ids.is_empty() {
+            self.push_opaque("node_id = ''".to_string(), vec![]);
+            return self;
+        }
+        let bind = self.next_bind("agent_instance_nodes");
+        let value = Value::Array(
+            instance_node_ids
+                .iter()
+                .cloned()
+                .map(Value::String)
+                .collect(),
+        );
+        let sql = session_step_to_agent_traversal(AgentTarget::InstanceIdArray(&bind));
         self.push_opaque(sql, vec![(bind, value)]);
         self
     }
@@ -1209,8 +1249,10 @@ mod tests {
     fn conversation_node_matches_agent_package_uses_surreal_array_in() {
         let sql = super::conversation_node_matches_agent_package_sql("agent_pkg");
         assert!(
-            sql.contains("label IN ['ToolCall', 'SessionStep']"),
-            "expected Surreal array IN syntax: {sql}"
+            sql.contains("label = 'ToolCall'")
+                && sql.contains("label = 'SessionStep'")
+                && sql.contains("WAS_ATTRIBUTED_TO"),
+            "expected split ToolCall and immutable WAS_ATTRIBUTED_TO SessionStep clauses: {sql}"
         );
         assert!(
             !sql.contains("label IN ('"),
@@ -1381,6 +1423,33 @@ mod tests {
             .into_surreal();
         assert!(sql.contains("LIMIT 10"));
         assert!(sql.contains("START 20"));
+    }
+
+    #[test]
+    fn conversation_session_step_agent_instances_clause_uses_was_attributed_to() {
+        let sql = super::conversation_session_step_agent_instances_clause("agent_instance_nodes");
+        assert!(
+            sql.contains("WAS_ATTRIBUTED_TO") && sql.contains("to_id IN $agent_instance_nodes"),
+            "SessionStep agent filter must traverse immutable WAS_ATTRIBUTED_TO: {sql}"
+        );
+        assert!(
+            !sql.contains("WAS_LAST_EXECUTED_BY"),
+            "SessionStep agent filter must not depend on mutable WAS_LAST_EXECUTED_BY: {sql}"
+        );
+    }
+
+    #[test]
+    fn session_step_graph_query_for_agent_uses_was_attributed_to() {
+        let (sql, binds) = GraphQuery::<labels::SessionStep, _>::new()
+            .scoped_to_ctx(ctx())
+            .for_agent(AgentRuntimeInstanceNodeId::new("agent_instance:abc"))
+            .into_surreal();
+        assert!(
+            sql.contains("WAS_ATTRIBUTED_TO") && !sql.contains("WAS_LAST_EXECUTED_BY"),
+            "GraphQuery<SessionStep>::for_agent must traverse WAS_ATTRIBUTED_TO: {sql}"
+        );
+        let obj = binds.as_object().expect("binds");
+        assert!(obj.values().any(|v| v == "agent_instance:abc"));
     }
 
     #[test]

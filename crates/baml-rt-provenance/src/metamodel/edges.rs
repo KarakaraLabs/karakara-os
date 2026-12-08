@@ -28,11 +28,11 @@
 
 use crate::{
     graph_model::{
-        EDGE_A2A_TASK_MESSAGE, EDGE_WAS_ASSOCIATED_WITH, EDGE_WAS_CLASSIFIED_BY,
-        EDGE_WAS_CREATED_BY, EDGE_WAS_EMITTED_BY, EDGE_WAS_EXECUTED_BY, EDGE_WAS_GENERATED_BY,
-        EDGE_WAS_INVOKED_BY, EDGE_WAS_LAST_EXECUTED_BY, EDGE_WAS_LAST_TRANSITIONED_TO,
-        EDGE_WAS_RECEIVED_BY, EDGE_WAS_SPAWNED_BY, EDGE_WAS_TRANSITIONED_FROM, EDGE_WAS_UPDATED_BY,
-        EDGE_WAS_USED_BY,
+        EDGE_A2A_TASK_MESSAGE, EDGE_WAS_ASSOCIATED_WITH, EDGE_WAS_ATTRIBUTED_TO,
+        EDGE_WAS_CLASSIFIED_BY, EDGE_WAS_CREATED_BY, EDGE_WAS_EMITTED_BY, EDGE_WAS_EXECUTED_BY,
+        EDGE_WAS_GENERATED_BY, EDGE_WAS_INVOKED_BY, EDGE_WAS_LAST_EXECUTED_BY,
+        EDGE_WAS_LAST_TRANSITIONED_TO, EDGE_WAS_RECEIVED_BY, EDGE_WAS_SPAWNED_BY,
+        EDGE_WAS_TRANSITIONED_FROM, EDGE_WAS_UPDATED_BY, EDGE_WAS_USED_BY,
     },
     metamodel::{
         events::{self, GraphEvent},
@@ -64,6 +64,8 @@ pub enum SemanticEdge {
     WasSpawnedBy,
     WasBootstrappedBy,
     WasAssociatedWith,
+    /// `WAS_ATTRIBUTED_TO` — immutable attribution edge `SessionStep → AgentRuntimeInstance`.
+    WasAttributedTo,
     WasClassifiedBy,
     /// `A2A_TASK_MESSAGE` — derived edge `Task → Message` with `direction`
     /// attribute. Single canonical label; the older speculative
@@ -135,6 +137,7 @@ impl SemanticEdge {
             Self::WasSpawnedBy => semantic_labels::WAS_SPAWNED_BY,
             Self::WasBootstrappedBy => semantic_labels::WAS_BOOTSTRAPPED_BY,
             Self::WasAssociatedWith => crate::vocabulary::prov_relations::WAS_ASSOCIATED_WITH,
+            Self::WasAttributedTo => semantic_labels::WAS_ATTRIBUTED_TO,
             Self::WasClassifiedBy => semantic_labels::WAS_CLASSIFIED_BY,
             Self::A2aTaskMessage => EDGE_A2A_TASK_MESSAGE,
             Self::A2aTaskCall => a2a_relations::TASK_CALL,
@@ -261,6 +264,8 @@ edge_witness!(PromptRejectedWasUsedBy => WasUsedBy;
     allowed_for: [events::PromptRejected]);
 edge_witness!(CallbackDispatchWasScheduledFrom => WasGeneratedBy;
     allowed_for: [events::CallbackDispatchContextsLinked]);
+edge_witness!(SessionStepWasAttributedTo => WasAttributedTo;
+    allowed_for: [events::ToolSessionStep]);
 
 // Suppress unused-import warnings for edge constants that are only
 // referenced indirectly via `SemanticEdge::as_rel_str`. Keeping the imports
@@ -272,6 +277,7 @@ const _METAMODEL_EDGE_REFS: &[&str] = &[
     EDGE_WAS_GENERATED_BY,
     EDGE_WAS_CREATED_BY,
     EDGE_WAS_EXECUTED_BY,
+    EDGE_WAS_ATTRIBUTED_TO,
     EDGE_WAS_INVOKED_BY,
     EDGE_WAS_UPDATED_BY,
     EDGE_WAS_TRANSITIONED_FROM,
@@ -304,6 +310,10 @@ mod tests {
         assert_eq!(
             SemanticEdge::WasAssociatedWith.as_rel_str(),
             "WAS_ASSOCIATED_WITH"
+        );
+        assert_eq!(
+            SemanticEdge::WasAttributedTo.as_rel_str(),
+            "WAS_ATTRIBUTED_TO"
         );
         assert_eq!(
             SemanticEdge::A2aTaskArtifact.as_rel_str(),

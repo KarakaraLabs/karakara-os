@@ -293,6 +293,8 @@ pub struct A2aDerivedRelation {
 pub enum A2aRelationType {
     TaskHasMessage,
     TaskHasSessionStep,
+    /// Immutable `SessionStep` → `AgentRuntimeInstance` attribution ([`semantic_labels::WAS_ATTRIBUTED_TO`]).
+    SessionStepAttributedTo,
     TaskHasArtifact,
     TaskCall,
     TaskStatusTransition,
@@ -349,6 +351,7 @@ impl A2aRelationType {
             // Dynamic arm: write batch calls `relation.relation.as_str()` — these strings ARE the DB rel_type.
             A2aRelationType::TaskHasMessage => a2a_relations::TASK_MESSAGE,
             A2aRelationType::TaskHasSessionStep => a2a_relations::TASK_SESSION_STEP,
+            A2aRelationType::SessionStepAttributedTo => semantic_labels::WAS_ATTRIBUTED_TO,
             A2aRelationType::TaskHasArtifact => a2a_relations::TASK_ARTIFACT,
             A2aRelationType::TaskCall => a2a_relations::TASK_CALL,
             A2aRelationType::TaskStatusTransition => a2a_relations::TASK_STATUS_TRANSITION,
@@ -2396,6 +2399,24 @@ fn normalize_event_with_registry(
                     attributes: attrs,
                 },
             );
+            let actor_agent_id = context
+                .and_then(|c| c.task_agent_id.as_ref())
+                .filter(|id| !is_unassigned_executing_agent(id));
+            if let Some(agent_id) = actor_agent_id {
+                let agent_node = get_agent_node(&doc, agent_id, &mut agent_labels)?;
+                derived_relations.push(A2aDerivedRelation {
+                    relation: A2aRelationType::SessionStepAttributedTo,
+                    from: ProvNodeRef::Entity(entity_id.clone()),
+                    to: ProvNodeRef::Agent(agent_node),
+                    attributes: derived_attrs(event),
+                });
+            } else if context.is_some() {
+                return Err(ProvenanceError::InvalidEvent {
+                    activity_anchor: event.id().as_str().to_string(),
+                    reason: "ToolSessionStep requires immutable actor attribution (task executing agent)"
+                        .to_string(),
+                });
+            }
             if let Some(tid) = session_scope_task {
                 let task_entity = ensure_task_entity(&mut doc, tid);
                 let mut edge_attrs = derived_attrs(event);

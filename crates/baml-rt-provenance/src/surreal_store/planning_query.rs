@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use async_trait::async_trait;
 use baml_rt_core::{
     bus::PlanningSupersessionKind,
-    ids::{ActivityAnchorId, AgentId, ContextId, ExternalId, TaskId, UuidId},
+    ids::{ActivityAnchorId, AgentId, ContextId, ExternalId, MessageId, TaskId, UuidId},
 };
 use baml_rt_vocabulary::vocabulary::a2a;
 use serde_json::Value;
@@ -23,7 +23,7 @@ use super::{
 use crate::{
     error::{ProvenanceError, Result},
     events::ProvEventData,
-    id_semantics::context_entity_id_string,
+    id_semantics::{MessageEntityId, MessageEntityInput, context_entity_id_string},
     metamodel::SemanticEdge,
     normalizer::{plan_entity_id_string, task_entity_id_string},
     read::PlanningReader,
@@ -31,6 +31,7 @@ use crate::{
         PlanningIntentRecord, PlanningPlanRecord, PlanningPlanStepRecord, ProvenancePlanningQuery,
     },
     surreal_tables::{TBL_EDGE, TBL_NODE},
+    types::ProvEntityId,
     vocabulary::{context_scope, semantic_labels},
 };
 
@@ -447,6 +448,93 @@ impl SurrealProvenanceStore {
             .map_err(|e| ProvenanceError::InvalidEvent {
                 activity_anchor: String::new(),
                 reason: format!("task agent instance id invalid UUID: {agent_id_str:?}: {e}"),
+            })
+    }
+
+    /// Resolve the executing `AgentId` for a message entity via its immutable
+    /// `A2AMessageProcessing` (`WAS_RECEIVED_BY` / `WAS_EMITTED_BY` + `WAS_EXECUTED_BY`) chain.
+    pub async fn get_message_agent_id(
+        &self,
+        context_id: &ContextId,
+        message_id: &MessageId,
+    ) -> Result<Option<AgentId>> {
+        match tokio::time::timeout(
+            Self::TASK_AGENT_ID_TIMEOUT,
+            self.get_message_agent_id_inner(context_id, message_id),
+        )
+        .await
+        {
+            Ok(res) => res,
+            Err(_elapsed) => {
+                tracing::warn!(
+                    context_id = context_id.as_str(),
+                    message_id = message_id.as_str(),
+                    timeout_secs = Self::TASK_AGENT_ID_TIMEOUT.as_secs(),
+                    "get_message_agent_id timed out — message-scoped actor lookup skipped"
+                );
+                Ok(None)
+            }
+        }
+    }
+
+    async fn get_message_agent_id_inner(
+        &self,
+        context_id: &ContextId,
+        message_id: &MessageId,
+    ) -> Result<Option<AgentId>> {
+        let msg_node = ProvEntityId::derived::<MessageEntityId>(MessageEntityInput {
+            context_id,
+            message_id,
+        })
+        .as_str()
+        .to_string();
+        let hop1 = format!(
+            "SELECT VALUE to_id FROM {TBL_EDGE} \
+             WHERE rel_type = $rel_exec \
+               AND (from_id IN (SELECT VALUE from_id FROM {TBL_EDGE} WHERE rel_type = $rel_recv AND to_id = $msg_node) \
+                    OR from_id IN (SELECT VALUE to_id FROM {TBL_EDGE} WHERE rel_type = $rel_emit AND from_id = $msg_node)) \
+             LIMIT 1"
+        );
+        let r1 = self
+            .db
+            .query(crate::surreal_hoist::hoist_in_subqueries(&hop1))
+            .bind(("msg_node", msg_node))
+            .bind(("rel_exec", semantic_labels::WAS_EXECUTED_BY))
+            .bind(("rel_recv", semantic_labels::WAS_RECEIVED_BY))
+            .bind(("rel_emit", semantic_labels::WAS_EMITTED_BY))
+            .await
+            .map_err(map_surreal_error)?;
+        let agent_node_ids: Vec<Value> = check_and_take_zero(r1, map_surreal_error)?;
+        let Some(agent_node_id) = agent_node_ids.first().and_then(Value::as_str) else {
+            return Ok(None);
+        };
+
+        let hop2 = format!(
+            "SELECT props.a2a_agent_id AS agent_id OMIT id FROM {TBL_NODE} \
+             WHERE node_id = $agent_node LIMIT 1"
+        );
+        let r2 = self
+            .db
+            .query(crate::surreal_hoist::hoist_in_subqueries(&hop2))
+            .bind(("agent_node", agent_node_id.to_string()))
+            .await
+            .map_err(map_surreal_error)?;
+        let rows: Vec<Value> = check_and_take_zero(r2, map_surreal_error)?;
+        let raw_agent_id = rows
+            .first()
+            .and_then(|row| row.get("agent_id"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| agent_node_id.strip_prefix("agent:"));
+        let Some(agent_id_str) = raw_agent_id else {
+            return Ok(None);
+        };
+        UuidId::parse_str(agent_id_str)
+            .map(AgentId::from_uuid)
+            .map(Some)
+            .map_err(|e| ProvenanceError::InvalidEvent {
+                activity_anchor: String::new(),
+                reason: format!("message agent instance id invalid UUID: {agent_id_str:?}: {e}"),
             })
     }
 

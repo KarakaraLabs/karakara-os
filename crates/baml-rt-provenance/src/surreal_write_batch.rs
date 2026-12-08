@@ -1016,6 +1016,7 @@ fn build_graph_fragment(
             // use the canonical a2a_relations string as rel_type.
             A2aRelationType::TaskHasMessage
             | A2aRelationType::TaskHasSessionStep
+            | A2aRelationType::SessionStepAttributedTo
             | A2aRelationType::TaskHasArtifact
             | A2aRelationType::TaskCall
             | A2aRelationType::TaskStatusTransition

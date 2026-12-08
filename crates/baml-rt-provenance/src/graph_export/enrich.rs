@@ -24,7 +24,7 @@ const EDGE_FROM_ACTIVITY_WITH_TASK: &[&str] = &["WAS_RECEIVED_BY", "WAS_SPAWNED_
 /// Propagates task_id to the entity so assistant replies get their task's rect.
 const EDGE_TO_ACTIVITY_WITH_TASK: &[&str] = &["WAS_EMITTED_BY"];
 /// Edges to AgentRuntimeInstance (agent_id in id).
-const EDGE_TO_AGENT: &[&str] = &["WAS_EXECUTED_BY", "WAS_INVOKED_BY"];
+const EDGE_TO_AGENT: &[&str] = &["WAS_EXECUTED_BY", "WAS_INVOKED_BY", "WAS_ATTRIBUTED_TO"];
 
 /// Derive task_id from node properties only (graph-first).
 fn derive_task_id(node: &super::ExportedNode) -> Option<String> {
@@ -371,6 +371,50 @@ mod tests {
         assert_eq!(
             mp.properties.get(a2a::AGENT_ID).and_then(|v| v.as_str()),
             Some("tony")
+        );
+    }
+
+    #[test]
+    fn enrich_derives_agent_id_on_session_step_via_was_attributed_to() {
+        let mut agent_props = HashMap::new();
+        agent_props.insert(
+            a2a::AGENT_ID.to_string(),
+            serde_json::Value::String("agent-a".to_string()),
+        );
+        let mut graph = ExportedGraph {
+            nodes: vec![
+                ExportedNode {
+                    id: "agent:agent-a".to_string(),
+                    label: "AgentRuntimeInstance".to_string(),
+                    display_name: "Agent A".to_string(),
+                    properties: agent_props,
+                    event_order: None,
+                },
+                ExportedNode {
+                    id: "session_step:prov-1".to_string(),
+                    label: "SessionStep".to_string(),
+                    display_name: "Step".to_string(),
+                    properties: HashMap::new(),
+                    event_order: Some(2),
+                },
+            ],
+            edges: vec![ExportedEdge {
+                from: "session_step:prov-1".to_string(),
+                to: "agent:agent-a".to_string(),
+                relation: "WAS_ATTRIBUTED_TO".to_string(),
+                properties: HashMap::new(),
+            }],
+            scope: ExportScope::Context("ctx".to_string()),
+        };
+        enrich_derived_properties(&mut graph);
+        let step = graph
+            .nodes
+            .iter()
+            .find(|n| n.id == "session_step:prov-1")
+            .unwrap();
+        assert_eq!(
+            step.properties.get(a2a::AGENT_ID).and_then(|v| v.as_str()),
+            Some("agent-a")
         );
     }
 }

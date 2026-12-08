@@ -152,6 +152,7 @@ pub const EDGE_WAS_SPAWNED_BY: &str = semantic_labels::WAS_SPAWNED_BY;
 pub const EDGE_A2A_TASK_MESSAGE: &str = a2a_relations::TASK_MESSAGE;
 pub const EDGE_WAS_SCHEDULED_FROM: &str = semantic_labels::WAS_SCHEDULED_FROM;
 pub const EDGE_WAS_ASSOCIATED_WITH: &str = prov_relations::WAS_ASSOCIATED_WITH;
+pub const EDGE_WAS_ATTRIBUTED_TO: &str = semantic_labels::WAS_ATTRIBUTED_TO;
 
 /// Event kinds mapped to graph relations/properties.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -329,7 +330,7 @@ const MAPPING_TOOL_CALL_COMPLETED: EventGraphMapping = EventGraphMapping {
 const MAPPING_TOOL_SESSION_STEP: EventGraphMapping = EventGraphMapping {
     kind: EventGraphKind::ToolSessionStep,
     primary_node: GraphNodeLabel::SessionStep,
-    expected_edges: &[],
+    expected_edges: &[EDGE_WAS_ATTRIBUTED_TO],
     required_properties: &[a2a::TOOL_NAME],
 };
 
