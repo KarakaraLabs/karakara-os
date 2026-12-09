@@ -76,6 +76,7 @@ pub mod ops_types;
 pub(crate) mod payload_id;
 pub(crate) mod payload_record;
 pub(crate) mod payload_storage;
+pub mod prov_log;
 pub(crate) mod prov_write_semantics;
 pub mod read;
 pub mod spans;
@@ -168,6 +169,12 @@ pub use observation::{
     observation_version_from_bundle, observation_version_from_hasher,
     observation_version_from_loaded, observation_version_page, observation_version_transcript,
     sort_transcript_items, task_ids_for_context, task_ids_for_scope, transcript_delta_rows,
+};
+pub use prov_log::{
+    CONTEXT_CHAIN_PREFIX, EncodedLogEvent, GENESIS_PREV_HASH, LIFECYCLE_CHAIN_ID, LogBlobRef,
+    OffloadedLogBlob, PROV_LOG_HASH_VERSION_TAG, ProvLogChainId, ProvLogEntry, ProvLogHead,
+    ProvLogPending, compute_entry_hash, compute_event_hash, decode_event_from_log,
+    encode_event_for_log, find_log_blob_refs,
 };
 pub use read::{
     OpsPageSpec, OpsReader, PlanningReader, TranscriptEngine, TranscriptPage,

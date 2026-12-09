@@ -17,7 +17,11 @@ pub(crate) fn map_archive_provenance_err(e: ProvenanceError) -> BamlRtError {
             message: "archive ref provenance storage".into(),
             source,
         },
-        ProvenanceError::CorruptArchiveEntry { .. } | ProvenanceError::CorruptPayloadRow { .. } => {
+        ProvenanceError::CorruptArchiveEntry { .. }
+        | ProvenanceError::CorruptPayloadRow { .. }
+        | ProvenanceError::CorruptLogRow { .. }
+        | ProvenanceError::MissingLogBlob { .. }
+        | ProvenanceError::CorruptLogBlob { .. } => {
             BamlRtError::InvalidArgument(format!("archive ref corrupt row: {e}"))
         }
         ProvenanceError::InvalidEvent {

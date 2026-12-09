@@ -87,6 +87,7 @@ mod ops_row;
 mod payload;
 mod planning_query;
 mod planning_record_parse;
+mod prov_log;
 mod ref_table_hydrator;
 mod schema;
 mod task_graph_reader_impl;
