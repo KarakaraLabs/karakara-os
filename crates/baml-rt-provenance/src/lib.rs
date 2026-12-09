@@ -171,10 +171,10 @@ pub use observation::{
     sort_transcript_items, task_ids_for_context, task_ids_for_scope, transcript_delta_rows,
 };
 pub use prov_log::{
-    CONTEXT_CHAIN_PREFIX, EncodedLogEvent, GENESIS_PREV_HASH, LIFECYCLE_CHAIN_ID, LogBlobRef,
-    OffloadedLogBlob, PROV_LOG_HASH_VERSION_TAG, ProvLogChainId, ProvLogEntry, ProvLogHead,
-    ProvLogPending, compute_entry_hash, compute_event_hash, decode_event_from_log,
-    encode_event_for_log, find_log_blob_refs,
+    CONTEXT_CHAIN_PREFIX, EncodedLogEvent, EntryHash, EventHash, GENESIS_PREV_HASH,
+    LIFECYCLE_CHAIN_ID, LogBlobRef, OffloadedLogBlob, PROV_LOG_HASH_VERSION_TAG, ProvLogChainId,
+    ProvLogEntry, ProvLogHead, ProvLogPending, compute_entry_hash, compute_event_hash,
+    decode_event_from_log, encode_event_for_log, find_log_blob_refs,
 };
 pub use read::{
     OpsPageSpec, OpsReader, PlanningReader, TranscriptEngine, TranscriptPage,

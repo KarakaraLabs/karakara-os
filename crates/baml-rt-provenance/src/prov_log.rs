@@ -6,10 +6,13 @@
 //!
 //! See ADR-0002 (`docs/adr/0002-tamper-evident-provenance-log.md`).
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    str::FromStr,
+};
 
 use baml_rt_core::ids::{ActivityAnchorId, ContextId};
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
@@ -28,9 +31,143 @@ pub const LIFECYCLE_CHAIN_ID: &str = "lifecycle";
 /// Namespace prefix for per-Context chains (`context/<context_id>`).
 pub const CONTEXT_CHAIN_PREFIX: &str = "context/";
 
-/// `prev_hash` for the genesis entry (`seq = 0`) of every chain: 32 zero bytes in lowercase hex.
-pub const GENESIS_PREV_HASH: &str =
-    "0000000000000000000000000000000000000000000000000000000000000000";
+/// `prev_hash` for the genesis entry (`seq = 0`) of every chain: 32 zero bytes.
+pub const GENESIS_PREV_HASH: EntryHash = EntryHash::ZERO;
+
+const HEX_LOWER: &[u8; 16] = b"0123456789abcdef";
+
+fn encode_hex_stack(bytes: &[u8; 32]) -> [u8; 64] {
+    let mut out = [0u8; 64];
+    for (idx, &b) in bytes.iter().enumerate() {
+        out[idx * 2] = HEX_LOWER[(b >> 4) as usize];
+        out[idx * 2 + 1] = HEX_LOWER[(b & 0x0f) as usize];
+    }
+    out
+}
+
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        _ => None,
+    }
+}
+
+/// Decode a 64-character lowercase SHA-256 hex string into raw 32 bytes.
+pub(crate) fn decode_sha256_hex(hex: &str) -> Result<[u8; 32]> {
+    let bytes = hex.as_bytes();
+    if bytes.len() != 64 {
+        return Err(ProvenanceError::CorruptLogRow {
+            reason: format!(
+                "expected 64-char lowercase hex hash, got {} bytes",
+                bytes.len()
+            ),
+        });
+    }
+    let mut out = [0u8; 32];
+    for (idx, chunk) in bytes.as_chunks::<2>().0.iter().enumerate() {
+        let Some(hi) = hex_nibble(chunk[0]) else {
+            return Err(ProvenanceError::CorruptLogRow {
+                reason: format!("non-lowercase-hex byte in sha256 hash {hex:?}"),
+            });
+        };
+        let Some(lo) = hex_nibble(chunk[1]) else {
+            return Err(ProvenanceError::CorruptLogRow {
+                reason: format!("non-lowercase-hex byte in sha256 hash {hex:?}"),
+            });
+        };
+        out[idx] = (hi << 4) | lo;
+    }
+    Ok(out)
+}
+
+macro_rules! define_sha256_newtype {
+    ($(#[$meta:meta])* $name:ident) => {
+        $(#[$meta])*
+        #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct $name([u8; 32]);
+
+        impl $name {
+            pub const ZERO: Self = Self([0u8; 32]);
+
+            #[must_use]
+            pub const fn from_bytes(bytes: [u8; 32]) -> Self {
+                Self(bytes)
+            }
+
+            #[must_use]
+            pub const fn as_bytes(&self) -> &[u8; 32] {
+                &self.0
+            }
+
+            pub fn parse_hex(hex: &str) -> Result<Self> {
+                decode_sha256_hex(hex).map(Self)
+            }
+
+            #[must_use]
+            pub fn to_hex(&self) -> String {
+                let buf = encode_hex_stack(&self.0);
+                // Safety: `encode_hex_stack` writes only ASCII lowercase hex bytes.
+                String::from_utf8(buf.to_vec()).expect("hex bytes are valid UTF-8")
+            }
+        }
+
+        impl std::fmt::Display for $name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                let buf = encode_hex_stack(&self.0);
+                let s = std::str::from_utf8(&buf).expect("hex bytes are valid UTF-8");
+                f.write_str(s)
+            }
+        }
+
+        impl std::fmt::Debug for $name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                let buf = encode_hex_stack(&self.0);
+                let s = std::str::from_utf8(&buf).expect("hex bytes are valid UTF-8");
+                write!(f, "{}({s})", stringify!($name))
+            }
+        }
+
+        impl FromStr for $name {
+            type Err = ProvenanceError;
+
+            fn from_str(s: &str) -> Result<Self> {
+                Self::parse_hex(s)
+            }
+        }
+
+        impl Serialize for $name {
+            fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
+            where
+                S: Serializer,
+            {
+                let buf = encode_hex_stack(&self.0);
+                let s = std::str::from_utf8(&buf).expect("hex bytes are valid UTF-8");
+                serializer.serialize_str(s)
+            }
+        }
+
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+            where
+                D: Deserializer<'de>,
+            {
+                let raw = String::deserialize(deserializer)?;
+                Self::parse_hex(&raw).map_err(serde::de::Error::custom)
+            }
+        }
+    };
+}
+
+define_sha256_newtype!(
+    /// SHA-256 digest of a stored canonical `event_json` body (`[u8; 32]` in memory, lowercase hex on wire/DB).
+    EventHash
+);
+
+define_sha256_newtype!(
+    /// SHA-256 hash-chain link digest for a Provenance Log entry (`[u8; 32]` in memory, lowercase hex on wire/DB).
+    EntryHash
+);
 
 /// Namespaced Provenance Log chain identifier: `context/<context_id>` or `lifecycle`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
@@ -116,7 +253,7 @@ pub struct OffloadedLogBlob {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EncodedLogEvent {
     pub event_json: String,
-    pub event_hash: String,
+    pub event_hash: EventHash,
     pub offloaded_blobs: Vec<OffloadedLogBlob>,
 }
 
@@ -127,9 +264,9 @@ pub struct ProvLogEntry {
     pub seq: u64,
     pub event_id: ActivityAnchorId,
     pub event_json: String,
-    pub event_hash: String,
-    pub prev_hash: String,
-    pub entry_hash: String,
+    pub event_hash: EventHash,
+    pub prev_hash: EntryHash,
+    pub entry_hash: EntryHash,
 }
 
 /// Latest committed head of one chain (`prov_log_head`).
@@ -137,7 +274,7 @@ pub struct ProvLogEntry {
 pub struct ProvLogHead {
     pub chain_id: ProvLogChainId,
     pub seq: u64,
-    pub entry_hash: String,
+    pub entry_hash: EntryHash,
     pub stamped_seq: Option<u64>,
 }
 
@@ -149,57 +286,20 @@ pub struct ProvLogPending {
     pub event_id: ActivityAnchorId,
 }
 
-fn hex_nibble(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        _ => None,
-    }
-}
-
-/// Decode a 64-character lowercase SHA-256 hex string into raw 32 bytes.
-pub(crate) fn decode_sha256_hex(hex: &str) -> Result<[u8; 32]> {
-    let bytes = hex.as_bytes();
-    if bytes.len() != 64 {
-        return Err(ProvenanceError::CorruptLogRow {
-            reason: format!(
-                "expected 64-char lowercase hex hash, got {} bytes",
-                bytes.len()
-            ),
-        });
-    }
-    let mut out = [0u8; 32];
-    for (idx, chunk) in bytes.as_chunks::<2>().0.iter().enumerate() {
-        let Some(hi) = hex_nibble(chunk[0]) else {
-            return Err(ProvenanceError::CorruptLogRow {
-                reason: format!("non-lowercase-hex byte in sha256 hash {hex:?}"),
-            });
-        };
-        let Some(lo) = hex_nibble(chunk[1]) else {
-            return Err(ProvenanceError::CorruptLogRow {
-                reason: format!("non-lowercase-hex byte in sha256 hash {hex:?}"),
-            });
-        };
-        out[idx] = (hi << 4) | lo;
-    }
-    Ok(out)
-}
-
-/// Compute `event_hash = SHA-256(event_json_bytes)` as lowercase hex.
+/// Compute `event_hash = SHA-256(event_json_bytes)`.
 #[must_use]
-pub fn compute_event_hash(event_json: &str) -> String {
-    payload_storage::sha256_hex_utf8(event_json)
+pub fn compute_event_hash(event_json: &str) -> EventHash {
+    let digest: [u8; 32] = Sha256::digest(event_json.as_bytes()).into();
+    EventHash::from_bytes(digest)
 }
 
-/// Compute `entry_hash` over the ADR-0002 v1 binary layout as lowercase hex.
+/// Compute `entry_hash` over the ADR-0002 v1 binary layout directly from raw 32-byte digests.
 pub fn compute_entry_hash(
     chain_id: &ProvLogChainId,
     seq: u64,
-    prev_hash_hex: &str,
-    event_hash_hex: &str,
-) -> Result<String> {
-    let prev_bytes = decode_sha256_hex(prev_hash_hex)?;
-    let event_bytes = decode_sha256_hex(event_hash_hex)?;
+    prev_hash: EntryHash,
+    event_hash: EventHash,
+) -> Result<EntryHash> {
     let chain_bytes = chain_id.as_str().as_bytes();
     let chain_len =
         u32::try_from(chain_bytes.len()).map_err(|_| ProvenanceError::CorruptLogRow {
@@ -214,9 +314,9 @@ pub fn compute_entry_hash(
     hasher.update(chain_len.to_be_bytes());
     hasher.update(chain_bytes);
     hasher.update(seq.to_be_bytes());
-    hasher.update(prev_bytes);
-    hasher.update(event_bytes);
-    Ok(format!("{:x}", hasher.finalize()))
+    hasher.update(prev_hash.as_bytes());
+    hasher.update(event_hash.as_bytes());
+    Ok(EntryHash::from_bytes(hasher.finalize().into()))
 }
 
 fn validate_event_data_shape(root: &Value) -> Result<()> {

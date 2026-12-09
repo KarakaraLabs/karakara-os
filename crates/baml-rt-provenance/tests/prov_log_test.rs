@@ -14,10 +14,10 @@ use baml_rt_core::{
     },
 };
 use baml_rt_provenance::{
-    AgentType, ContextAgentLeaseRequest, GENESIS_PREV_HASH, LeaseAcquisition, ProvEvent,
-    ProvEventData, ProvLogChainId, ProvenanceError, ProvenanceQueryApi, ProvenanceWriter,
-    SurrealProvenanceStore, SurrealStoreBuilder, compute_entry_hash, compute_event_hash,
-    decode_event_from_log, encode_event_for_log, find_log_blob_refs,
+    AgentType, ContextAgentLeaseRequest, EntryHash, EventHash, GENESIS_PREV_HASH, LeaseAcquisition,
+    ProvEvent, ProvEventData, ProvLogChainId, ProvenanceError, ProvenanceQueryApi,
+    ProvenanceWriter, SurrealProvenanceStore, SurrealStoreBuilder, compute_entry_hash,
+    compute_event_hash, decode_event_from_log, encode_event_for_log, find_log_blob_refs,
 };
 use serde_json::{Value, json};
 use test_support::testing::provenance_fixtures::build_isolated_store;
@@ -31,7 +31,7 @@ fn prov_log_hash_vectors_matrix() {
         label: &'a str,
         chain_id: ProvLogChainId,
         seq: u64,
-        prev_hash: &'a str,
+        prev_hash: EntryHash,
         event_json: &'a str,
         expected_event_hash: &'a str,
         expected_entry_hash: &'a str,
@@ -54,7 +54,10 @@ fn prov_log_hash_vectors_matrix() {
             label: "second entry on lifecycle chain",
             chain_id: ProvLogChainId::lifecycle(),
             seq: 1,
-            prev_hash: "223ee994d2b4d3c2aff39e12836233e0efcb32274696ff09f97b487771d98776",
+            prev_hash: EntryHash::parse_hex(
+                "223ee994d2b4d3c2aff39e12836233e0efcb32274696ff09f97b487771d98776",
+            )
+            .expect("valid entry hash"),
             event_json: r#"{"b":2}"#,
             expected_event_hash: "0ab1a6d394cd30195f0642b67ae1180c375ffadf5dd7f39c390668b5fdb6da93",
             expected_entry_hash: "36f54c3255f42665f4bad5211435d9371880864f403aa4ca8ef7894f3050757e",
@@ -63,18 +66,23 @@ fn prov_log_hash_vectors_matrix() {
 
     for case in cases {
         let ev_hash = compute_event_hash(case.event_json);
+        let expected_ev = EventHash::parse_hex(case.expected_event_hash).expect("expected ev");
         assert_eq!(
-            ev_hash, case.expected_event_hash,
+            ev_hash, expected_ev,
             "event_hash mismatch for {}",
             case.label
         );
-        let entry_hash = compute_entry_hash(&case.chain_id, case.seq, case.prev_hash, &ev_hash)
+        assert_eq!(ev_hash.to_hex(), case.expected_event_hash);
+        let entry_hash = compute_entry_hash(&case.chain_id, case.seq, case.prev_hash, ev_hash)
             .expect("compute_entry_hash");
+        let expected_entry =
+            EntryHash::parse_hex(case.expected_entry_hash).expect("expected entry");
         assert_eq!(
-            entry_hash, case.expected_entry_hash,
+            entry_hash, expected_entry,
             "entry_hash mismatch for {}",
             case.label
         );
+        assert_eq!(entry_hash.to_hex(), case.expected_entry_hash);
     }
 }
 
@@ -146,7 +154,7 @@ fn prov_log_encode_offload_and_decode_matrix() {
     let blob = &large_encoded.offloaded_blobs[0];
     let blob_hash = &blob.content_hash;
     let blob_body = &blob.body;
-    assert_eq!(blob_hash, &compute_event_hash(blob_body));
+    assert_eq!(blob_hash, &compute_event_hash(blob_body).to_hex());
     assert!(blob_body.len() > 16 * 1024);
 
     // Stored event_json keeps the event variant and other fields intact, replacing only `content`.
@@ -212,7 +220,7 @@ async fn assert_valid_chain(
         expected_len,
         "chain {chain_id} entry count mismatch"
     );
-    let mut expected_prev = GENESIS_PREV_HASH.to_string();
+    let mut expected_prev = GENESIS_PREV_HASH;
     for (idx, entry) in entries.iter().enumerate() {
         assert_eq!(entry.chain_id, *chain_id);
         assert_eq!(entry.seq, idx as u64, "gap or wrong seq in {chain_id}");
@@ -225,14 +233,13 @@ async fn assert_valid_chain(
             compute_event_hash(&entry.event_json),
             "event_hash mismatch at {chain_id}#{idx}"
         );
-        let recomputed =
-            compute_entry_hash(chain_id, entry.seq, &entry.prev_hash, &entry.event_hash)
-                .expect("recompute entry_hash");
+        let recomputed = compute_entry_hash(chain_id, entry.seq, entry.prev_hash, entry.event_hash)
+            .expect("recompute entry_hash");
         assert_eq!(
             entry.entry_hash, recomputed,
             "entry_hash mismatch at {chain_id}#{idx}"
         );
-        expected_prev = entry.entry_hash.clone();
+        expected_prev = entry.entry_hash;
     }
     let head = store.read_log_head(chain_id).await.expect("read_log_head");
     if let Some(last) = entries.last() {
@@ -320,7 +327,7 @@ async fn context_and_lifecycle_chains_append_valid_hash_chains_and_clear_pending
         .expect("query blob");
     let blob_rows: Vec<Value> = blob_resp.take(0).expect("take blob");
     let body = blob_rows[0]["body"].as_str().expect("blob body");
-    assert_eq!(compute_event_hash(body), refs[0].sha256);
+    assert_eq!(compute_event_hash(body).to_hex(), refs[0].sha256);
     assert_eq!(body.len() as u64, refs[0].bytes);
 
     let pending = store

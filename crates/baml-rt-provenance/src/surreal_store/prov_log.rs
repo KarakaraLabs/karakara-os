@@ -19,8 +19,8 @@ use crate::{
     error::{ProvenanceError, Result},
     events::ProvEvent,
     prov_log::{
-        EncodedLogEvent, GENESIS_PREV_HASH, OffloadedLogBlob, ProvLogChainId, ProvLogEntry,
-        ProvLogHead, ProvLogPending, compute_entry_hash, decode_event_from_log,
+        EncodedLogEvent, EntryHash, EventHash, GENESIS_PREV_HASH, OffloadedLogBlob, ProvLogChainId,
+        ProvLogEntry, ProvLogHead, ProvLogPending, compute_entry_hash, decode_event_from_log,
         encode_event_for_log, find_log_blob_refs,
     },
     surreal_tables::{
@@ -50,9 +50,9 @@ fn decode_log_entry_row(row: &Value) -> Result<ProvLogEntry> {
     let seq = required_u64(row, "seq", TBL_PROV_LOG)?;
     let event_id = ActivityAnchorId::from(required_str(row, "event_id", TBL_PROV_LOG)?);
     let event_json = required_str(row, "event_json", TBL_PROV_LOG)?.to_string();
-    let event_hash = required_str(row, "event_hash", TBL_PROV_LOG)?.to_string();
-    let prev_hash = required_str(row, "prev_hash", TBL_PROV_LOG)?.to_string();
-    let entry_hash = required_str(row, "entry_hash", TBL_PROV_LOG)?.to_string();
+    let event_hash = EventHash::parse_hex(required_str(row, "event_hash", TBL_PROV_LOG)?)?;
+    let prev_hash = EntryHash::parse_hex(required_str(row, "prev_hash", TBL_PROV_LOG)?)?;
+    let entry_hash = EntryHash::parse_hex(required_str(row, "entry_hash", TBL_PROV_LOG)?)?;
     Ok(ProvLogEntry {
         chain_id,
         seq,
@@ -67,7 +67,7 @@ fn decode_log_entry_row(row: &Value) -> Result<ProvLogEntry> {
 fn decode_log_head_row(row: &Value) -> Result<ProvLogHead> {
     let chain_id = ProvLogChainId::try_from_raw(required_str(row, "chain_id", TBL_PROV_LOG_HEAD)?)?;
     let seq = required_u64(row, "seq", TBL_PROV_LOG_HEAD)?;
-    let entry_hash = required_str(row, "entry_hash", TBL_PROV_LOG_HEAD)?.to_string();
+    let entry_hash = EntryHash::parse_hex(required_str(row, "entry_hash", TBL_PROV_LOG_HEAD)?)?;
     let stamped_seq = match row.get("stamped_seq") {
         None | Some(Value::Null) => None,
         Some(v) => Some(v.as_u64().ok_or_else(|| ProvenanceError::CorruptLogRow {
@@ -169,8 +169,8 @@ struct AppendLogTxn<'a> {
     seq: u64,
     event_id: &'a ActivityAnchorId,
     encoded: &'a EncodedLogEvent,
-    prev_hash: &'a str,
-    entry_hash: &'a str,
+    prev_hash: EntryHash,
+    entry_hash: EntryHash,
     fence: Option<&'a ContextAgentFence>,
 }
 
@@ -229,7 +229,7 @@ impl SurrealProvenanceStore {
         &self,
         chain_id: &ProvLogChainId,
         event_id: &ActivityAnchorId,
-        event_hash: &str,
+        event_hash: EventHash,
     ) -> Result<Option<u64>> {
         let sql = format!(
             "SELECT seq, event_hash FROM {TBL_PROV_LOG} \
@@ -244,7 +244,8 @@ impl SurrealProvenanceStore {
             .map_err(map_surreal_error)?;
         let rows: Vec<Value> = check_and_take_zero(response, map_surreal_error)?;
         for row in rows {
-            if row.get("event_hash").and_then(Value::as_str) == Some(event_hash) {
+            let row_hash = EventHash::parse_hex(required_str(&row, "event_hash", TBL_PROV_LOG)?)?;
+            if row_hash == event_hash {
                 let seq = required_u64(&row, "seq", TBL_PROV_LOG)?;
                 return Ok(Some(seq));
             }
@@ -325,9 +326,9 @@ impl SurrealProvenanceStore {
             .bind(("seq", Value::from(txn.seq)))
             .bind(("event_id", txn.event_id.as_str().to_string()))
             .bind(("event_json", txn.encoded.event_json.clone()))
-            .bind(("event_hash", txn.encoded.event_hash.clone()))
-            .bind(("prev_hash", txn.prev_hash.to_string()))
-            .bind(("entry_hash", txn.entry_hash.to_string()));
+            .bind(("event_hash", txn.encoded.event_hash.to_hex()))
+            .bind(("prev_hash", txn.prev_hash.to_hex()))
+            .bind(("entry_hash", txn.entry_hash.to_hex()));
         if let Some(prev) = txn.prev_seq {
             query = query.bind(("prev_seq", Value::from(prev)));
         }
@@ -404,7 +405,7 @@ impl SurrealProvenanceStore {
 
         for attempt in 0..WRITE_CONFLICT_MAX_ATTEMPTS {
             if let Some(existing_seq) = self
-                .find_existing_same_hash_seq(&chain_id, event_id, &encoded.event_hash)
+                .find_existing_same_hash_seq(&chain_id, event_id, encoded.event_hash)
                 .await?
             {
                 if let Some(fence) = fence {
@@ -415,7 +416,7 @@ impl SurrealProvenanceStore {
 
             let head = self.read_log_head(&chain_id).await?;
             let (prev_seq, next_seq, prev_hash) = match head {
-                None => (None, 0u64, GENESIS_PREV_HASH.to_string()),
+                None => (None, 0u64, GENESIS_PREV_HASH),
                 Some(h) => {
                     let next =
                         h.seq
@@ -427,7 +428,7 @@ impl SurrealProvenanceStore {
                 }
             };
             let entry_hash =
-                compute_entry_hash(&chain_id, next_seq, &prev_hash, &encoded.event_hash)?;
+                compute_entry_hash(&chain_id, next_seq, prev_hash, encoded.event_hash)?;
 
             let txn = AppendLogTxn {
                 chain_id: &chain_id,
@@ -435,8 +436,8 @@ impl SurrealProvenanceStore {
                 seq: next_seq,
                 event_id,
                 encoded: &encoded,
-                prev_hash: &prev_hash,
-                entry_hash: &entry_hash,
+                prev_hash,
+                entry_hash,
                 fence,
             };
             match (self.execute_append_txn(&txn).await, fence) {
