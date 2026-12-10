@@ -703,7 +703,7 @@ Primitive types (String, i64, f64, UUID) used for domain concepts create subtle 
 
 **Core Principle:**
 
-If two values have different **meanings** or **invariants** in your domain, they should have different **types** - even if they have the same representation. This is an extension of "use strong types at boundaries" applied throughout your domain model.
+If two values have different **meanings** or **invariants** in your domain, they should have different **types** - even if they have the same representation. This is an extension of "use strong types at boundaries" applied throughout your domain model. For fixed-width cryptographic digests and keys (e.g., SHA-256, Ed25519), wrap `[u8; N]` (`Copy`) in memory and validate/encode hex only at DB or wire boundaries.
 
 **Why This Matters:**
 

@@ -272,7 +272,7 @@ pub(super) fn decode_payload_row(v: Value) -> Result<PayloadRecord> {
 
 impl SurrealProvenanceStore {
     /// Batch-fetch blob bodies for offload-backed payload rows (one round trip).
-    async fn read_payload_blob_bodies(
+    pub(super) async fn read_payload_blob_bodies(
         &self,
         content_hashes: &[String],
     ) -> Result<HashMap<String, String>> {
