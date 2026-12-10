@@ -7,6 +7,9 @@
 
 [profile.ci]
 fail-fast = false
+status-level = "fail"
+final-status-level = "fail"
+failure-output = "final"
 [profile.ci.junit]
 path = "junit.xml"
 store-failure-output = true
@@ -177,6 +180,9 @@ retries = { backoff = "fixed", count = 1, delay = "2s" }
 # =============================================================================
 [profile.ci-merged]
 fail-fast = false
+status-level = "fail"
+final-status-level = "fail"
+failure-output = "final"
 [profile.ci-merged.junit]
 path = "junit.xml"
 store-failure-output = true

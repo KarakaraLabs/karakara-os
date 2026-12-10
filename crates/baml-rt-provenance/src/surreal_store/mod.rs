@@ -65,6 +65,11 @@
 //! **Never** filter nodes by `props.a2a_context_id`, `props.a2a_task_id`, or other
 //! relational-crutch properties in query WHERE clauses. These properties exist as
 //! informational attributes for display/audit only; relationships are expressed as edges.
+//!
+//! **Transactions (SurrealDB v3):** `SELECT <expr>` without a table requires `FROM [1]`, and
+//! `IndexedResults::num_statements()` includes both `BEGIN` (index `0`) and `COMMIT` (last index,
+//! yielding `[Null]`). A trailing status `SELECT ... FROM [1]` right before `COMMIT` therefore
+//! sits at `num_statements() - 2`, not `num_statements() - 1`.
 
 mod agent_runtime_index;
 mod archive_ref;
