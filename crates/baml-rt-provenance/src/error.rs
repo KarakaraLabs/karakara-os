@@ -108,6 +108,18 @@ pub enum ProvenanceError {
     /// A turn resolved to a different agent and artifact than the context pinned.
     #[error(transparent)]
     ContextRouteBindingConflict(Box<ContextRouteBindingConflict>),
+    /// A `prov_log`, `prov_log_head`, or `prov_log_pending` row could not be decoded or validated.
+    #[error("corrupt provenance log row: {reason}")]
+    CorruptLogRow { reason: String },
+    /// Replaying a logged event required an offloaded blob that is not present in `provenance_payload_blob`.
+    #[error("missing provenance log blob {content_hash}")]
+    MissingLogBlob { content_hash: String },
+    /// An offloaded blob referenced by a logged event failed hash/length validation or JSON decode.
+    #[error("corrupt provenance log blob {content_hash}: {reason}")]
+    CorruptLogBlob {
+        content_hash: String,
+        reason: String,
+    },
 }
 
 pub type Result<T> = std::result::Result<T, ProvenanceError>;

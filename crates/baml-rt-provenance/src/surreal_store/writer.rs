@@ -41,15 +41,10 @@ fn transcript_agent_node_id(event: &ProvEvent, context: &NormalizeContext) -> Op
 }
 
 impl SurrealProvenanceStore {
-    async fn write_event(
+    pub(super) async fn ensure_agent_boot_registrations(
         &self,
-        event: crate::events::ProvEvent,
-        fence: Option<&ContextAgentFence>,
+        event: &crate::events::ProvEvent,
     ) -> Result<()> {
-        validate_event(&event)?;
-        self.enforce_message_activity_anchor_invariant(&event)
-            .await?;
-        self.enforce_step_completion_gate(&event).await?;
         // Registration is deliberately before graph normalization. A metadata
         // mismatch must fail without an UPSERT mutating either immutable node.
         if let ProvEventData::AgentBooted {
@@ -71,7 +66,38 @@ impl SurrealProvenanceStore {
             self.register_agent_artifact(artifact_hash, deployment_content_hash, agent_version)
                 .await?;
         }
-        let mut payload_records = payload_records_from_event(&event)?;
+        Ok(())
+    }
+
+    async fn write_event(
+        &self,
+        event: crate::events::ProvEvent,
+        fence: Option<&ContextAgentFence>,
+    ) -> Result<()> {
+        // 1. Existing gates, unchanged. A rejected event never reaches the log.
+        validate_event(&event)?;
+        self.enforce_message_activity_anchor_invariant(&event)
+            .await?;
+        self.enforce_step_completion_gate(&event).await?;
+        self.ensure_agent_boot_registrations(&event).await?;
+
+        // 2. Append to the Provenance Log in its own transaction under the chain's write lane.
+        let (chain_id, seq) = self.append_log_entry(&event, fence).await?;
+
+        // 3. Graph projection with the existing write plans, unchanged.
+        self.project_event(&event, fence).await?;
+
+        // 4. Delete the pending-projection row once every plan has committed.
+        self.delete_pending_log_entry(&chain_id, seq).await?;
+        Ok(())
+    }
+
+    pub(super) async fn project_event(
+        &self,
+        event: &crate::events::ProvEvent,
+        fence: Option<&ContextAgentFence>,
+    ) -> Result<()> {
+        let mut payload_records = payload_records_from_event(event)?;
         let mut context = match event.task_id() {
             Some(tid) => {
                 let resolution = self.get_task_agent_id(tid).await?;
@@ -84,7 +110,7 @@ impl SurrealProvenanceStore {
                 }
                 let mut task_agent_id = resolution.for_normalization();
                 if task_agent_id.is_none() {
-                    task_agent_id = event_local_executing_agent_id(&event);
+                    task_agent_id = event_local_executing_agent_id(event);
                 }
                 let task_boot_event_id = match event.data() {
                     ProvEventData::TaskExecutionStarted { boot_event_id, .. } => {
@@ -126,10 +152,10 @@ impl SurrealProvenanceStore {
         {
             context.linked_llm_call_scope_ordinal = Some(linked);
         }
-        let transcript_agent_node_id = transcript_agent_node_id(&event, &context);
+        let transcript_agent_node_id = transcript_agent_node_id(event, &context);
         let normalized = self
             .normalizer
-            .normalize_with_context(&event, Some(&context))?;
+            .normalize_with_context(event, Some(&context))?;
         let context_id_opt = event.context_id_opt().map(|c| c.as_str().to_string());
         let anchor = event.id().as_str().to_string();
         let activity_id = call_activity_id_from_normalized(&normalized, &anchor);
@@ -203,9 +229,9 @@ impl SurrealProvenanceStore {
             self.ensure_context_agent_fence(fence).await?;
         }
 
-        self.update_context_picker_index(&event).await?;
-        self.update_context_planning_index(&event).await?;
-        self.upsert_context_compaction_index(&event).await?;
+        self.update_context_picker_index(event).await?;
+        self.update_context_planning_index(event).await?;
+        self.upsert_context_compaction_index(event).await?;
 
         if let (Some(cache), Some(ctx)) = (&self.mermaid_cache, context_id_opt.as_deref()) {
             cache.invalidate(ctx);
@@ -245,7 +271,7 @@ impl SurrealProvenanceStore {
                 }
             }
         }
-        self.notify_observers(&event);
+        self.notify_observers(event);
         Ok(())
     }
 

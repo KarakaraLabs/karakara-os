@@ -16,7 +16,8 @@ use crate::{
         TBL_CONTEXT_COMPACTION_INDEX, TBL_CONTEXT_PICKER_INDEX, TBL_CONTEXT_PLANNING_INDEX,
         TBL_CONTEXT_ROUTE_BINDINGS, TBL_CONTEXT_TRANSCRIPT_INDEX, TBL_EDGE,
         TBL_GATE_CONFIRMATION_CLAIM, TBL_GATE_DECISION, TBL_HISTORY_REF_REGISTRY, TBL_NODE,
-        TBL_PAYLOAD, TBL_PAYLOAD_BLOB, TBL_SESSION_REF_COUNTER,
+        TBL_PAYLOAD, TBL_PAYLOAD_BLOB, TBL_PROV_LOG, TBL_PROV_LOG_HEAD, TBL_PROV_LOG_PENDING,
+        TBL_SESSION_REF_COUNTER,
     },
 };
 
@@ -170,6 +171,25 @@ pub(super) async fn init_schema(db: &Surreal<Any>) -> Result<()> {
         format!("DEFINE TABLE IF NOT EXISTS {TBL_CONTEXT_ROUTE_BINDINGS}"),
         format!(
             "DEFINE INDEX IF NOT EXISTS idx_context_route_binding_key ON {TBL_CONTEXT_ROUTE_BINDINGS} FIELDS context_id, package_name UNIQUE"
+        ),
+        // Tamper-evident Provenance Log (ADR-0002): append-only per-chain hash log,
+        // per-chain head row, and per-entry pending-projection markers.
+        format!("DEFINE TABLE IF NOT EXISTS {TBL_PROV_LOG}"),
+        format!(
+            "DEFINE INDEX IF NOT EXISTS idx_prov_log_chain_seq ON {TBL_PROV_LOG} FIELDS chain_id, seq UNIQUE"
+        ),
+        // Non-unique by design (ADR-0002 §3): same event_id with a different event_hash appends
+        // a new entry and is flagged during verification.
+        format!(
+            "DEFINE INDEX IF NOT EXISTS idx_prov_log_chain_event ON {TBL_PROV_LOG} FIELDS chain_id, event_id"
+        ),
+        format!("DEFINE TABLE IF NOT EXISTS {TBL_PROV_LOG_HEAD}"),
+        format!(
+            "DEFINE INDEX IF NOT EXISTS idx_prov_log_head_chain ON {TBL_PROV_LOG_HEAD} FIELDS chain_id UNIQUE"
+        ),
+        format!("DEFINE TABLE IF NOT EXISTS {TBL_PROV_LOG_PENDING}"),
+        format!(
+            "DEFINE INDEX IF NOT EXISTS idx_prov_log_pending_chain_seq ON {TBL_PROV_LOG_PENDING} FIELDS chain_id, seq UNIQUE"
         ),
         // Full-text search on denormalized search_text (blob-backed bodies are not indexed in-table)
         "DEFINE ANALYZER IF NOT EXISTS payload_analyzer TOKENIZERS blank, class FILTERS snowball(english)".to_string(),

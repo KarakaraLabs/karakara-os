@@ -175,6 +175,10 @@ fmt:
 clippy:
     cargo clippy --workspace --all-targets --all-features -- -D warnings
 
+# Fast static doc links, doc claims, Mermaid, BAML transcript, and shell/justfile hygiene checks.
+check-docs:
+    ./scripts/check-docs.sh
+
 # Full workspace pass without the tests that call a model (requires `cargo-nextest`; no API key).
 test:
     OTEL_SDK_DISABLED=true OTEL_TRACES_EXPORTER=none OTEL_METRICS_EXPORTER=none OTEL_LOGS_EXPORTER=none OTEL_EXPORTER_OTLP_ENDPOINT="" cargo nextest run --workspace --locked --profile ci-merged --no-fail-fast --features {{no_llm_features}} -E 'not test(test_e2e_llm_interceptor_with_baml_execution)'

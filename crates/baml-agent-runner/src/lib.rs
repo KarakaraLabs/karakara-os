@@ -198,6 +198,17 @@ async fn run_inner(cli: Cli) -> anyhow::Result<()> {
             .context("Failed to initialize provenance storage")?
             .with_runtime_secret_store(Some(overlay))
             .build();
+    let replayed_pending = provenance_config
+        .store()
+        .replay_pending_log_entries()
+        .await
+        .context("Failed to replay pending provenance log entries")?;
+    if replayed_pending > 0 {
+        info!(
+            replayed_pending,
+            "Replayed pending provenance log entries into graph"
+        );
+    }
 
     std::fs::create_dir_all(&config.state_dir).with_context(|| {
         format!(

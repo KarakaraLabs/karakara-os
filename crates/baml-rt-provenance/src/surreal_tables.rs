@@ -40,9 +40,19 @@ pub(crate) const TBL_CONTEXT_AGENT_LEASES: &str = "context_agent_leases";
 /// Operational pinned revision per `(context_id, package_name)`.
 /// Never a provenance node, history row, or prompt row.
 pub(crate) const TBL_CONTEXT_ROUTE_BINDINGS: &str = "context_route_bindings";
+/// Append-only hash-chained Provenance Log entries, keyed by `(chain_id, seq)`.
+pub(crate) const TBL_PROV_LOG: &str = "prov_log";
+/// Current committed head per Provenance Log chain (`chain_id`), holding `seq`, `entry_hash`, `stamped_seq`.
+pub(crate) const TBL_PROV_LOG_HEAD: &str = "prov_log_head";
+/// Per-entry pending graph-projection marker, deleted once graph projection commits.
+pub(crate) const TBL_PROV_LOG_PENDING: &str = "prov_log_pending";
 
 /// Column list for `PayloadRecord` round-trip SELECTs (must match serde fields).
 pub(crate) const PAYLOAD_ROW_SELECT: &str = "payload_id, activity_anchor_id, activity_id, payload_kind, payload_json, content_hash, storage_kind, file_key, search_text";
+
+/// Column list for `ProvLogEntry` SELECTs.
+pub(crate) const PROV_LOG_ROW_SELECT: &str =
+    "chain_id, seq, event_id, event_json, event_hash, prev_hash, entry_hash";
 
 /// FTS predicate for activity-scoped payload search; bind name `query_text`.
 pub(crate) const FTS_PAYLOAD_ACTIVITY_WHERE: &str =
