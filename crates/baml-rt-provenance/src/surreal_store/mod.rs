@@ -95,6 +95,7 @@ mod planning_record_parse;
 mod prov_log;
 mod ref_table_hydrator;
 mod schema;
+mod signed_head;
 mod task_graph_reader_impl;
 mod transcript_engine;
 mod transcript_extension;
@@ -116,6 +117,7 @@ pub use gate_activity_query::GATE_ACTIVITY_MAX_ROWS;
 pub(crate) use helpers::{check_and_take_zero, map_surreal_error};
 pub use ref_table_hydrator::{hydrate_ref_table, prepare_ref_table_for_projection};
 use serde_json::Value;
+pub use signed_head::HeadSweepOutcome;
 use surrealdb::{Surreal, engine::any::Any};
 
 pub use crate::read::{OpsReader, PlanningReader, TranscriptEngine};
@@ -213,6 +215,8 @@ pub struct SurrealProvenanceStore {
     archive_prefix_serializers: DashMap<String, Arc<tokio::sync::Mutex<()>>>,
     /// One in-flight allocate per `(context_id, activity_anchor)`; pairs with unique DB index.
     archive_anchor_serializers: DashMap<String, Arc<tokio::sync::Mutex<()>>>,
+    /// Signer for Provenance Log heads; `None` until the Runner installs one.
+    head_signing: RwLock<Option<crate::signed_head::HeadSigningIdentity>>,
     /// Optional in-process ref-table cache (invalidated after each context-scoped write).
     ref_table_cache: RwLock<Option<Arc<baml_rt_tools::archive_refs::ContextRefTables>>>,
     /// Cached agent runtime package → instance index (invalidated on agent boot).

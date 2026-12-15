@@ -79,6 +79,7 @@ pub(crate) mod payload_storage;
 pub mod prov_log;
 pub(crate) mod prov_write_semantics;
 pub mod read;
+pub mod signed_head;
 pub mod spans;
 pub mod store;
 pub mod surreal_config;
@@ -181,6 +182,11 @@ pub use read::{
     TranscriptPageDirection, TranscriptPageRequest, TranscriptProjectionProfile,
     TranscriptScopeWidening,
 };
+pub use signed_head::{
+    HeadSignature, HeadSigner, HeadSigningIdentity, HeadStatement, KeyFileSigner,
+    PROV_HEAD_SIGNATURE_VERSION_TAG, SIGNING_KEY_FILE_NAME, SignatureAlg, SignedHead, SigningKeyId,
+    SigningKeyRecord, SigningPublicKey,
+};
 pub use store::{
     ActivityRef, ArchiveRef, ContextHistoryCursor, ContextHistoryPage, GateActivityQueryResult,
     GateDecisionWrite, GateFlowOrigin, GateLedgerDecision, GateLedgerRequest, PayloadRef,
@@ -192,9 +198,9 @@ pub use store::{
 };
 pub use surreal_config::SurrealStoreConfig;
 pub use surreal_store::{
-    ContextPickerIndexRow, GATE_ACTIVITY_MAX_ROWS, RemoteConfig, RemoteCredentials, SurrealBackend,
-    SurrealProvenanceStore, SurrealStoreBuilder, hydrate_ref_table,
-    prepare_ref_table_for_projection,
+    ContextPickerIndexRow, GATE_ACTIVITY_MAX_ROWS, HeadSweepOutcome, RemoteConfig,
+    RemoteCredentials, SurrealBackend, SurrealProvenanceStore, SurrealStoreBuilder,
+    hydrate_ref_table, prepare_ref_table_for_projection,
 };
 pub use task_agent_binding::{
     ExecutionPrincipal, TaskAgentBinding, TaskAgentBindingSource, event_local_executing_agent_id,

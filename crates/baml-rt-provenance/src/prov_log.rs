@@ -36,7 +36,7 @@ pub const GENESIS_PREV_HASH: EntryHash = EntryHash::ZERO;
 
 const HEX_LOWER: &[u8; 16] = b"0123456789abcdef";
 
-fn encode_hex_stack(bytes: &[u8; 32]) -> [u8; 64] {
+pub(crate) fn encode_hex_stack(bytes: &[u8; 32]) -> [u8; 64] {
     let mut out = [0u8; 64];
     for (idx, &b) in bytes.iter().enumerate() {
         out[idx * 2] = HEX_LOWER[(b >> 4) as usize];
@@ -53,13 +53,13 @@ fn hex_nibble(byte: u8) -> Option<u8> {
     }
 }
 
-/// Decode a 64-character lowercase SHA-256 hex string into raw 32 bytes.
-pub(crate) fn decode_sha256_hex(hex: &str) -> Result<[u8; 32]> {
+/// Decode a 64-character lowercase hex string into raw 32 bytes.
+pub(crate) fn decode_hex32(hex: &str) -> Result<[u8; 32]> {
     let bytes = hex.as_bytes();
     if bytes.len() != 64 {
         return Err(ProvenanceError::CorruptLogRow {
             reason: format!(
-                "expected 64-char lowercase hex hash, got {} bytes",
+                "expected 64-char lowercase hex value, got {} bytes",
                 bytes.len()
             ),
         });
@@ -68,12 +68,12 @@ pub(crate) fn decode_sha256_hex(hex: &str) -> Result<[u8; 32]> {
     for (idx, chunk) in bytes.as_chunks::<2>().0.iter().enumerate() {
         let Some(hi) = hex_nibble(chunk[0]) else {
             return Err(ProvenanceError::CorruptLogRow {
-                reason: format!("non-lowercase-hex byte in sha256 hash {hex:?}"),
+                reason: format!("non-lowercase-hex byte in {hex:?}"),
             });
         };
         let Some(lo) = hex_nibble(chunk[1]) else {
             return Err(ProvenanceError::CorruptLogRow {
-                reason: format!("non-lowercase-hex byte in sha256 hash {hex:?}"),
+                reason: format!("non-lowercase-hex byte in {hex:?}"),
             });
         };
         out[idx] = (hi << 4) | lo;
@@ -81,7 +81,7 @@ pub(crate) fn decode_sha256_hex(hex: &str) -> Result<[u8; 32]> {
     Ok(out)
 }
 
-macro_rules! define_sha256_newtype {
+macro_rules! define_hex32_newtype {
     ($(#[$meta:meta])* $name:ident) => {
         $(#[$meta])*
         #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -101,7 +101,7 @@ macro_rules! define_sha256_newtype {
             }
 
             pub fn parse_hex(hex: &str) -> Result<Self> {
-                decode_sha256_hex(hex).map(Self)
+                decode_hex32(hex).map(Self)
             }
 
             #[must_use]
@@ -159,12 +159,14 @@ macro_rules! define_sha256_newtype {
     };
 }
 
-define_sha256_newtype!(
+pub(crate) use define_hex32_newtype;
+
+define_hex32_newtype!(
     /// SHA-256 digest of a stored canonical `event_json` body (`[u8; 32]` in memory, lowercase hex on wire/DB).
     EventHash
 );
 
-define_sha256_newtype!(
+define_hex32_newtype!(
     /// SHA-256 hash-chain link digest for a Provenance Log entry (`[u8; 32]` in memory, lowercase hex on wire/DB).
     EntryHash
 );
@@ -223,6 +225,12 @@ impl ProvLogChainId {
         &self.0
     }
 
+    /// The Context this chain belongs to, or `None` for the lifecycle chain.
+    #[must_use]
+    pub fn context_id_str(&self) -> Option<&str> {
+        self.0.strip_prefix(CONTEXT_CHAIN_PREFIX)
+    }
+
     #[must_use]
     pub fn is_lifecycle(&self) -> bool {
         self.0 == LIFECYCLE_CHAIN_ID
@@ -275,6 +283,7 @@ pub struct ProvLogHead {
     pub chain_id: ProvLogChainId,
     pub seq: u64,
     pub entry_hash: EntryHash,
+    /// `seq` of the latest Signed Head; a signature is owed while it differs from `seq`.
     pub stamped_seq: Option<u64>,
 }
 
@@ -411,7 +420,7 @@ fn parse_blob_ref(value: &Value) -> Option<LogBlobRef> {
     if bytes <= payload_storage::PAYLOAD_OFFLOAD_THRESHOLD_BYTES as u64 {
         return None;
     }
-    decode_sha256_hex(sha256).ok()?;
+    decode_hex32(sha256).ok()?;
     Some(LogBlobRef {
         sha256: sha256.to_string(),
         bytes,

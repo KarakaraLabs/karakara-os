@@ -230,6 +230,15 @@ karak serve \
 
 `--max-hops <n>` (default 16, at least 1) bounds a chain of agent-emitted events: `system/emit_event` refuses an emission whose `hopCount` would exceed it. See [host-to-agent-event-delivery.md](../assertions/host-to-agent-event-delivery.md#max_hops).
 
+### Provenance signing key
+
+The Runner signs the latest hash of each Provenance Log chain with an Ed25519 key ([ADR-0002](../adr/0002-tamper-evident-provenance-log.md)). At startup it logs the `key_id` and public key in use.
+
+- `--provenance-signing-key-file <file>` (env `PROVENANCE_SIGNING_KEY_FILE`, default `<state-dir>/provenance-signing.key`): a 32-byte seed. It is created with mode 0600 when missing; a file of any other size stops startup. Back it up: deleting it makes the next start sign under a new key.
+- `--provenance-sign-interval-secs <n>` (default 30, at least 1): how often chains that moved are signed. A chain is signed at once when one of its Tasks ends.
+
+To rotate the key, replace the file and restart. Signatures made with the old key stay valid under the old public key.
+
 ## Debugging and Observability
 
 ### Logging

@@ -3,6 +3,8 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+use std::path::PathBuf;
+
 use baml_rt_core::ids::{AgentId, TaskId};
 use thiserror::Error;
 
@@ -118,6 +120,22 @@ pub enum ProvenanceError {
     #[error("corrupt provenance log blob {content_hash}: {reason}")]
     CorruptLogBlob {
         content_hash: String,
+        reason: String,
+    },
+    /// A Signed Head could not be produced.
+    #[error("provenance head signing failed: {reason}")]
+    HeadSigning { reason: String },
+    /// The provenance signing key file could not be read, validated, or created.
+    #[error("provenance signing key file {}: {source}", path.display())]
+    SigningKeyFile {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    /// A Signed Head's signature does not match its content and key.
+    #[error("invalid signature on head {chain_id}#{seq}: {reason}")]
+    InvalidHeadSignature {
+        chain_id: String,
+        seq: u64,
         reason: String,
     },
 }

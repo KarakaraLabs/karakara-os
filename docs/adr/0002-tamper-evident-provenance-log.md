@@ -117,11 +117,25 @@ A Signed Head states that, at a given time, a chain ended in a given hash. Each 
 | `alg` | `ed25519` |
 | `signature` | Hex |
 
-The signature covers a fixed binary layout: the tag `karakara-prov-head-v1` followed by every field except the signature, strings length-prefixed. Ed25519 via `ed25519-dalek` is a new workspace dependency.
+The signature covers a fixed binary layout: every field except the signature, with hashes as raw bytes rather than hex.
+
+```
+signed_bytes =
+    "karakara-prov-head-v1" 0x00
+    || u32_be(len(chain_id)) || chain_id
+    || u64_be(seq)
+    || entry_hash     (32 bytes)
+    || u64_be(signed_at_ms)
+    || u32_be(len(runner_id)) || runner_id
+    || key_id         (32 bytes)
+    || u32_be(len(alg)) || alg
+```
+
+Ed25519 via `ed25519-dalek` is a new workspace dependency.
 
 When a head is signed:
 
-- **A Task reaches a terminal state:** in the same transaction as that event's append.
+- **A Task reaches a terminal state:** in the same transaction as that event's append. If the signer fails, the event is still logged, unsigned, and the sweep signs the chain later.
 - **Periodically:** the head row holds `seq` and `stamped_seq`; a sweep signs every chain where they differ and runs once at startup. What is owed lives in rows, so a restart loses nothing. Default interval 30 seconds, configurable.
 
 Signing sits behind one interface. The first implementation is a key file:

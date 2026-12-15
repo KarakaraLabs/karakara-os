@@ -47,6 +47,11 @@ pub(crate) const TBL_PROV_LOG_HEAD: &str = "prov_log_head";
 /// Per-entry pending graph-projection marker, deleted once graph projection commits.
 pub(crate) const TBL_PROV_LOG_PENDING: &str = "prov_log_pending";
 
+/// Append-only Signed Heads, keyed by `(chain_id, seq)`.
+pub(crate) const TBL_PROV_SIGNED_HEAD: &str = "prov_signed_head";
+/// Public keys this store has signed heads with, keyed by `key_id`.
+pub(crate) const TBL_PROV_SIGNING_KEY: &str = "prov_signing_key";
+
 /// Column list for `PayloadRecord` round-trip SELECTs (must match serde fields).
 pub(crate) const PAYLOAD_ROW_SELECT: &str = "payload_id, activity_anchor_id, activity_id, payload_kind, payload_json, content_hash, storage_kind, file_key, search_text";
 

@@ -45,6 +45,7 @@ use baml_rt_llm_config::{
     apply_secret_links_state,
 };
 use baml_rt_observability::{otel_env, tracing_setup};
+use baml_rt_provenance::{HeadSigner, HeadSigningIdentity, KeyFileSigner};
 use baml_rt_repository::{
     BlobStore, LineageStore, MetadataStore, RepositoryService, SearchStore, SurrealStore,
 };
@@ -218,10 +219,27 @@ async fn run_inner(cli: Cli) -> anyhow::Result<()> {
     })?;
     // Tool VMs are named and labelled by this identity, so a restart reclaims
     // what the previous run of this runner left behind (and nothing else).
-    agent_package::install_tool_runner_id(
+    let runner_id =
         baml_rt_tools::external_tools::sandbox::load_or_create_runner_id(&config.state_dir)
-            .context("Failed to load the runner tool-VM identity")?,
+            .context("Failed to load the runner tool-VM identity")?;
+    agent_package::install_tool_runner_id(runner_id.clone());
+    // Installed before anything can append to the Provenance Log, so no Task ends unsigned.
+    let head_signer = KeyFileSigner::load_or_create(&config.provenance_signing_key_file)
+        .context("Failed to load the provenance signing key")?;
+    let signing_public_key = head_signer.public_key();
+    let provenance_store = Arc::clone(provenance_config.store());
+    provenance_store
+        .install_head_signer(HeadSigningIdentity::new(Arc::new(head_signer), runner_id))
+        .await
+        .context("Failed to register the provenance signing key")?;
+    info!(
+        key_id = %signing_public_key.key_id(),
+        public_key = %signing_public_key,
+        "Provenance Log heads are signed with this key"
     );
+    let sign_interval = config.provenance_sign_interval;
+    let head_signing_handle =
+        tokio::spawn(async move { provenance_store.run_head_signing_sweep(sign_interval).await });
     let state_db_path = config.state_dir.join("state.db");
     let deployment_state = Arc::new(
         deployment_state::DeploymentStateStore::open(&state_db_path)
@@ -861,6 +879,7 @@ async fn run_inner(cli: Cli) -> anyhow::Result<()> {
         handle.abort();
     }
     agent_event_lane_handle.abort();
+    head_signing_handle.abort();
     result?;
 
     info!("Agent Runner completed successfully");

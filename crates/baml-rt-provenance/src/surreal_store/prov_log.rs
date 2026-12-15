@@ -13,6 +13,7 @@ use super::{
     SurrealProvenanceStore, WRITE_CONFLICT_MAX_ATTEMPTS,
     helpers::{check_and_take_zero, map_surreal_error},
     is_duplicate_record_write, is_transaction_conflict, jittered_backoff,
+    signed_head::{create_signed_head_sql, signed_head_binds},
 };
 use crate::{
     context_agent_leases::ContextAgentFence,
@@ -23,13 +24,14 @@ use crate::{
         ProvLogEntry, ProvLogHead, ProvLogPending, compute_entry_hash, decode_event_from_log,
         encode_event_for_log, find_log_blob_refs,
     },
+    signed_head::SignedHead,
     surreal_tables::{
         PROV_LOG_ROW_SELECT, TBL_BLOB, TBL_CONTEXT_AGENT_LEASES, TBL_PROV_LOG, TBL_PROV_LOG_HEAD,
         TBL_PROV_LOG_PENDING,
     },
 };
 
-fn required_str<'a>(row: &'a Value, field: &str, table: &str) -> Result<&'a str> {
+pub(super) fn required_str<'a>(row: &'a Value, field: &str, table: &str) -> Result<&'a str> {
     row.get(field)
         .and_then(Value::as_str)
         .ok_or_else(|| ProvenanceError::CorruptLogRow {
@@ -37,7 +39,7 @@ fn required_str<'a>(row: &'a Value, field: &str, table: &str) -> Result<&'a str>
         })
 }
 
-fn required_u64(row: &Value, field: &str, table: &str) -> Result<u64> {
+pub(super) fn required_u64(row: &Value, field: &str, table: &str) -> Result<u64> {
     row.get(field)
         .and_then(Value::as_u64)
         .ok_or_else(|| ProvenanceError::CorruptLogRow {
@@ -123,16 +125,23 @@ fn lease_guard_sql() -> String {
     )
 }
 
-fn update_head_cas_sql() -> String {
+/// `stamped_seq` moves only when the appended entry is signed in the same transaction.
+fn update_head_cas_sql(signed: bool) -> String {
+    let stamp = if signed { ", stamped_seq = $seq" } else { "" };
     format!(
         "UPDATE type::record('{TBL_PROV_LOG_HEAD}', $chain_id) \
-         SET seq = $seq, entry_hash = $entry_hash \
+         SET seq = $seq, entry_hash = $entry_hash{stamp} \
          WHERE seq = $prev_seq \
          RETURN seq"
     )
 }
 
-fn create_entry_and_pending_sql(blob_sql: &str) -> String {
+fn create_entry_and_pending_sql(blob_sql: &str, signed: bool) -> String {
+    let signed_head_sql = if signed {
+        create_signed_head_sql()
+    } else {
+        String::new()
+    };
     format!(
         "CREATE type::record('{TBL_PROV_LOG}', [$chain_id, $seq]) CONTENT {{ \
             chain_id: $chain_id, \
@@ -148,17 +157,18 @@ fn create_entry_and_pending_sql(blob_sql: &str) -> String {
             seq: $seq, \
             event_id: $event_id \
         }} RETURN NONE;\n\
-        {blob_sql}"
+        {signed_head_sql}{blob_sql}"
     )
 }
 
-fn create_head_sql() -> String {
+fn create_head_sql(signed: bool) -> String {
+    let stamped_seq = if signed { "$seq" } else { "NONE" };
     format!(
         "CREATE type::record('{TBL_PROV_LOG_HEAD}', $chain_id) CONTENT {{ \
             chain_id: $chain_id, \
             seq: $seq, \
             entry_hash: $entry_hash, \
-            stamped_seq: NONE \
+            stamped_seq: {stamped_seq} \
         }} RETURN NONE;\n"
     )
 }
@@ -171,6 +181,7 @@ struct AppendLogTxn<'a> {
     encoded: &'a EncodedLogEvent,
     prev_hash: EntryHash,
     entry_hash: EntryHash,
+    signed_head: Option<&'a SignedHead>,
     fence: Option<&'a ContextAgentFence>,
 }
 
@@ -257,13 +268,14 @@ impl SurrealProvenanceStore {
         &self,
         txn: &AppendLogTxn<'_>,
     ) -> std::result::Result<TxnAppendResult, surrealdb::Error> {
+        let signed = txn.signed_head.is_some();
         let (blob_sql, blob_binds) = build_blob_upserts(&txn.encoded.offloaded_blobs);
-        let entry_and_pending = create_entry_and_pending_sql(&blob_sql);
-        let head_cas = update_head_cas_sql();
+        let entry_and_pending = create_entry_and_pending_sql(&blob_sql, signed);
+        let head_cas = update_head_cas_sql(signed);
 
         let (sql, expect_status_row) = match (txn.fence.is_some(), txn.prev_seq.is_some()) {
             (false, false) => {
-                let head_sql = create_head_sql();
+                let head_sql = create_head_sql(signed);
                 (
                     format!("BEGIN;\n{head_sql}{entry_and_pending}COMMIT;"),
                     false,
@@ -283,7 +295,7 @@ impl SurrealProvenanceStore {
             ),
             (true, false) => {
                 let guard = lease_guard_sql();
-                let head_sql = create_head_sql();
+                let head_sql = create_head_sql(signed);
                 (
                     format!(
                         "BEGIN;\n\
@@ -339,6 +351,11 @@ impl SurrealProvenanceStore {
                 .bind(("fence_boot", fence.boot_event_id.as_str().to_string()))
                 .bind(("fence_token", Value::from(fence.fencing_token)));
         }
+        if let Some(head) = txn.signed_head {
+            for (name, val) in signed_head_binds(head) {
+                query = query.bind((name, val));
+            }
+        }
         for (name, val) in blob_binds {
             query = query.bind((name, val));
         }
@@ -390,6 +407,8 @@ impl SurrealProvenanceStore {
     /// returns that entry's `(chain_id, seq)` so the caller can re-run projection (ADR-0002 §3).
     /// Retries cleanly on MVCC conflicts, duplicate `(chain_id, seq)` races, or head CAS misses
     /// by re-checking `(chain_id, event_id)`, re-reading the head, and recomputing `entry_hash`.
+    ///
+    /// An event that ends a Task commits with a Signed Head for its entry (ADR-0002 §5).
     pub(super) async fn append_log_entry(
         &self,
         event: &ProvEvent,
@@ -429,6 +448,13 @@ impl SurrealProvenanceStore {
             };
             let entry_hash =
                 compute_entry_hash(&chain_id, next_seq, prev_hash, encoded.event_hash)?;
+            // Signed per attempt: a retry lands on another `seq` and `entry_hash`.
+            let signed_head = if event.ends_task() {
+                self.sign_head_for_append(&chain_id, next_seq, entry_hash)
+                    .await
+            } else {
+                None
+            };
 
             let txn = AppendLogTxn {
                 chain_id: &chain_id,
@@ -438,6 +464,7 @@ impl SurrealProvenanceStore {
                 encoded: &encoded,
                 prev_hash,
                 entry_hash,
+                signed_head: signed_head.as_ref(),
                 fence,
             };
             match (self.execute_append_txn(&txn).await, fence) {

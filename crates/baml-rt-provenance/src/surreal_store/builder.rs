@@ -312,6 +312,7 @@ async fn init_store_in_namespace(
         archive_local_serializers: dashmap::DashMap::new(),
         archive_prefix_serializers: dashmap::DashMap::new(),
         archive_anchor_serializers: dashmap::DashMap::new(),
+        head_signing: std::sync::RwLock::new(None),
         ref_table_cache: std::sync::RwLock::new(None),
         agent_runtime_index_cache: std::sync::RwLock::new(None),
         write_coalesce: Arc::new(dashmap::DashMap::new()),
