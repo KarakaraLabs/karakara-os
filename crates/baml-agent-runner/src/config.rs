@@ -66,6 +66,10 @@ pub(crate) struct RunnerConfig {
     /// Placement TTL in milliseconds: placements on runners whose last heartbeat
     /// is older than this are excluded from resolution.
     pub(crate) placement_ttl_ms: u64,
+    /// Ed25519 seed file that signs Provenance Log heads.
+    pub(crate) provenance_signing_key_file: PathBuf,
+    /// How often heads that moved since their last signature are signed.
+    pub(crate) provenance_sign_interval: std::time::Duration,
     /// Webhook datasource manifest dirs (file → env precedence).
     pub(crate) external_tools_dirs: Vec<PathBuf>,
     /// Datasource activation map from runner.toml.
@@ -183,6 +187,21 @@ pub struct Cli {
     )]
     pub(crate) placement_ttl_ms: u64,
 
+    /// Key file that signs Provenance Log heads: a 32-byte Ed25519 seed, created with mode 0600
+    /// when missing. Defaults to `provenance-signing.key` in --state-dir.
+    #[arg(long, value_name = "FILE", env = "PROVENANCE_SIGNING_KEY_FILE")]
+    pub(crate) provenance_signing_key_file: Option<PathBuf>,
+
+    /// How often (seconds) Provenance Log heads that moved since their last signature are signed.
+    /// A head that ends a Task is signed at once, whatever this value is.
+    #[arg(
+        long,
+        value_name = "SECS",
+        default_value = "30",
+        value_parser = clap::value_parser!(u64).range(1..)
+    )]
+    pub(crate) provenance_sign_interval_secs: u64,
+
     /// Path to a runner.toml with optional `[external_tools]` (webhook
     /// datasource manifest dirs) and `[external_datasources]` (activation)
     /// sections. `BAML_EXTERNAL_TOOLS_DIR` overrides the dirs when set.
@@ -243,6 +262,13 @@ impl Cli {
             serve_http: self.serve_http,
             web_dir: self.web_dir,
             provenance_db,
+            provenance_signing_key_file: self.provenance_signing_key_file.unwrap_or_else(|| {
+                self.state_dir
+                    .join(baml_rt_provenance::SIGNING_KEY_FILE_NAME)
+            }),
+            provenance_sign_interval: std::time::Duration::from_secs(
+                self.provenance_sign_interval_secs,
+            ),
             state_dir: self.state_dir,
             stream_idle_secs: Some(self.stream_idle_secs),
             event_poll_interval: if self.event_poll_interval_secs > 0 {

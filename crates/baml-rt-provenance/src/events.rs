@@ -926,6 +926,26 @@ impl ProvEvent {
         }
     }
 
+    /// Whether this event moves its Task into a terminal state.
+    #[must_use]
+    pub fn ends_task(&self) -> bool {
+        let ProvEventData::TaskStatusChanged {
+            new_status,
+            new_status_kind,
+            ..
+        } = self.data()
+        else {
+            return false;
+        };
+        match (new_status_kind, new_status) {
+            (Some(kind), _) => kind.is_terminal(),
+            (None, Some(raw)) => {
+                parse_task_status_kind_lossy(raw).is_some_and(|kind| kind.is_terminal())
+            }
+            (None, None) => false,
+        }
+    }
+
     /// Panics if called on AgentBooted/AgentStopped (which have no context).
     pub fn context_id(&self) -> &ContextId {
         self.context_id_opt()

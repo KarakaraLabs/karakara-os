@@ -17,7 +17,7 @@ use crate::{
         TBL_CONTEXT_ROUTE_BINDINGS, TBL_CONTEXT_TRANSCRIPT_INDEX, TBL_EDGE,
         TBL_GATE_CONFIRMATION_CLAIM, TBL_GATE_DECISION, TBL_HISTORY_REF_REGISTRY, TBL_NODE,
         TBL_PAYLOAD, TBL_PAYLOAD_BLOB, TBL_PROV_LOG, TBL_PROV_LOG_HEAD, TBL_PROV_LOG_PENDING,
-        TBL_SESSION_REF_COUNTER,
+        TBL_PROV_SIGNED_HEAD, TBL_PROV_SIGNING_KEY, TBL_SESSION_REF_COUNTER,
     },
 };
 
@@ -191,6 +191,12 @@ pub(super) async fn init_schema(db: &Surreal<Any>) -> Result<()> {
         format!(
             "DEFINE INDEX IF NOT EXISTS idx_prov_log_pending_chain_seq ON {TBL_PROV_LOG_PENDING} FIELDS chain_id, seq UNIQUE"
         ),
+        // Signed Heads (ADR-0002 §5). The unique index keeps one signature per chain position.
+        format!("DEFINE TABLE IF NOT EXISTS {TBL_PROV_SIGNED_HEAD}"),
+        format!(
+            "DEFINE INDEX IF NOT EXISTS idx_prov_signed_head_chain_seq ON {TBL_PROV_SIGNED_HEAD} FIELDS chain_id, seq UNIQUE"
+        ),
+        format!("DEFINE TABLE IF NOT EXISTS {TBL_PROV_SIGNING_KEY}"),
         // Full-text search on denormalized search_text (blob-backed bodies are not indexed in-table)
         "DEFINE ANALYZER IF NOT EXISTS payload_analyzer TOKENIZERS blank, class FILTERS snowball(english)".to_string(),
         format!("DEFINE INDEX IF NOT EXISTS idx_payload_search_fts ON {TBL_PAYLOAD} FIELDS search_text FULLTEXT ANALYZER payload_analyzer BM25"),
