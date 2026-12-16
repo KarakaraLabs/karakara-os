@@ -2,20 +2,24 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-//! `karak provenance` commands: Provenance Log verification and signing public key export.
+//! `karak provenance` commands: Provenance Log verification, signing public key, and signed
+//! Provenance Exports.
 
 use std::{
     collections::HashSet,
+    io::Write as _,
     path::{Path, PathBuf},
 };
 
 use anyhow::{Context, Result, bail};
 use baml_rt_provenance::{
-    ChainVerificationReport, HeadSigner, KeyFileSigner, LogVerificationReport, ProvLogChainId,
-    RemoteConfig, RemoteCredentials, SIGNING_KEY_FILE_NAME, SignatureCheck, SigningPublicKey,
-    SurrealBackend, SurrealStoreBuilder, VerificationMode,
+    ChainVerificationReport, HeadSigner, KeyFileSigner, LogVerificationReport, ProvExportReport,
+    ProvLogChainId, RemoteConfig, RemoteCredentials, SIGNING_KEY_FILE_NAME, SignatureCheck,
+    SigningPublicKey, SurrealBackend, SurrealStoreBuilder, VerificationMode,
 };
 use serde_json::json;
+
+use super::utils::{AgentPlatform, RunnerToken, join_url};
 
 /// Options for `karak provenance verify`.
 pub struct VerifyProvenanceOptions {
@@ -131,7 +135,141 @@ pub fn verify(opts: VerifyProvenanceOptions) -> Result<()> {
     Ok(())
 }
 
+/// Download a signed Provenance Export from a running Runner.
+pub fn export(
+    base_url: &str,
+    context_id: &str,
+    task_id: Option<&str>,
+    output: &Path,
+    token: Option<RunnerToken>,
+) -> Result<()> {
+    let mut url = reqwest::Url::parse(&join_url(base_url, "/contexts"))
+        .with_context(|| format!("invalid --url {base_url:?}"))?;
+    url.path_segments_mut()
+        .map_err(|()| anyhow::anyhow!("invalid --url {base_url:?}"))?
+        .push(context_id)
+        .push("provenance-export");
+    if let Some(task_id) = task_id {
+        url.query_pairs_mut().append_pair("task_id", task_id);
+    }
+    let export = AgentPlatform::new(token)?.get_bytes(url, "provenance export")?;
+
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    options
+        .open(output)
+        .and_then(|mut file| file.write_all(&export))
+        .with_context(|| format!("failed to write {}", output.display()))?;
+    println!(
+        "Wrote {} ({} bytes). It is signed, not encrypted: anyone who has it can read it.",
+        output.display(),
+        export.len()
+    );
+    Ok(())
+}
+
+/// Verify a Provenance Export with only the file and trusted public keys.
+pub fn verify_export(
+    file: &Path,
+    public_keys: &[String],
+    public_key_files: &[PathBuf],
+    json_output: bool,
+) -> Result<()> {
+    let trusted_keys = read_trusted_keys(public_keys, public_key_files)?;
+    if trusted_keys.is_empty() {
+        bail!(
+            "pass the Runner's trusted public key with --public-key or --public-key-file. Get it \
+             from the Runner's operator, not from whoever sent the file"
+        );
+    }
+    let bytes =
+        std::fs::read(file).with_context(|| format!("failed to read {}", file.display()))?;
+    let report = baml_rt_provenance::verify_export(&bytes, &trusted_keys)
+        .context("provenance export verification failed")?;
+    if json_output {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        print_export_report(&report);
+    }
+    Ok(())
+}
+
+fn print_export_report(report: &ProvExportReport) {
+    println!("VALID provenance export");
+    println!("  context: {}", report.scope.context_id);
+    if let Some(task_id) = &report.scope.task_id {
+        println!("  task: {task_id}");
+    }
+    println!(
+        "  runner: {} (key {}), exported at {} ms",
+        report.runner_id, report.key_id, report.exported_at_ms
+    );
+    println!("  events: {}", report.disclosed_entries);
+    for revision in &report.revisions {
+        println!(
+            "  revision: {} {} agent {} artifact {}",
+            revision.agent_type, revision.agent_version, revision.agent_id, revision.artifact_hash
+        );
+    }
+    for tool in &report.tool_digests {
+        println!("  tool: {} {}", tool.tool_name, tool.tool_digest);
+    }
+    for gate in &report.gate_decisions {
+        println!(
+            "  gate: {} {} by {} ({})",
+            gate.outcome,
+            gate.tool_name.as_deref().unwrap_or("unknown tool"),
+            gate.principal,
+            gate.reason
+        );
+    }
+    if report.withheld_entries > 0 {
+        println!(
+            "  note: {} event(s) of this context are included only as hashes; the file does not \
+             show that none of them concerns this task",
+            report.withheld_entries
+        );
+    }
+    if report.entries_after_last_signed_head > 0 {
+        println!(
+            "  note: the last {} event(s) are covered by the export signature only",
+            report.entries_after_last_signed_head
+        );
+    }
+    for boot in &report.unresolved_boots {
+        println!("  note: the revision behind boot {boot} is not in the export");
+    }
+    for agent in &report.agents_without_revision {
+        println!("  note: no revision is recorded for agent {agent}");
+    }
+    for hash in &report.missing_blobs {
+        println!("  note: body unavailable for {hash}");
+    }
+}
+
 fn parse_trusted_keys(
+    inline_keys: &[String],
+    key_files: &[PathBuf],
+) -> Result<Vec<SigningPublicKey>> {
+    let keys = read_trusted_keys(inline_keys, key_files)?;
+    if keys.is_empty() {
+        bail!(
+            "choose how to verify: pass the Runner's trusted public key with --public-key or \
+             --public-key-file to require signatures, or pass --hashes-only for a log that was \
+             never signed. --hashes-only finds corruption but not tampering: anyone with database \
+             access can recompute the hashes. The database is never asked which one applies, \
+             because whoever tampered with it could change the answer"
+        );
+    }
+    Ok(keys)
+}
+
+fn read_trusted_keys(
     inline_keys: &[String],
     key_files: &[PathBuf],
 ) -> Result<Vec<SigningPublicKey>> {
@@ -169,15 +307,6 @@ fn parse_trusted_keys(
         }
     }
 
-    if keys.is_empty() {
-        bail!(
-            "choose how to verify: pass the Runner's trusted public key with --public-key or \
-             --public-key-file to require signatures, or pass --hashes-only for a log that was \
-             never signed. --hashes-only finds corruption but not tampering: anyone with database \
-             access can recompute the hashes. The database is never asked which one applies, \
-             because whoever tampered with it could change the answer"
-        );
-    }
     Ok(keys)
 }
 

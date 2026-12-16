@@ -61,6 +61,9 @@ use crate::{
     },
     otel_middleware::IngressServiceInstanceId,
     planning::{ContextPlanningResponse, PlanningError, PlanningScopeRequest},
+    provenance_export::{
+        PROVENANCE_EXPORT_CONTENT_TYPE, ProvenanceExportError, ProvenanceExportQueryParams,
+    },
     provenance_ops::ProvenanceOpsError,
     service_error::service_result_to_http,
     spans,
@@ -405,6 +408,64 @@ pub async fn post_undeploy(
         ),
     }
     result
+}
+
+/// Export a Context, or one Task in it, as a signed file that can be verified offline.
+#[utoipa::path(
+    get,
+    path = "/contexts/{context_id}/provenance-export",
+    tag = "provenance",
+    security(("RunnerToken" = [])),
+    params(
+        ("context_id" = String, Path, description = "A2A context ID"),
+        ProvenanceExportQueryParams
+    ),
+    responses(
+        (status = 200, description = "Signed Provenance Export (JSON Lines)", content_type = "application/jsonl"),
+        (status = 401, description = "Missing or invalid runner token"),
+        (status = 404, description = "No provenance log entries for the context or task"),
+        (status = 409, description = "The runner does not sign its provenance log"),
+        (status = 501, description = "Provenance export not configured"),
+        (status = 500, description = "Internal error, or the stored log failed verification")
+    )
+)]
+pub async fn get_provenance_export(
+    State(state): State<Arc<ApiState>>,
+    axum::extract::Path(context_id): axum::extract::Path<String>,
+    Query(query): Query<ProvenanceExportQueryParams>,
+) -> HttpResult<axum::response::Response> {
+    const ROUTE: &str = "get_provenance_export";
+    let start = Instant::now();
+    let Some(service) = &state.provenance_export else {
+        metrics::record_request(ROUTE, "unavailable", start.elapsed());
+        return Err(problem(
+            501,
+            "Not Implemented",
+            "Provenance export not configured",
+        ));
+    };
+    match service.export(&context_id, query.task_id.as_deref()).await {
+        Ok(export) => {
+            metrics::record_request(ROUTE, "success", start.elapsed());
+            Ok((
+                [(
+                    axum::http::header::CONTENT_TYPE,
+                    PROVENANCE_EXPORT_CONTENT_TYPE,
+                )],
+                export,
+            )
+                .into_response())
+        }
+        Err(error) => {
+            let (status, title, label) = match &error {
+                ProvenanceExportError::NotFound(_) => (404, "Not Found", "not_found"),
+                ProvenanceExportError::SigningDisabled(_) => (409, "Conflict", "conflict"),
+                ProvenanceExportError::Other(_) => (500, "Internal Server Error", "internal"),
+            };
+            metrics::record_request(ROUTE, label, start.elapsed());
+            Err(problem(status, title, error.to_string()))
+        }
+    }
 }
 
 /// List runner-local deployment records.

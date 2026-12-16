@@ -547,7 +547,8 @@ pub enum McpCommands {
     },
 }
 
-/// `karak provenance <public-key|verify>` inspects signing keys and verifies the Provenance Log.
+/// `karak provenance <public-key|verify|export|verify-export>` inspects signing keys, verifies the
+/// Provenance Log and handles signed Provenance Exports.
 #[derive(Subcommand)]
 pub enum ProvenanceCommands {
     /// Print the Runner's current Ed25519 provenance signing public key without creating a key file.
@@ -627,6 +628,50 @@ pub enum ProvenanceCommands {
         lifecycle: bool,
 
         /// Emit raw JSON verification report.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Download a signed export of a Context, or of one Task in it, from a running Runner.
+    ///
+    /// The Runner must run with `--provenance-signing`. The file holds full event bodies, such as
+    /// prompts, messages and tool arguments: it is signed, not encrypted.
+    Export {
+        /// Context to export.
+        #[arg(long, value_name = "CONTEXT_ID")]
+        context: String,
+
+        /// Export only this Task. Events of other Tasks appear as hashes.
+        #[arg(long, value_name = "TASK_ID")]
+        task: Option<String>,
+
+        /// File to write. An existing file is not overwritten.
+        #[arg(long, short, value_name = "FILE")]
+        output: PathBuf,
+
+        /// Runner base URL
+        #[arg(long, default_value = "http://127.0.0.1:18080")]
+        url: String,
+
+        /// Runner token for authenticated operator access (falls back to RUNNER_TOKEN env)
+        #[arg(long)]
+        runner_token: Option<String>,
+    },
+
+    /// Verify a Provenance Export offline, with only the file and the Runner's public key.
+    VerifyExport {
+        /// File written by `karak provenance export`.
+        file: PathBuf,
+
+        /// Trusted Ed25519 public key (64-char lowercase hex). Repeat after a key rotation. Get it
+        /// from the Runner's operator, not from whoever sent the file.
+        #[arg(long = "public-key", value_name = "HEX")]
+        public_keys: Vec<String>,
+
+        /// File containing trusted Ed25519 public keys (one 64-char hex key per line). Repeatable.
+        #[arg(long = "public-key-file", value_name = "FILE")]
+        public_key_files: Vec<PathBuf>,
+
+        /// Emit the report as JSON.
         #[arg(long)]
         json: bool,
     },

@@ -39,6 +39,7 @@ The runner mounts `baml-rt-api`, exposing public discovery/A2A/provenance routes
 
 **Key operator endpoints (`X-Runner-Token` in cluster mode):**
 - `POST /deploy`, `POST /undeploy`, `GET /deployments` - Runner-local deployment lifecycle
+- `GET /contexts/{context_id}/provenance-export` - Signed export of a Context or Task ([`provenance-export.md`](provenance-export.md))
 - `GET /cluster/agents`, `POST /cluster/deploy` - Cluster-wide views and placement
 - `GET/PUT/DELETE /config/{bundle}` - Runtime configuration bundles (LLM routing, `karakara` gate, etc.)
 - `POST /repository/publish`, `POST /repository/fork` - Build and publish agent packages into `/repository`

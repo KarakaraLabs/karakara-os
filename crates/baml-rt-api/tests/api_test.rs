@@ -2589,6 +2589,93 @@ async fn authed_test_router(token: Option<&str>, mode: ClusterMode) -> axum::Rou
     )
 }
 
+struct MockProvenanceExport;
+
+#[async_trait::async_trait]
+impl baml_rt_api::ProvenanceExportService for MockProvenanceExport {
+    async fn export(
+        &self,
+        context_id: &str,
+        task_id: Option<&str>,
+    ) -> std::result::Result<String, baml_rt_api::ProvenanceExportError> {
+        use baml_rt_api::ProvenanceExportError;
+        match context_id {
+            "missing" => Err(ProvenanceExportError::NotFound("no entries".into())),
+            "unsigned" => Err(ProvenanceExportError::SigningDisabled("not signing".into())),
+            "tampered" => Err(ProvenanceExportError::Other("log failed".into())),
+            _ => Ok(format!("{context_id} {task_id:?}\n")),
+        }
+    }
+}
+
+#[tokio::test]
+async fn provenance_export_route_matrix() {
+    let registry: Arc<dyn AgentRegistry> = Arc::new(MockRegistry::with_entries(vec![]));
+    let app = api_router_with_services_and_deploy(
+        registry,
+        ApiServerConfig {
+            runner_token: Some("secret".to_string()),
+            provenance_export: Some(Arc::new(MockProvenanceExport)),
+            ..test_api_server_config().await
+        },
+    );
+    for (path, token, status, body) in [
+        ("ctx/provenance-export", None, 401, "X-Runner-Token"),
+        (
+            "ctx/provenance-export",
+            Some("wrong"),
+            401,
+            "X-Runner-Token",
+        ),
+        ("ctx/provenance-export", Some("secret"), 200, "ctx None\n"),
+        (
+            "ctx/provenance-export?task_id=t1",
+            Some("secret"),
+            200,
+            "ctx Some(\"t1\")\n",
+        ),
+        // A misspelled parameter must not silently widen the export to the whole Context.
+        ("ctx/provenance-export?task=t1", Some("secret"), 400, "task"),
+        (
+            "missing/provenance-export",
+            Some("secret"),
+            404,
+            "no entries",
+        ),
+        (
+            "unsigned/provenance-export",
+            Some("secret"),
+            409,
+            "not signing",
+        ),
+        (
+            "tampered/provenance-export",
+            Some("secret"),
+            500,
+            "log failed",
+        ),
+    ] {
+        let mut request = Request::builder().uri(format!("/contexts/{path}"));
+        if let Some(token) = token {
+            request = request.header("X-Runner-Token", token);
+        }
+        let response = app
+            .clone()
+            .oneshot(request.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status().as_u16(), status, "{path}");
+        if status == 200 {
+            assert_eq!(response.headers()["content-type"], "application/jsonl");
+        }
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let text = String::from_utf8(bytes.to_vec()).unwrap();
+        assert!(text.contains(body), "{path}: {text}");
+    }
+}
+
 #[tokio::test]
 async fn config_put_secret_requires_auth_in_cluster_mode() {
     let app = authed_test_router(Some("secret"), ClusterMode::Cluster).await;

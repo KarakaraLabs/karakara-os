@@ -122,7 +122,7 @@ impl SurrealProvenanceStore {
         Ok(())
     }
 
-    fn head_signing_identity(&self) -> Option<HeadSigningIdentity> {
+    pub(super) fn head_signing_identity(&self) -> Option<HeadSigningIdentity> {
         self.head_signing
             .read()
             .unwrap_or_else(PoisonError::into_inner)
@@ -170,7 +170,13 @@ impl SurrealProvenanceStore {
 
         let mut outcome = HeadSweepOutcome::default();
         for row in &rows {
-            match self.sign_owed_head(&identity, row).await {
+            let signed = match required_str(row, "chain_id", TBL_PROV_LOG_HEAD)
+                .and_then(ProvLogChainId::try_from_raw)
+            {
+                Ok(chain_id) => self.sign_owed_head(&identity, &chain_id).await,
+                Err(error) => Err(error),
+            };
+            match signed {
                 Ok(true) => outcome.signed += 1,
                 Ok(false) => {}
                 Err(error) => {
@@ -182,23 +188,26 @@ impl SurrealProvenanceStore {
         Ok(outcome)
     }
 
-    /// Returns `false` when an append signed the chain after the sweep listed it.
-    async fn sign_owed_head(&self, identity: &HeadSigningIdentity, row: &Value) -> Result<bool> {
-        let chain_id =
-            ProvLogChainId::try_from_raw(required_str(row, "chain_id", TBL_PROV_LOG_HEAD)?)?;
+    /// Returns `false` when the chain owes no signature, for example because an append signed it
+    /// after the sweep listed it.
+    pub(super) async fn sign_owed_head(
+        &self,
+        identity: &HeadSigningIdentity,
+        chain_id: &ProvLogChainId,
+    ) -> Result<bool> {
         // The append lane: an append moving the same head row would conflict with this write.
         let lane =
             self.shared_write_lanes[self.shared_write_lane(chain_id.context_id_str())].clone();
         let _guard = lane.lock().await;
 
-        let Some(head) = self.read_log_head(&chain_id).await? else {
+        let Some(head) = self.read_log_head(chain_id).await? else {
             return Ok(false);
         };
         if head.stamped_seq == Some(head.seq) {
             return Ok(false);
         }
         let signed = identity
-            .sign_head(&chain_id, head.seq, head.entry_hash)
+            .sign_head(chain_id, head.seq, head.entry_hash)
             .await?;
         let create_signed_head = create_signed_head_sql();
         let sql = format!(

@@ -83,7 +83,7 @@ use serde_json::Value;
 use services::{
     ContextIndexServiceImpl, ContextMetricsServiceImpl, ConversationHistoryServiceImpl,
     EpisodeServiceImpl, MermaidServiceImpl, ObservationEventServiceImpl, ObservationServiceImpl,
-    PlanningServiceImpl, ProvenanceOpsServiceImpl,
+    PlanningServiceImpl, ProvenanceExportServiceImpl, ProvenanceOpsServiceImpl,
 };
 use stdio::unix_timestamp_secs;
 use tracing::{error, info, warn};
@@ -633,6 +633,8 @@ async fn run_inner(cli: Cli) -> anyhow::Result<()> {
             as Arc<dyn baml_rt_api::PlanningService>;
         let provenance_ops = Arc::new(ProvenanceOpsServiceImpl::new(store.clone()))
             as Arc<dyn baml_rt_api::ProvenanceOpsService>;
+        let provenance_export = Arc::new(ProvenanceExportServiceImpl::new(store.clone()))
+            as Arc<dyn baml_rt_api::ProvenanceExportService>;
         let observation = Some(Arc::new(ObservationServiceImpl::new(store.clone()))
             as Arc<dyn baml_rt_api::ObservationService>);
         let registry_impl = ready.registry();
@@ -684,6 +686,7 @@ async fn run_inner(cli: Cli) -> anyhow::Result<()> {
             mermaid,
             context_metrics,
             provenance_ops: Some(provenance_ops),
+            provenance_export: Some(provenance_export),
             planning: Some(planning),
             observation,
             observation_events,

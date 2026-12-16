@@ -77,6 +77,12 @@ pub(crate) fn map_archive_provenance_err(e: ProvenanceError) -> BamlRtError {
         | ProvenanceError::InvalidHeadSignature { .. } => {
             BamlRtError::InvalidArgument(format!("archive ref provenance head signing: {e}"))
         }
+        ProvenanceError::ExportNeedsSigning
+        | ProvenanceError::ExportEncode(_)
+        | ProvenanceError::ExportScopeNotFound { .. }
+        | ProvenanceError::ExportLogInvalid { .. } => {
+            BamlRtError::InvalidArgument(format!("archive ref provenance export: {e}"))
+        }
         ProvenanceError::ContextRouteBindingConflict(_) => BamlRtError::Conflict(format!(
             "archive ref provenance context route binding conflict: {e}"
         )),
