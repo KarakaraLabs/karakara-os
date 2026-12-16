@@ -140,6 +140,47 @@ commands were retired with the v1 bind/rootfs scaffold — external tools v2 use
 `karak tool new|build|publish|test` instead. `karak publish` auto-detects tool
 projects and uses the same tool publish path.)
 
+## Provenance verification
+
+Verify the Provenance Log on demand and inspect the Runner's Ed25519 signing public key (see [`ADR-0002`](../adr/0002-tamper-evident-provenance-log.md)):
+
+```bash
+# Print the public key of a Runner that signs (never creates a key file)
+karak provenance public-key --state-dir ./.runner-state
+karak provenance public-key --key-file /path/to/provenance-signing.key --json
+
+# Verify the database of a stopped Runner, or a copy made while it was stopped
+KEY=$(karak provenance public-key --state-dir ./.runner-state)
+karak provenance verify --provenance-db ./provenance.db --public-key "$KEY"
+
+# Verify a log that was never signed (finds corruption, not tampering)
+karak provenance verify --provenance-db ./provenance.db --hashes-only
+
+# Verify a live remote SurrealDB store (optionally scoped to one chain).
+# Credentials are read from SURREAL_USER and SURREAL_PASS.
+karak provenance verify \
+  --surreal-endpoint ws://surrealdb:8000 \
+  --public-key "$KEY" \
+  --context my-context-id
+
+# After a key rotation, pass both the older and current public keys
+karak provenance verify \
+  --provenance-db ./provenance.db \
+  --public-key "$OLD_KEY" \
+  --public-key "$NEW_KEY"
+```
+
+- **Choose what to require:** pass a trusted public key, or `--hashes-only`; they are mutually exclusive, and giving neither is an error. The database is never asked whether signing was on, because an attacker could change the answer.
+  - With a public key, every chain must have a valid Signed Head. A new chain on a live database has none until the next signing sweep (30 seconds by default): retry after it.
+  - With `--hashes-only`, the result is "hashes consistent, NOT tamper-proof": anyone with database access can recompute the hashes.
+- **Failures:** any failed check, an unknown chain, a missing directory, namespace or database, and a log without chains all exit non-zero. A failure never affects a running Runner.
+- **Does not change provenance records:** opening a SurrealKV directory still writes its `LOCK` file and may run recovery.
+- **Database locking:** a running Runner holds an exclusive lock on its `--provenance-db` directory. Stop the Runner and verify the directory, or a copy made **while the Runner is stopped**; a copy of a running Runner's directory can be inconsistent. A log in a remote SurrealDB can be verified live with `--surreal-endpoint`.
+- **Not detected:** without the key, someone with database access can still rewrite entries after the last remaining Signed Head, delete newer Signed Heads to enlarge that tail, roll back to an older state, or delete a whole chain with all its rows ([ADR-0002 §7](../adr/0002-tamper-evident-provenance-log.md#7-trust-in-the-operator)).
+- **Explicit trust and key rotation:** trusted public keys must always be passed via `--public-key` (repeatable) or `--public-key-file` (one 64-char hex key per line); trust is never taken from the database. A Signed Head made with an unsupplied key fails verification and names its `key_id`. After rotating the signing key, **older public keys must also be passed** alongside the current key so historical Signed Heads remain trusted.
+- **Scope flags:** omit chain flags to verify every chain, or pass `--chain <chain_id>`, `--context <context_id>`, or `--lifecycle`. Pass `--json` for machine-readable output: `mode`, `valid`, `result` and `chains`.
+- **Non-failing reports:** missing offloaded blobs (`body unavailable`), pending graph projections, `event_id`s shared by distinct events, and the count of entries after the last Signed Head (not protected by a signature yet) are reported without failing verification.
+
 ## Skills
 
 ```bash

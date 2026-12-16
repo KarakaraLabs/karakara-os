@@ -69,6 +69,9 @@ pub(crate) fn map_archive_provenance_err(e: ProvenanceError) -> BamlRtError {
         ProvenanceError::LeaseArtifactMismatch { .. } => BamlRtError::Conflict(format!(
             "archive ref provenance lease artifact mismatch: {e}"
         )),
+        ProvenanceError::NoProvenanceDatabase { .. } => {
+            BamlRtError::InvalidArgument(format!("archive ref provenance storage: {e}"))
+        }
         ProvenanceError::HeadSigning { .. }
         | ProvenanceError::SigningKeyFile { .. }
         | ProvenanceError::InvalidHeadSignature { .. } => {

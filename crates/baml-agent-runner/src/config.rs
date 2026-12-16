@@ -10,7 +10,7 @@ use std::{path::PathBuf, sync::Arc};
 use baml_rt_core::{BamlRtError, Result};
 use baml_rt_provenance::{RemoteConfig, RemoteCredentials, SurrealStoreBuilder};
 use clap::Parser;
-use tracing::info;
+use tracing::{info, warn};
 
 use crate::runner_config_file::{self, DatasourceActivation, FileConfig};
 
@@ -43,6 +43,17 @@ pub(crate) fn parse_surreal_credentials<'a>(
     }
 }
 
+/// How Provenance Log heads are signed, when `--provenance-signing` is on.
+#[derive(Debug, Clone)]
+pub(crate) struct ProvenanceSigning {
+    /// Ed25519 seed file, created when missing.
+    pub(crate) key_file: PathBuf,
+    /// How often heads that moved since their last signature are signed.
+    pub(crate) sweep_interval: std::time::Duration,
+}
+
+const DEFAULT_SIGN_INTERVAL_SECS: u64 = 30;
+
 #[derive(Debug, Clone)]
 pub(crate) struct RunnerConfig {
     pub(crate) repository_url: String,
@@ -66,10 +77,8 @@ pub(crate) struct RunnerConfig {
     /// Placement TTL in milliseconds: placements on runners whose last heartbeat
     /// is older than this are excluded from resolution.
     pub(crate) placement_ttl_ms: u64,
-    /// Ed25519 seed file that signs Provenance Log heads.
-    pub(crate) provenance_signing_key_file: PathBuf,
-    /// How often heads that moved since their last signature are signed.
-    pub(crate) provenance_sign_interval: std::time::Duration,
+    /// Signing of Provenance Log heads. `None`: the log is hash-chained but not signed.
+    pub(crate) provenance_signing: Option<ProvenanceSigning>,
     /// Webhook datasource manifest dirs (file → env precedence).
     pub(crate) external_tools_dirs: Vec<PathBuf>,
     /// Datasource activation map from runner.toml.
@@ -165,11 +174,21 @@ pub struct Cli {
     pub(crate) surreal_username: Option<String>,
 
     /// SurrealDB authentication password (for remote mode).
-    #[arg(long, value_name = "PASS", env = "SURREAL_PASS")]
+    #[arg(
+        long,
+        value_name = "PASS",
+        env = "SURREAL_PASS",
+        hide_env_values = true
+    )]
     pub(crate) surreal_password: Option<String>,
 
     /// Shared secret for authenticating control-plane requests (e.g. /control/migrate).
-    #[arg(long, value_name = "TOKEN", env = "RUNNER_TOKEN")]
+    #[arg(
+        long,
+        value_name = "TOKEN",
+        env = "RUNNER_TOKEN",
+        hide_env_values = true
+    )]
     pub(crate) runner_token: Option<String>,
 
     /// Override the endpoint URL this runner registers in the cluster (e.g. https://runner-0:18080).
@@ -187,20 +206,30 @@ pub struct Cli {
     )]
     pub(crate) placement_ttl_ms: u64,
 
-    /// Key file that signs Provenance Log heads: a 32-byte Ed25519 seed, created with mode 0600
+    /// Sign Provenance Log heads, so that tampering by someone without the key can be detected.
+    /// Off by default: the log is then hash-chained but not signed. If the key cannot be loaded or
+    /// created, the Runner refuses to start.
+    #[arg(
+        long,
+        env = "PROVENANCE_SIGNING",
+        value_parser = clap::builder::BoolishValueParser::new()
+    )]
+    pub(crate) provenance_signing: bool,
+
+    /// Key file used by --provenance-signing: a 32-byte Ed25519 seed, created with mode 0600
     /// when missing. Defaults to `provenance-signing.key` in --state-dir.
     #[arg(long, value_name = "FILE", env = "PROVENANCE_SIGNING_KEY_FILE")]
     pub(crate) provenance_signing_key_file: Option<PathBuf>,
 
     /// How often (seconds) Provenance Log heads that moved since their last signature are signed.
-    /// A head that ends a Task is signed at once, whatever this value is.
+    /// A head that ends a Task is signed at once, whatever this value is. Used by
+    /// --provenance-signing; defaults to 30.
     #[arg(
         long,
         value_name = "SECS",
-        default_value = "30",
         value_parser = clap::value_parser!(u64).range(1..)
     )]
-    pub(crate) provenance_sign_interval_secs: u64,
+    pub(crate) provenance_sign_interval_secs: Option<u64>,
 
     /// Path to a runner.toml with optional `[external_tools]` (webhook
     /// datasource manifest dirs) and `[external_datasources]` (activation)
@@ -234,6 +263,40 @@ impl Cli {
             ProvenanceDb::File(PathBuf::from(self.provenance_db))
         };
 
+        let default_key_file = self
+            .state_dir
+            .join(baml_rt_provenance::SIGNING_KEY_FILE_NAME);
+        let provenance_signing = if self.provenance_signing {
+            Some(ProvenanceSigning {
+                key_file: self.provenance_signing_key_file.unwrap_or(default_key_file),
+                sweep_interval: std::time::Duration::from_secs(
+                    self.provenance_sign_interval_secs
+                        .unwrap_or(DEFAULT_SIGN_INTERVAL_SECS),
+                ),
+            })
+        } else {
+            info!(
+                "The Provenance Log is hash-chained but not signed; pass --provenance-signing to \
+                 sign it"
+            );
+            if self.provenance_signing_key_file.is_some()
+                || self.provenance_sign_interval_secs.is_some()
+            {
+                warn!(
+                    "--provenance-signing-key-file and --provenance-sign-interval-secs have no \
+                     effect without --provenance-signing"
+                );
+            } else if default_key_file.exists() {
+                // Signing used to be always on: say so when an upgrade turns it off.
+                warn!(
+                    key_file = %default_key_file.display(),
+                    "found a provenance signing key, but signing is off: new entries are not \
+                     signed without --provenance-signing"
+                );
+            }
+            None
+        };
+
         let file_config = match &self.runner_config {
             Some(path) => FileConfig::load(path)?,
             None => FileConfig::default(),
@@ -262,13 +325,7 @@ impl Cli {
             serve_http: self.serve_http,
             web_dir: self.web_dir,
             provenance_db,
-            provenance_signing_key_file: self.provenance_signing_key_file.unwrap_or_else(|| {
-                self.state_dir
-                    .join(baml_rt_provenance::SIGNING_KEY_FILE_NAME)
-            }),
-            provenance_sign_interval: std::time::Duration::from_secs(
-                self.provenance_sign_interval_secs,
-            ),
+            provenance_signing,
             state_dir: self.state_dir,
             stream_idle_secs: Some(self.stream_idle_secs),
             event_poll_interval: if self.event_poll_interval_secs > 0 {

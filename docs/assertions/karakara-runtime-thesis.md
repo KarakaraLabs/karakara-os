@@ -23,7 +23,7 @@ flowchart TB
   subgraph RT["Karakara OS Runtime Boundary"]
     IFACE["Host-Mediated Interfaces<br/>(LLM client, Tool Session FSM, A2A HTTP/SSE)"]
     AGENT["Declarative Agent Execution<br/>(manifest + QuickJS TS + BAML + Planning)"]
-    PROV["Provenance Graph (SurrealDB)<br/>(graph-first reads)"]
+    PROV["Provenance Log → Provenance Graph (SurrealDB)<br/>(hash-chained log + graph-first reads)"]
     subgraph CONV["Conversation Projection Boundaries"]
       CH["CanonicalHistory"]
       PO["PhaseOverlay"]
@@ -59,6 +59,17 @@ tool-session phases, ref-addressed history, lineage, and `StructuredReply` are *
 informal prompt conventions. Coordinator product plans must not reuse tool-session FSM shapes at
 the top level.
 
+## Provenance integrity and limits
+
+The **Provenance Log** is the append-only, hash-chained record of every accepted provenance event (one chain per Context plus a Runner lifecycle chain), stamped by **Signed Heads** when the Runner has signing turned on (see [`ADR-0002`](../adr/0002-tamper-evident-provenance-log.md)). The **Provenance Graph** is a read-model projection of that log.
+
+- **Always written:** the hash chain. On its own it shows corruption and careless edits, not tampering, because anyone with database access can recompute the hashes.
+- **Opt-in:** signing (`--provenance-signing`, off by default). `karak provenance verify` with a trusted public key then detects changes to entries covered by a remaining Signed Head, by anyone who does not hold the key. It runs on demand only and does not change provenance records.
+- **Not detected, even with signing on:** without the key, someone with database access can still rewrite entries after the last remaining Signed Head, delete newer Signed Heads to enlarge that tail, roll back to an older state, or delete a whole chain with all its rows. Closing this is [#142](https://github.com/KarakaraLabs/karakara-os/issues/142).
+- **Graph edits are not detected:** verification checks the Provenance Log and its Signed Heads only, not the projected Provenance Graph.
+- **Integrity, not truthfulness:** verification shows that records were not changed after they were written, not that the recorded statements were true at write time.
+- **Does not hold up against the operator:** whoever holds the signing key can also rewrite a chain and sign new heads.
+
 ## Graph-first provenance reads
 
 All provenance read paths (conversation context, episode assembly, drift scoring, graph export)
@@ -80,8 +91,7 @@ Three boundaries must stay separate (see [`baml-rt-conversation-spec.md`](baml-r
 
 For clustered deployments, **router-held stateful conversations** hold client continuity at the
 edge. Cross-pod A2A forwarding, shared SurrealDB provenance, and deployment lifecycle APIs are
-the operational substrate. Durable truth is the provenance graph; in-process SSE broadcast is
-best-effort with graph backfill on reconnect.
+the operational substrate. Durable truth is the Provenance Log (projected into the Provenance Graph); in-process SSE broadcast is best-effort with graph backfill on reconnect.
 
 ## Further reading
 
@@ -90,5 +100,6 @@ best-effort with graph backfill on reconnect.
 | Agent authoring | [`how-to-write-agents.md`](how-to-write-agents.md) |
 | Conversation invariants | [`baml-rt-conversation-spec.md`](baml-rt-conversation-spec.md) |
 | Event delivery | [`host-to-agent-event-delivery.md`](host-to-agent-event-delivery.md) |
+| Provenance log design | [`0002-tamper-evident-provenance-log.md`](../adr/0002-tamper-evident-provenance-log.md) |
 | Rust conventions | [`production-rust.md`](production-rust.md) |
 | Architecture overview (as-is) | [`README.md`](../../README.md) |

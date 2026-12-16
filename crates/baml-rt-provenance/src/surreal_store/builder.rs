@@ -99,6 +99,20 @@ impl SurrealBackend {
         })
     }
 
+    /// Open an existing store without running DDL (`init_schema`) or caching.
+    ///
+    /// For inspection, such as `karak provenance verify`. Fails if the directory holds no database,
+    /// or the database has no provenance namespace, instead of creating either. Opening an existing
+    /// SurrealKV directory still writes its `LOCK` file and may run the engine's recovery.
+    pub async fn open_existing_store(&self) -> Result<Arc<SurrealProvenanceStore>> {
+        match self {
+            SurrealBackend::File(config) => open_existing_file_store(&config.path).await,
+            SurrealBackend::InMemoryShared => get_or_init_shared_in_memory_store(None).await,
+            SurrealBackend::InMemoryIsolated => build_in_memory_isolated_store(None).await,
+            SurrealBackend::Remote(config) => open_existing_remote_store(config).await,
+        }
+    }
+
     /// Build a store from this backend config.
     pub async fn build_store(
         &self,
@@ -176,6 +190,34 @@ impl SurrealStoreBuilder {
             reason: "SurrealStoreBuilder: no backend set".to_string(),
         })?;
         backend.build_store(self.mermaid_cache).await
+    }
+
+    /// Build the store without caching in process-wide maps, so dropping it closes the engine.
+    pub async fn build_uncached(self) -> Result<Arc<SurrealProvenanceStore>> {
+        let backend = self.backend.ok_or_else(|| ProvenanceError::InvalidEvent {
+            activity_anchor: String::new(),
+            reason: "SurrealStoreBuilder: no backend set".to_string(),
+        })?;
+        match backend {
+            SurrealBackend::File(config) => {
+                let endpoint = format!("surrealkv://{}", config.path.to_string_lossy());
+                let db = surrealdb::engine::any::connect(&endpoint)
+                    .await
+                    .map_err(map_surreal_error)?;
+                construct_store_in_namespace(db, self.mermaid_cache, schema::NS, schema::DB, true)
+                    .await
+            }
+            other => other.build_store(self.mermaid_cache).await,
+        }
+    }
+
+    /// Open a store that must already exist (see [`SurrealBackend::open_existing_store`]).
+    pub async fn open_existing(self) -> Result<Arc<SurrealProvenanceStore>> {
+        let backend = self.backend.ok_or_else(|| ProvenanceError::InvalidEvent {
+            activity_anchor: String::new(),
+            reason: "SurrealStoreBuilder: no backend set".to_string(),
+        })?;
+        backend.open_existing_store().await
     }
 }
 
@@ -286,6 +328,86 @@ async fn build_remote_store(
     Ok(store)
 }
 
+/// SurrealKV writes `manifest/<id>.manifest` the first time it opens a directory, and creates every
+/// missing directory on the way, so this has to be checked before connecting.
+fn ensure_surrealkv_directory(path: &std::path::Path) -> Result<()> {
+    let missing = |reason: String| ProvenanceError::NoProvenanceDatabase {
+        location: path.display().to_string(),
+        reason,
+    };
+    let manifests = std::fs::read_dir(path.join("manifest"))
+        .map_err(|error| missing(format!("not a SurrealKV database directory ({error})")))?;
+    let has_manifest = manifests
+        .filter_map(std::io::Result::ok)
+        .any(|file| file.path().extension().is_some_and(|ext| ext == "manifest"));
+    if has_manifest {
+        Ok(())
+    } else {
+        Err(missing(
+            "not a SurrealKV database directory (no manifest file)".to_string(),
+        ))
+    }
+}
+
+/// `USE` creates a missing namespace or database, so look before selecting them.
+async fn ensure_namespace_exists(
+    db: &Surreal<Any>,
+    location: &str,
+    ns: &str,
+    db_name: &str,
+) -> Result<()> {
+    let missing = |kind: &str, name: &str| ProvenanceError::NoProvenanceDatabase {
+        location: location.to_string(),
+        reason: format!("{kind} `{name}` does not exist"),
+    };
+    let info = async |sql: &str| -> Result<serde_json::Value> {
+        let mut response = db
+            .query(sql)
+            .await
+            .and_then(surrealdb::IndexedResults::check)
+            .map_err(map_surreal_error)?;
+        let info: Option<serde_json::Value> = response.take(0).map_err(map_surreal_error)?;
+        Ok(info.unwrap_or_default())
+    };
+    if info("INFO FOR ROOT").await?["namespaces"].get(ns).is_none() {
+        return Err(missing("namespace", ns));
+    }
+    db.use_ns(ns).await.map_err(map_surreal_error)?;
+    if info("INFO FOR NS").await?["databases"]
+        .get(db_name)
+        .is_none()
+    {
+        return Err(missing("database", db_name));
+    }
+    Ok(())
+}
+
+async fn open_existing_file_store(path: &std::path::Path) -> Result<Arc<SurrealProvenanceStore>> {
+    ensure_surrealkv_directory(path)?;
+    let endpoint = format!("surrealkv://{}", path.to_string_lossy());
+    let db = surrealdb::engine::any::connect(&endpoint)
+        .await
+        .map_err(map_surreal_error)?;
+    ensure_namespace_exists(&db, &path.display().to_string(), schema::NS, schema::DB).await?;
+    construct_store_in_namespace(db, None, schema::NS, schema::DB, false).await
+}
+
+async fn open_existing_remote_store(config: &RemoteConfig) -> Result<Arc<SurrealProvenanceStore>> {
+    let db = surrealdb::engine::any::connect(&config.endpoint)
+        .await
+        .map_err(map_surreal_error)?;
+    if let Some(creds) = &config.credentials {
+        db.signin(surrealdb::opt::auth::Root {
+            username: creds.username.clone(),
+            password: creds.password.clone(),
+        })
+        .await
+        .map_err(map_surreal_error)?;
+    }
+    ensure_namespace_exists(&db, &config.endpoint, &config.namespace, &config.database).await?;
+    construct_store_in_namespace(db, None, &config.namespace, &config.database, false).await
+}
+
 async fn init_store(
     db: Surreal<Any>,
     mermaid_cache: Option<Arc<MermaidCache>>,
@@ -299,11 +421,23 @@ async fn init_store_in_namespace(
     ns: &str,
     db_name: &str,
 ) -> Result<Arc<SurrealProvenanceStore>> {
+    construct_store_in_namespace(db, mermaid_cache, ns, db_name, true).await
+}
+
+async fn construct_store_in_namespace(
+    db: Surreal<Any>,
+    mermaid_cache: Option<Arc<MermaidCache>>,
+    ns: &str,
+    db_name: &str,
+    initialize_schema: bool,
+) -> Result<Arc<SurrealProvenanceStore>> {
     db.use_ns(ns)
         .use_db(db_name)
         .await
         .map_err(map_surreal_error)?;
-    init_schema(&db).await?;
+    if initialize_schema {
+        init_schema(&db).await?;
+    }
     let store = SurrealProvenanceStore {
         db,
         normalizer: Arc::new(DefaultProvNormalizer::default()),

@@ -261,6 +261,16 @@ pub struct KeyFileSigner {
 }
 
 impl KeyFileSigner {
+    /// Read an existing 32-byte Ed25519 seed file at `path` without creating one when missing.
+    pub fn load_existing(path: &Path) -> Result<Self> {
+        let file_error = |source: io::Error| ProvenanceError::SigningKeyFile {
+            path: path.to_path_buf(),
+            source,
+        };
+        let bytes = fs::read(path).map_err(file_error)?;
+        Self::from_seed_bytes(path, &bytes)
+    }
+
     /// Read the key at `path`, or create it with mode 0600 when the file does not exist.
     ///
     /// A file of the wrong size is an error, never replaced: a silently minted key would leave
@@ -271,18 +281,7 @@ impl KeyFileSigner {
             source,
         };
         match fs::read(path) {
-            Ok(bytes) => {
-                let seed: [u8; 32] = bytes.as_slice().try_into().map_err(|_| {
-                    file_error(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        format!("expected a 32-byte seed, found {} bytes", bytes.len()),
-                    ))
-                })?;
-                warn_if_readable_by_others(path).map_err(file_error)?;
-                Ok(Self {
-                    key: SigningKey::from_bytes(&seed),
-                })
-            }
+            Ok(bytes) => Self::from_seed_bytes(path, &bytes),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 let mut seed = [0u8; 32];
                 getrandom::fill(&mut seed).map_err(|e| ProvenanceError::HeadSigning {
@@ -301,6 +300,23 @@ impl KeyFileSigner {
             }
             Err(error) => Err(file_error(error)),
         }
+    }
+
+    fn from_seed_bytes(path: &Path, bytes: &[u8]) -> Result<Self> {
+        let file_error = |source: io::Error| ProvenanceError::SigningKeyFile {
+            path: path.to_path_buf(),
+            source,
+        };
+        let seed: [u8; 32] = bytes.try_into().map_err(|_| {
+            file_error(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("expected a 32-byte seed, found {} bytes", bytes.len()),
+            ))
+        })?;
+        warn_if_readable_by_others(path).map_err(file_error)?;
+        Ok(Self {
+            key: SigningKey::from_bytes(&seed),
+        })
     }
 }
 

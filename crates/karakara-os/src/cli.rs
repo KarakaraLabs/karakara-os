@@ -5,6 +5,8 @@
 
 //! Clap command definitions for `karak`.
 
+use std::path::PathBuf;
+
 use clap::{Parser, Subcommand};
 
 use crate::commands::publish::PublishOriginArg;
@@ -313,6 +315,12 @@ pub enum Commands {
         #[arg(long, short)]
         verbose: bool,
     },
+
+    /// Verify the tamper-evident Provenance Log and inspect the Runner's signing public key.
+    Provenance {
+        #[command(subcommand)]
+        command: ProvenanceCommands,
+    },
 }
 
 /// `karak tool <new|build|publish|test>` authors MCP toolsets.
@@ -534,6 +542,91 @@ pub enum McpCommands {
         #[arg(long, default_value = "http://127.0.0.1:18080/repository")]
         repository_url: String,
         /// Emit raw JSON.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+/// `karak provenance <public-key|verify>` inspects signing keys and verifies the Provenance Log.
+#[derive(Subcommand)]
+pub enum ProvenanceCommands {
+    /// Print the Runner's current Ed25519 provenance signing public key without creating a key file.
+    PublicKey {
+        /// Runner state directory containing `provenance-signing.key`.
+        #[arg(long, value_name = "DIR", default_value = "./.runner-state")]
+        state_dir: PathBuf,
+
+        /// Explicit signing key file path. Overrides `--state-dir`.
+        #[arg(long, value_name = "FILE", env = "PROVENANCE_SIGNING_KEY_FILE")]
+        key_file: Option<PathBuf>,
+
+        /// Emit raw JSON (`public_key`, `key_id`, `alg`, `key_file`).
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Verify Provenance Log chains on demand. Does not change provenance records.
+    ///
+    /// Pass the trusted public key(s) to require Signed Heads, or `--hashes-only` for a log that
+    /// was never signed. Exits non-zero on any failure, on an unknown chain and on an empty log.
+    Verify {
+        /// Local embedded SurrealKV provenance database directory: that of a stopped Runner, or a copy made
+        /// while the Runner was stopped.
+        #[arg(long, value_name = "DIR", conflicts_with = "surreal_endpoint")]
+        provenance_db: Option<PathBuf>,
+
+        /// Remote SurrealDB endpoint (e.g. ws://surrealdb:8000).
+        #[arg(long, value_name = "URL", conflicts_with = "provenance_db")]
+        surreal_endpoint: Option<String>,
+
+        /// SurrealDB namespace (for remote mode).
+        #[arg(long, value_name = "NS", default_value = "provenance")]
+        surreal_namespace: String,
+
+        /// SurrealDB database (for remote mode).
+        #[arg(long, value_name = "DB", default_value = "store")]
+        surreal_database: String,
+
+        /// SurrealDB authentication username (for remote mode).
+        #[arg(long, value_name = "USER", env = "SURREAL_USER")]
+        surreal_username: Option<String>,
+
+        /// SurrealDB authentication password (for remote mode).
+        #[arg(
+            long,
+            value_name = "PASS",
+            env = "SURREAL_PASS",
+            hide_env_values = true
+        )]
+        surreal_password: Option<String>,
+
+        /// Trusted Ed25519 public key (64-char lowercase hex). Repeat after a key rotation.
+        /// Every chain must then have a valid Signed Head.
+        #[arg(long = "public-key", value_name = "HEX")]
+        public_keys: Vec<String>,
+
+        /// File containing trusted Ed25519 public keys (one 64-char hex key per line). Repeatable.
+        #[arg(long = "public-key-file", value_name = "FILE")]
+        public_key_files: Vec<PathBuf>,
+
+        /// Check hashes, links, head rows and blobs without any signature. Anyone with database
+        /// access can recompute the hashes, so passing does NOT show the log is untampered.
+        #[arg(long, conflicts_with_all = ["public_keys", "public_key_files"])]
+        hashes_only: bool,
+
+        /// Verify only this chain (`context/<context_id>` or `lifecycle`). Omit to verify all chains.
+        #[arg(long, value_name = "CHAIN_ID", conflicts_with_all = ["context", "lifecycle"])]
+        chain: Option<String>,
+
+        /// Verify only the Context chain for this `context_id` (shorthand for `--chain context/<id>`).
+        #[arg(long, value_name = "CONTEXT_ID", conflicts_with_all = ["chain", "lifecycle"])]
+        context: Option<String>,
+
+        /// Verify only the Runner `lifecycle` chain (shorthand for `--chain lifecycle`).
+        #[arg(long, conflicts_with_all = ["chain", "context"])]
+        lifecycle: bool,
+
+        /// Emit raw JSON verification report.
         #[arg(long)]
         json: bool,
     },

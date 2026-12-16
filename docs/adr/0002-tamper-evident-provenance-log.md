@@ -5,7 +5,7 @@ date: 2026-12-08
 
 # ADR-0002: Tamper-Evident Provenance Log with Per-Chain Hashes and Signed Heads
 
-The Provenance Graph is described as append-only and immutable, but the store writes it with `UPSERT` and re-points head edges with `DELETE`, and nothing is hashed or signed. Anyone with database access can rewrite history without a trace. We add an append-only **Provenance Log** beside the graph: every accepted `ProvEvent` becomes one hash-chained entry, and the Runner periodically signs the latest hash of each chain. The log becomes the tamper-evident record; the graph stays the read model and is a projection of the log. This ADR covers the first step for issue #133.
+The Provenance Graph is described as append-only and immutable, but the store writes it with `UPSERT` and re-points head edges with `DELETE`, and nothing is hashed or signed. Anyone with database access can rewrite history without a trace. We add an append-only **Provenance Log** beside the graph: every accepted `ProvEvent` becomes one hash-chained entry, and a Runner with signing turned on periodically signs the latest hash of each chain. The log becomes the tamper-evident record; the graph stays the read model and is a projection of the log. This ADR covers the first step for issue #133.
 
 ```mermaid
 flowchart LR
@@ -29,7 +29,7 @@ flowchart LR
 In this step:
 
 - One log entry per accepted event, chained per Context, plus one lifecycle chain for the Runner.
-- A Signed Head per chain, signed with a key on the Runner's disk behind a small interface.
+- A Signed Head per chain, signed with a key on the Runner's disk behind a small interface. Opt-in per Runner.
 - A verify command that walks a chain and checks its Signed Heads.
 
 Not in this step:
@@ -133,6 +133,12 @@ signed_bytes =
 
 Ed25519 via `ed25519-dalek` is a new workspace dependency.
 
+Signing is opt-in per Runner: `--provenance-signing`, off by default. The hash chain is always written.
+
+- **Off:** no key is loaded or created, no sweep runs, and the Runner logs at startup that the log is hash-chained but not signed. The hashes then show corruption and careless edits only: anyone with database access can recompute them.
+- **On:** the Runner refuses to start if the key cannot be loaded or created. A signature that fails later does not reject the event; it is logged as an error and the sweep tries again.
+- **Turned on later:** the startup sweep signs the current head of every existing chain. That attests the state found at that moment, not that earlier entries were untouched before it.
+
 When a head is signed:
 
 - **A Task reaches a terminal state:** in the same transaction as that event's append. If the signer fails, the event is still logged, unsigned, and the sweep signs the chain later.
@@ -140,32 +146,54 @@ When a head is signed:
 
 Signing sits behind one interface. The first implementation is a key file:
 
-- `<state_dir>/provenance-signing.key`, a 32-byte seed with mode 0600, created on first start; the path can be overridden by configuration.
-- By default the key is in the same directory as `state.db`. It protects against tampering through database access or on a copied backup, not against someone who controls the Runner's disk.
+- `<state_dir>/provenance-signing.key`, a 32-byte seed with mode 0600, created on the first start with signing on; the path can be overridden by configuration.
+- By default the key is in the same directory as `state.db`. It protects against tampering through database access or on a copied backup, within the limits in §7, not against someone who controls the Runner's disk.
 
 A KMS, an HSM or external publishing are later implementations of the same interface and do not change the chain.
 
-Rotation is manual: replace the key file and restart. New Signed Heads carry the new `key_id`; old ones stay valid under the old key. A table records each key's id, algorithm, public key and first use, and `karak` prints the current public key. That table is a convenience: the verify command takes trusted public keys as input and reports any Signed Head made with a key it was not given.
+Rotation is manual: replace the key file and restart. New Signed Heads carry the new `key_id`; old ones stay valid under the old key. A table records each key's id, algorithm, public key and first use, and `karak` prints the current public key. That table is a convenience: the verify command takes trusted public keys as input and fails verification on any Signed Head made with a key it was not given (naming its `key_id`, distinct from an invalid signature).
 
 ### 6. Verification covers the chain and the Signed Heads
 
+Verification is an on-demand operator command. It never runs on event writes, at startup or in the sweep, and a failure never stops a Runner. A failure is always an error with a non-zero exit; no setting turns it into a pass.
+
+The caller states what to require, and the verifier never learns it from the database, because an attacker could change that:
+
+- **A trusted public key** (`--public-key`, `--public-key-file`): every chain must have a valid Signed Head.
+- **`--hashes-only`:** for a log that was never signed. Checks 1, 2 and 4 below; the result says "hashes consistent, NOT tamper-proof".
+- **Neither:** an error that explains the choice.
+
 For a chain, the verify command checks:
 
-1. `seq` runs from 0 without gaps, each `prev_hash` matches the entry before, `event_hash` matches the stored event text, `entry_hash` recomputes.
+1. `seq` runs from 0 without gaps, each `prev_hash` matches the entry before, `event_hash` matches the stored event text, `entry_hash` recomputes, and the `event_id` lookup column equals the id inside the hashed event.
 2. The head row matches the last entry.
-3. Each Signed Head has a valid signature under a trusted key, and its `seq` and hash match the chain entry at that position.
+3. With a public key:
+   - The chain has at least one Signed Head, and the one recorded by `prov_log_head.stamped_seq` is present. Without this, deleting the Signed Heads and recomputing the hashes would pass.
+   - Each Signed Head has a valid signature under a supplied key, and its `seq` and hash match the chain entry at that position. A key that was not supplied fails verification and names its `key_id`, distinct from an invalid signature.
 4. Each blob that is present hashes to the reference inside its event. A missing blob is reported as "body unavailable", not as a failure.
 
-It stops at the first failing entry and names it. It reports without failing: pending projections, event ids shared by different events, and the number of entries after the last Signed Head.
+It stops at the first failure in a chain and names it. An unknown chain, a chain whose entries are all gone while other rows still refer to it, and a database without chains are failures in every mode. It reports without failing: pending projections, event ids shared by different events, and the number of entries after the last Signed Head, which no signature protects yet.
+
+A new chain on a live database has no Signed Head until the next sweep (30 seconds by default), so requiring signatures can fail until then.
+
+A chain's entries, head row, Signed Heads and pending rows are read in one transaction, so concurrent appends do not make a valid chain look broken. This relies on snapshot isolation, confirmed for SurrealDB 3.0.4 on embedded and remote SurrealKV. The in-memory engine can rarely drop a row from a transaction's snapshot, so checking a `surreal start memory` server under load can report a false failure.
+
+The command does not change provenance records. It is not strictly read-only: opening a SurrealKV directory writes its `LOCK` file and may run recovery. It refuses a directory, namespace or database that does not exist instead of creating it. A backup must be copied while the Runner is stopped.
 
 It does not compare the log with the graph. After this step, an edit to a graph node is not detected.
 
 ### 7. Trust in the operator
 
-Left open on purpose. This step makes the record tamper-evident against anyone who does not hold the signing key: someone with database credentials, or someone holding a copied backup. It does not hold up against the operator of the Runner:
+Left open on purpose. With signing on, this step shows that the entries up to the last remaining Signed Head of a chain are the ones that were signed. With signing off, it holds up against nobody who can write to the database.
 
-- Whoever holds the key can rewrite a chain and sign new heads with any `signed_at_ms`.
-- Whoever holds the database can remove the tail of a chain after its last Signed Head, or roll the database back to an older state together with its Signed Heads.
+Someone with database access, or a copied backup, but no key can still:
+
+- rewrite or remove the entries after the last remaining Signed Head;
+- delete newer Signed Heads to make that unprotected tail longer;
+- roll the database back to an older state together with its Signed Heads;
+- delete a whole chain with all its rows.
+
+None of these is detected from inside the database. Whoever holds the key, which includes the operator of the Runner, can also rewrite a chain and sign new heads with any `signed_at_ms`.
 
 Only a copy of each Signed Head held where the operator cannot rewrite it closes this: a customer's own storage, a public transparency log or a timestamping service. A KMS or an HSM alone does not, because the operator can still ask it to sign a rewritten head; it only stops the key being copied.
 
@@ -199,7 +227,7 @@ Nothing extra is built for this now. The design keeps it possible: a Signed Head
 - **The serialized shape of `ProvEvent` becomes a durable format.** Old entries always verify, but replaying them requires the types to keep reading old JSON.
 - **Every event takes its chain's write lane** and costs one more transaction. Today the lane is held only when the shared plan has real work.
 - **Replay is not a pure function of the event.** Normalization reads the database (`get_task_agent_id`, the LLM call ordinal lookup), so a replayed projection is not guaranteed to be identical to the original.
-- **Removing the tail of a chain after its last Signed Head cannot be detected from inside the database.** The window is at most the sweep interval, and zero for a finished Task.
+- **Changes after the last remaining Signed Head cannot be detected from inside the database.** While nobody interferes, that window is at most the sweep interval, and zero for a finished Task. Someone with database access can widen it by deleting newer Signed Heads (§7).
 - **Acceptance test for this step:** it modifies a log entry, removes one, reorders two and alters a Signed Head, and shows each is detected. Tampering with a graph node belongs to the graph-comparison follow-up.
 
 ## Affected Crates & Seams
@@ -210,6 +238,6 @@ Nothing extra is built for this now. The design keeps it possible: a Signed Head
 | Log schema | `crates/baml-rt-provenance/src/surreal_tables.rs` | `prov_log`, head row, pending row, Signed Head table, key table |
 | Hashing | `crates/baml-rt-provenance/src/payload_storage.rs` | Reuse canonical JSON and SHA-256; large-value references |
 | Signing | `crates/baml-rt-provenance/` (new module) | Signer interface, key-file implementation, sweep |
-| Runner | `crates/baml-agent-runner/` | Load or create the key from `state_dir`; start the sweep |
-| Verification | `crates/baml-rt-provenance/`, `crates/karakara-os/`, `crates/baml-rt-api/` | Chain walk and Signed Head check, exposed by `karak` or an HTTP route |
+| Runner | `crates/baml-agent-runner/` | `--provenance-signing`: load or create the key from `state_dir`; start the sweep |
+| Verification | `crates/baml-rt-provenance/`, `crates/karakara-os/` | Chain walk and Signed Head check, exposed by `karak provenance verify` and `karak provenance public-key` |
 | Docs | `GLOSSARY.md`, `docs/assertions/karakara-runtime-thesis.md` | State what is enforced and what is not |

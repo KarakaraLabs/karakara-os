@@ -8,11 +8,11 @@
 use crate::{
     cli::{
         Cli, Commands, ConfigCommands, EvalCommands, ExternalToolCommands, InstallCommands,
-        McpCommands, SkillCommands, ToolCommands,
+        McpCommands, ProvenanceCommands, SkillCommands, ToolCommands,
     },
     commands::{
-        self, new_agent::NewAgentCli, new_static_tool::NewStaticToolCli, tool_new::ToolNewCli,
-        utils::resolve_runner_token,
+        self, new_agent::NewAgentCli, new_static_tool::NewStaticToolCli,
+        provenance::VerifyProvenanceOptions, tool_new::ToolNewCli, utils::resolve_runner_token,
     },
     eval, serve, skills,
 };
@@ -304,5 +304,42 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
             url,
             verbose,
         } => commands::chat::run(&agent, &url, verbose),
+
+        Commands::Provenance { command } => match command {
+            ProvenanceCommands::PublicKey {
+                state_dir,
+                key_file,
+                json,
+            } => commands::provenance::public_key(&state_dir, key_file.as_deref(), json),
+            ProvenanceCommands::Verify {
+                provenance_db,
+                surreal_endpoint,
+                surreal_namespace,
+                surreal_database,
+                surreal_username,
+                surreal_password,
+                public_keys,
+                public_key_files,
+                hashes_only,
+                chain,
+                context,
+                lifecycle,
+                json,
+            } => commands::provenance::verify(VerifyProvenanceOptions {
+                provenance_db,
+                surreal_endpoint,
+                surreal_namespace,
+                surreal_database,
+                surreal_username,
+                surreal_password,
+                public_keys,
+                public_key_files,
+                hashes_only,
+                chain,
+                context,
+                lifecycle,
+                json,
+            }),
+        },
     }
 }

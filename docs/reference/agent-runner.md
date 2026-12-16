@@ -230,12 +230,21 @@ karak serve \
 
 `--max-hops <n>` (default 16, at least 1) bounds a chain of agent-emitted events: `system/emit_event` refuses an emission whose `hopCount` would exceed it. See [host-to-agent-event-delivery.md](../assertions/host-to-agent-event-delivery.md#max_hops).
 
-### Provenance signing key
+### Provenance signing
 
-The Runner signs the latest hash of each Provenance Log chain with an Ed25519 key ([ADR-0002](../adr/0002-tamper-evident-provenance-log.md)). At startup it logs the `key_id` and public key in use.
+The Runner always writes the Provenance Log as hash chains. Signing the latest hash of each chain with an Ed25519 key is opt-in and off by default ([ADR-0002](../adr/0002-tamper-evident-provenance-log.md)). Without it, `karak provenance verify --hashes-only` finds corruption but not tampering, because anyone with database access can recompute the hashes.
 
+- `--provenance-signing` (env `PROVENANCE_SIGNING`, default off): sign chain heads. At startup the Runner logs the `key_id` and public key in use, and refuses to start if the key cannot be loaded or created. A signature that fails later keeps the event, logs an error and is retried by the sweep.
 - `--provenance-signing-key-file <file>` (env `PROVENANCE_SIGNING_KEY_FILE`, default `<state-dir>/provenance-signing.key`): a 32-byte seed. It is created with mode 0600 when missing; a file of any other size stops startup. Back it up: deleting it makes the next start sign under a new key.
 - `--provenance-sign-interval-secs <n>` (default 30, at least 1): how often chains that moved are signed. A chain is signed at once when one of its Tasks ends.
+
+The last two have no effect without `--provenance-signing`; the Runner warns if they are set. Set `PROVENANCE_SIGNING` in the process environment, not in `.env`, which is loaded after the flags are read.
+
+**Turning signing on later** signs the current head of every existing chain at startup. That attests the state found at that moment, not that earlier entries were untouched before it.
+
+**Upgrading:** earlier builds always signed. A Runner that should keep signing needs `--provenance-signing`; without it, the Runner warns when it finds a key at the default path.
+
+For what signing does not detect, see [ADR-0002 §7](../adr/0002-tamper-evident-provenance-log.md#7-trust-in-the-operator).
 
 To rotate the key, replace the file and restart. Signatures made with the old key stay valid under the old public key.
 

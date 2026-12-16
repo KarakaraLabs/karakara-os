@@ -164,8 +164,16 @@ _Avoid_: Answer, completion, final message
 
 ### Provenance, Views & Compaction
 
+**Provenance Log**:
+The append-only, hash-chained record of every accepted provenance event (one chain per Context plus a Runner lifecycle chain) that serves as the source of truth. Tamper-evident only up to its last Signed Head.
+_Avoid_: Audit log, write-ahead log, journal
+
+**Signed Head**:
+A durable cryptographic signature, made by a Runner with signing turned on, attesting that a Provenance Log chain ended in a specific hash at a given sequence position and time.
+_Avoid_: Checkpoint, seal, notarization
+
 **Provenance Graph**:
-The append-only, immutable graph of observed runtime facts and causal edges that serves as the sole durable source of truth; all reads traverse edges rather than parsing identifier strings.
+The graph of observed runtime facts and causal edges projected from the Provenance Log as the runtime's read model; all reads traverse edges rather than parsing identifier strings.
 _Avoid_: Event log, audit table, database
 
 **Canonical History**:

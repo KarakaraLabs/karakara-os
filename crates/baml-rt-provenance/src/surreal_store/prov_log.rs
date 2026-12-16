@@ -4,7 +4,7 @@
 
 //! SurrealDB persistence for the Provenance Log (`prov_log`, `prov_log_head`, `prov_log_pending`).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use baml_rt_core::ids::ActivityAnchorId;
 use serde_json::Value;
@@ -24,10 +24,14 @@ use crate::{
         ProvLogEntry, ProvLogHead, ProvLogPending, compute_entry_hash, decode_event_from_log,
         encode_event_for_log, find_log_blob_refs,
     },
+    prov_log_verify::{
+        ChainVerificationReport, LogVerificationReport, RawBlobRow, RawChainSnapshot,
+        SignatureCheck, verify_chain_raw,
+    },
     signed_head::SignedHead,
     surreal_tables::{
         PROV_LOG_ROW_SELECT, TBL_BLOB, TBL_CONTEXT_AGENT_LEASES, TBL_PROV_LOG, TBL_PROV_LOG_HEAD,
-        TBL_PROV_LOG_PENDING,
+        TBL_PROV_LOG_PENDING, TBL_PROV_SIGNED_HEAD,
     },
 };
 
@@ -47,7 +51,7 @@ pub(super) fn required_u64(row: &Value, field: &str, table: &str) -> Result<u64>
         })
 }
 
-fn decode_log_entry_row(row: &Value) -> Result<ProvLogEntry> {
+pub(crate) fn decode_log_entry_row(row: &Value) -> Result<ProvLogEntry> {
     let chain_id = ProvLogChainId::try_from_raw(required_str(row, "chain_id", TBL_PROV_LOG)?)?;
     let seq = required_u64(row, "seq", TBL_PROV_LOG)?;
     let event_id = ActivityAnchorId::from(required_str(row, "event_id", TBL_PROV_LOG)?);
@@ -66,7 +70,7 @@ fn decode_log_entry_row(row: &Value) -> Result<ProvLogEntry> {
     })
 }
 
-fn decode_log_head_row(row: &Value) -> Result<ProvLogHead> {
+pub(crate) fn decode_log_head_row(row: &Value) -> Result<ProvLogHead> {
     let chain_id = ProvLogChainId::try_from_raw(required_str(row, "chain_id", TBL_PROV_LOG_HEAD)?)?;
     let seq = required_u64(row, "seq", TBL_PROV_LOG_HEAD)?;
     let entry_hash = EntryHash::parse_hex(required_str(row, "entry_hash", TBL_PROV_LOG_HEAD)?)?;
@@ -84,7 +88,7 @@ fn decode_log_head_row(row: &Value) -> Result<ProvLogHead> {
     })
 }
 
-fn decode_log_pending_row(row: &Value) -> Result<ProvLogPending> {
+pub(crate) fn decode_log_pending_row(row: &Value) -> Result<ProvLogPending> {
     let chain_id =
         ProvLogChainId::try_from_raw(required_str(row, "chain_id", TBL_PROV_LOG_PENDING)?)?;
     let seq = required_u64(row, "seq", TBL_PROV_LOG_PENDING)?;
@@ -604,5 +608,156 @@ impl SurrealProvenanceStore {
             replayed += 1;
         }
         Ok(replayed)
+    }
+
+    /// List every `chain_id` present in any Provenance Log table, sorted lexicographically.
+    ///
+    /// Includes chains appearing only in `prov_log_head`, `prov_signed_head`, or `prov_log_pending`
+    /// so a chain whose `prov_log` rows were deleted is still surfaced during verification.
+    pub async fn list_log_chain_ids(&self) -> Result<Vec<String>> {
+        let mut chain_ids = BTreeSet::new();
+        for table in [
+            TBL_PROV_LOG,
+            TBL_PROV_LOG_HEAD,
+            TBL_PROV_SIGNED_HEAD,
+            TBL_PROV_LOG_PENDING,
+        ] {
+            let sql = format!("SELECT chain_id FROM {table} GROUP BY chain_id");
+            let rows = self.query_sql_rows(&sql).await?;
+            for row in rows {
+                if let Some(chain_id) = row.get("chain_id").and_then(Value::as_str) {
+                    chain_ids.insert(chain_id.to_string());
+                }
+            }
+        }
+        Ok(chain_ids.into_iter().collect())
+    }
+
+    /// Read raw stored Provenance Log rows for `chain_id` without failing on corrupt row payloads.
+    ///
+    /// The rows come from one transaction, because an append or a signature landing between
+    /// separate queries would make a valid chain look broken. SurrealDB runs `BEGIN..COMMIT` in one
+    /// storage transaction, and SurrealKV, the engine that stores real logs, serves that
+    /// transaction from the snapshot taken when it began.
+    pub async fn read_raw_chain_snapshot(&self, chain_id: &str) -> Result<RawChainSnapshot> {
+        let sql = format!(
+            "BEGIN;\n\
+             SELECT {PROV_LOG_ROW_SELECT} \
+             FROM {TBL_PROV_LOG} WHERE chain_id = $chain_id ORDER BY seq ASC;\n\
+             SELECT chain_id, seq, entry_hash, stamped_seq \
+             FROM {TBL_PROV_LOG_HEAD} WHERE chain_id = $chain_id;\n\
+             SELECT chain_id, seq, entry_hash, signed_at_ms, runner_id, key_id, alg, signature \
+             FROM {TBL_PROV_SIGNED_HEAD} WHERE chain_id = $chain_id ORDER BY seq ASC;\n\
+             SELECT chain_id, seq, event_id \
+             FROM {TBL_PROV_LOG_PENDING} WHERE chain_id = $chain_id ORDER BY seq ASC;\n\
+             COMMIT;"
+        );
+        let mut response = self
+            .db()
+            .query(&sql)
+            .bind(("chain_id", chain_id.to_string()))
+            .await
+            .and_then(surrealdb::IndexedResults::check)
+            .map_err(map_surreal_error)?;
+        // Index 0 is `BEGIN`.
+        let mut rows = |index: usize| -> Result<Vec<Value>> {
+            response.take(index).map_err(map_surreal_error)
+        };
+        let (entries, heads, signed_heads, pending) = (rows(1)?, rows(2)?, rows(3)?, rows(4)?);
+
+        // Blobs need no snapshot: they commit with the entry that refers to them, and their key is
+        // the hash of their content.
+        let mut blob_hashes = HashSet::new();
+        for row in &entries {
+            if let Some(event_json) = row.get("event_json").and_then(Value::as_str)
+                && let Ok(refs) = find_log_blob_refs(event_json)
+            {
+                for blob_ref in refs {
+                    blob_hashes.insert(blob_ref.sha256);
+                }
+            }
+        }
+        let hashes: Vec<String> = blob_hashes.into_iter().collect();
+        let blobs = self.read_raw_payload_blobs(&hashes).await?;
+
+        Ok(RawChainSnapshot {
+            entries,
+            heads,
+            signed_heads,
+            pending,
+            blobs,
+        })
+    }
+
+    async fn read_raw_payload_blobs(
+        &self,
+        content_hashes: &[String],
+    ) -> Result<HashMap<String, RawBlobRow>> {
+        let mut out = HashMap::new();
+        for chunk in content_hashes.chunks(100) {
+            if chunk.is_empty() {
+                continue;
+            }
+            let in_list = chunk
+                .iter()
+                .map(|h| format!("'{h}'"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let sql = format!(
+                "SELECT content_hash, body FROM {TBL_BLOB} WHERE content_hash IN [{in_list}]"
+            );
+            let rows = self.query_sql_rows(&sql).await?;
+            for row in rows {
+                let Some(hash) = row.get("content_hash").and_then(Value::as_str) else {
+                    continue;
+                };
+                let entry = match row.get("body").and_then(Value::as_str) {
+                    Some(body) => RawBlobRow::Body(body.to_string()),
+                    None => RawBlobRow::CorruptBody {
+                        reason: format!("blob row {hash} has missing or non-string `body`"),
+                    },
+                };
+                out.insert(hash.to_string(), entry);
+            }
+        }
+        Ok(out)
+    }
+
+    /// On-demand verification of a single Provenance Log chain (ADR-0002 §6).
+    ///
+    /// Trust comes solely from `signatures`; `prov_signing_key` is never consulted.
+    pub async fn verify_chain(
+        &self,
+        chain_id: &ProvLogChainId,
+        signatures: SignatureCheck<'_>,
+    ) -> Result<ChainVerificationReport> {
+        self.verify_chain_by_raw_id(chain_id.as_str(), signatures)
+            .await
+    }
+
+    /// Takes the stored id as is, so that a chain whose id is malformed is reported, not skipped.
+    async fn verify_chain_by_raw_id(
+        &self,
+        chain_id: &str,
+        signatures: SignatureCheck<'_>,
+    ) -> Result<ChainVerificationReport> {
+        let snapshot = self.read_raw_chain_snapshot(chain_id).await?;
+        Ok(verify_chain_raw(chain_id, &snapshot, signatures))
+    }
+
+    /// On-demand verification of every Provenance Log chain in this store (ADR-0002 §6).
+    pub async fn verify_all_chains(
+        &self,
+        signatures: SignatureCheck<'_>,
+    ) -> Result<LogVerificationReport> {
+        let chain_ids = self.list_log_chain_ids().await?;
+        let mut chains = Vec::with_capacity(chain_ids.len());
+        for chain_id in chain_ids {
+            chains.push(self.verify_chain_by_raw_id(&chain_id, signatures).await?);
+        }
+        Ok(LogVerificationReport {
+            mode: signatures.into(),
+            chains,
+        })
     }
 }
