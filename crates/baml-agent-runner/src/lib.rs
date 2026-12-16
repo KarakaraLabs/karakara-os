@@ -45,7 +45,7 @@ use baml_rt_llm_config::{
     apply_secret_links_state,
 };
 use baml_rt_observability::{otel_env, tracing_setup};
-use baml_rt_provenance::{HeadSigner, HeadSigningIdentity, KeyFileSigner};
+use baml_rt_provenance::{HeadSigner, HeadSigningIdentity, KeyFileSigner, SurrealProvenanceStore};
 use baml_rt_repository::{
     BlobStore, LineageStore, MetadataStore, RepositoryService, SearchStore, SurrealStore,
 };
@@ -76,7 +76,9 @@ use baml_tools_system::callback_delivery_gate::install_callback_delivery_gate;
 use baml_tools_typesafe as _;
 use callback_delivery::RunnerCallbackDeliveryGate;
 pub use config::Cli as RunnerCli;
-use config::{Cli, ProvenanceDb, parse_surreal_credentials, provenance_config_builder};
+use config::{
+    Cli, ProvenanceDb, ProvenanceSigning, parse_surreal_credentials, provenance_config_builder,
+};
 use serde_json::Value;
 use services::{
     ContextIndexServiceImpl, ContextMetricsServiceImpl, ConversationHistoryServiceImpl,
@@ -111,6 +113,31 @@ fn validate_cluster_endpoint(endpoint: &str) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Load the signing key, install it in `store` and start the periodic sweep, whose first pass also
+/// signs chains written while signing was off.
+async fn start_head_signing(
+    signing: &ProvenanceSigning,
+    store: Arc<SurrealProvenanceStore>,
+    runner_id: String,
+) -> anyhow::Result<tokio::task::JoinHandle<()>> {
+    let head_signer = KeyFileSigner::load_or_create(&signing.key_file)
+        .context("Failed to load the provenance signing key")?;
+    let public_key = head_signer.public_key();
+    store
+        .install_head_signer(HeadSigningIdentity::new(Arc::new(head_signer), runner_id))
+        .await
+        .context("Failed to register the provenance signing key")?;
+    info!(
+        key_id = %public_key.key_id(),
+        %public_key,
+        "Provenance Log heads are signed with this key"
+    );
+    let sweep_interval = signing.sweep_interval;
+    Ok(tokio::spawn(async move {
+        store.run_head_signing_sweep(sweep_interval).await;
+    }))
 }
 
 async fn run_inner(cli: Cli) -> anyhow::Result<()> {
@@ -224,22 +251,12 @@ async fn run_inner(cli: Cli) -> anyhow::Result<()> {
             .context("Failed to load the runner tool-VM identity")?;
     agent_package::install_tool_runner_id(runner_id.clone());
     // Installed before anything can append to the Provenance Log, so no Task ends unsigned.
-    let head_signer = KeyFileSigner::load_or_create(&config.provenance_signing_key_file)
-        .context("Failed to load the provenance signing key")?;
-    let signing_public_key = head_signer.public_key();
-    let provenance_store = Arc::clone(provenance_config.store());
-    provenance_store
-        .install_head_signer(HeadSigningIdentity::new(Arc::new(head_signer), runner_id))
-        .await
-        .context("Failed to register the provenance signing key")?;
-    info!(
-        key_id = %signing_public_key.key_id(),
-        public_key = %signing_public_key,
-        "Provenance Log heads are signed with this key"
-    );
-    let sign_interval = config.provenance_sign_interval;
-    let head_signing_handle =
-        tokio::spawn(async move { provenance_store.run_head_signing_sweep(sign_interval).await });
+    let head_signing_handle = match &config.provenance_signing {
+        Some(signing) => Some(
+            start_head_signing(signing, Arc::clone(provenance_config.store()), runner_id).await?,
+        ),
+        None => None,
+    };
     let state_db_path = config.state_dir.join("state.db");
     let deployment_state = Arc::new(
         deployment_state::DeploymentStateStore::open(&state_db_path)
@@ -879,7 +896,9 @@ async fn run_inner(cli: Cli) -> anyhow::Result<()> {
         handle.abort();
     }
     agent_event_lane_handle.abort();
-    head_signing_handle.abort();
+    if let Some(handle) = head_signing_handle {
+        handle.abort();
+    }
     result?;
 
     info!("Agent Runner completed successfully");

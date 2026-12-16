@@ -22,6 +22,7 @@ pub mod list_tools;
 pub mod mcp;
 pub mod new_agent;
 pub mod new_static_tool;
+pub mod provenance;
 pub mod publish;
 pub mod push;
 pub mod snapshot_report;

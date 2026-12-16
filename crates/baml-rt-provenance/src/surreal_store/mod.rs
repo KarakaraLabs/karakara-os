@@ -115,9 +115,11 @@ pub use context_planning_batch::{PlanningScopeQuery, TaskPlanningBatchRow};
 use dashmap::DashMap;
 pub use gate_activity_query::GATE_ACTIVITY_MAX_ROWS;
 pub(crate) use helpers::{check_and_take_zero, map_surreal_error};
+pub(crate) use prov_log::{decode_log_entry_row, decode_log_head_row, decode_log_pending_row};
 pub use ref_table_hydrator::{hydrate_ref_table, prepare_ref_table_for_projection};
 use serde_json::Value;
 pub use signed_head::HeadSweepOutcome;
+pub(crate) use signed_head::decode_signed_head_row;
 use surrealdb::{Surreal, engine::any::Any};
 
 pub use crate::read::{OpsReader, PlanningReader, TranscriptEngine};

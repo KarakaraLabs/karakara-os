@@ -77,6 +77,7 @@ pub(crate) mod payload_id;
 pub(crate) mod payload_record;
 pub(crate) mod payload_storage;
 pub mod prov_log;
+pub mod prov_log_verify;
 pub(crate) mod prov_write_semantics;
 pub mod read;
 pub mod signed_head;
@@ -176,6 +177,11 @@ pub use prov_log::{
     LIFECYCLE_CHAIN_ID, LogBlobRef, OffloadedLogBlob, PROV_LOG_HASH_VERSION_TAG, ProvLogChainId,
     ProvLogEntry, ProvLogHead, ProvLogPending, compute_entry_hash, compute_event_hash,
     decode_event_from_log, encode_event_for_log, find_log_blob_refs,
+};
+pub use prov_log_verify::{
+    ChainVerificationFailure, ChainVerificationFindings, ChainVerificationReport,
+    LogVerificationReport, MissingBlobFinding, PendingProjectionFinding, RawBlobRow,
+    RawChainSnapshot, SharedEventIdFinding, SignatureCheck, VerificationMode, verify_chain_raw,
 };
 pub use read::{
     OpsPageSpec, OpsReader, PlanningReader, TranscriptEngine, TranscriptPage,

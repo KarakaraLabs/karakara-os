@@ -122,6 +122,9 @@ pub enum ProvenanceError {
         content_hash: String,
         reason: String,
     },
+    /// The location given for an existing provenance database does not hold one.
+    #[error("no provenance database at {location}: {reason}")]
+    NoProvenanceDatabase { location: String, reason: String },
     /// A Signed Head could not be produced.
     #[error("provenance head signing failed: {reason}")]
     HeadSigning { reason: String },

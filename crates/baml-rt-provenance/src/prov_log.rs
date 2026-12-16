@@ -502,6 +502,13 @@ pub fn find_log_blob_refs(event_json: &str) -> Result<Vec<LogBlobRef>> {
     Ok(refs)
 }
 
+/// The event id inside the hashed text, `{"<variant>": {"id": ...}}`, if it has that shape.
+pub(crate) fn logged_event_id(event_json: &str) -> Option<String> {
+    let root: Value = serde_json::from_str(event_json).ok()?;
+    let event = root.as_object()?.values().next()?;
+    event.get("id")?.as_str().map(str::to_string)
+}
+
 /// Hydrate any offloaded top-level `data` fields from `blobs` and decode the [`ProvEvent`].
 pub fn decode_event_from_log(
     event_json: &str,

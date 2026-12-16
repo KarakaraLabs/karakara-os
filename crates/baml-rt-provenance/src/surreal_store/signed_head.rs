@@ -61,7 +61,7 @@ pub(super) fn signed_head_binds(head: &SignedHead) -> [(&'static str, Value); 5]
     ]
 }
 
-fn decode_signed_head_row(row: &Value) -> Result<SignedHead> {
+pub(crate) fn decode_signed_head_row(row: &Value) -> Result<SignedHead> {
     let text = |field: &str| required_str(row, field, TBL_PROV_SIGNED_HEAD);
     Ok(SignedHead {
         statement: HeadStatement {
@@ -143,7 +143,7 @@ impl SurrealProvenanceStore {
         match identity.sign_head(chain_id, seq, entry_hash).await {
             Ok(head) => Some(head),
             Err(error) => {
-                tracing::warn!(
+                tracing::error!(
                     %chain_id,
                     seq,
                     %error,
@@ -175,7 +175,7 @@ impl SurrealProvenanceStore {
                 Ok(false) => {}
                 Err(error) => {
                     outcome.failed += 1;
-                    tracing::warn!(chain = %row, %error, "could not sign provenance log head");
+                    tracing::error!(chain = %row, %error, "could not sign provenance log head");
                 }
             }
         }
@@ -235,7 +235,7 @@ impl SurrealProvenanceStore {
                     tracing::debug!(signed, failed, "provenance head signing sweep");
                 }
                 Ok(_) => {}
-                Err(error) => tracing::warn!(%error, "provenance head signing sweep failed"),
+                Err(error) => tracing::error!(%error, "provenance head signing sweep failed"),
             }
         }
     }
