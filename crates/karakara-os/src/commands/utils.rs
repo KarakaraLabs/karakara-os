@@ -197,6 +197,30 @@ impl AgentPlatform {
         })
     }
 
+    /// GET `url` and return the body exactly as sent.
+    pub fn get_bytes(&self, url: reqwest::Url, op_name: &str) -> Result<Vec<u8>> {
+        self.runtime.block_on(async {
+            let mut request = self.client.get(url.clone());
+            if let Some(token) = &self.runner_token {
+                request = request.header("X-Runner-Token", token.as_str());
+            }
+            let resp = request
+                .send()
+                .await
+                .with_context(|| format!("Failed to GET {op_name} from {url}"))?;
+            let status = resp.status();
+            let body = resp
+                .bytes()
+                .await
+                .with_context(|| format!("Failed to read {op_name} from {url}"))?;
+            if !status.is_success() {
+                let text = String::from_utf8_lossy(&body);
+                self.check_response(status, &text, url.as_str(), op_name)?;
+            }
+            Ok(body.to_vec())
+        })
+    }
+
     pub fn block_on<F, T>(&self, future: F) -> T
     where
         F: std::future::Future<Output = T>,

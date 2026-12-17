@@ -228,6 +228,10 @@ impl HeadSigningIdentity {
         }
     }
 
+    pub(crate) fn runner_id(&self) -> &str {
+        &self.runner_id
+    }
+
     pub(crate) fn signer(&self) -> &dyn HeadSigner {
         self.signer.as_ref()
     }

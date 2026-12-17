@@ -37,6 +37,7 @@ System-as-is: APIs, contracts, and current behavior.
 |-----|---------|
 | [agent-runner.md](reference/agent-runner.md) | Runner CLI, HTTP API, deploy, auth tiers |
 | [karakara-cli.md](reference/karakara-cli.md) | `karak` command reference (`serve`, install, eval, …) |
+| [provenance-export.md](reference/provenance-export.md) | Signed, offline-verifiable export of a Context or Task: format, route, CLI |
 | [host-tool-guide.md](reference/host-tool-guide.md) | External, sandbox, and static host tools |
 | [karakara-mcp-support.md](reference/karakara-mcp-support.md) | MCP config, registry, build, runtime, pooling |
 | [repository-api-contract.md](reference/repository-api-contract.md) | Publish/entries/blob HTTP contract |

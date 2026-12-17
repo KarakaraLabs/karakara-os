@@ -13,6 +13,7 @@ pub(crate) mod metrics;
 pub(crate) mod observation;
 pub(crate) mod observation_events;
 pub(crate) mod planning;
+pub(crate) mod provenance_export;
 pub(crate) mod provenance_ops;
 
 pub(crate) use context_index::ContextIndexServiceImpl;
@@ -24,4 +25,5 @@ pub(crate) use metrics::ContextMetricsServiceImpl;
 pub(crate) use observation::ObservationServiceImpl;
 pub(crate) use observation_events::ObservationEventServiceImpl;
 pub(crate) use planning::PlanningServiceImpl;
+pub(crate) use provenance_export::ProvenanceExportServiceImpl;
 pub(crate) use provenance_ops::ProvenanceOpsServiceImpl;

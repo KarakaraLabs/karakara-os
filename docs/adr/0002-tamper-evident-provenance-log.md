@@ -38,7 +38,7 @@ Not in this step:
 - **Deferred to #142:** anchoring Signed Heads outside the database, so the record holds up against the operator. It does not need the Merkle tree and comes first.
 - **Deferred to #140:** the global Merkle tree with inclusion and consistency proofs, KMS and HSM signers, and recording key rotation as a chained event.
 - **Deferred to #141:** replaying the log and comparing the result with the graph.
-- **Deferred to #134:** the export bundle.
+- **Deferred to #134:** the export file, now described in [`provenance-export.md`](../reference/provenance-export.md).
 
 ## Decisions
 

@@ -1490,6 +1490,63 @@ expression: snapshot
           }
         }
       },
+      "/contexts/{context_id}/provenance-export": {
+        "get": {
+          "tags": [
+            "provenance"
+          ],
+          "summary": "Export a Context, or one Task in it, as a signed file that can be verified offline.",
+          "operationId": "get_provenance_export",
+          "parameters": [
+            {
+              "name": "context_id",
+              "in": "path",
+              "description": "A2A context ID",
+              "required": true,
+              "schema": {
+                "type": "string"
+              }
+            },
+            {
+              "name": "task_id",
+              "in": "query",
+              "description": "Export only this Task. Events of other Tasks appear as hashes.",
+              "required": false,
+              "schema": {
+                "type": "string"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "description": "Signed Provenance Export (JSON Lines)",
+              "content": {
+                "application/jsonl": {}
+              }
+            },
+            "401": {
+              "description": "Missing or invalid runner token"
+            },
+            "404": {
+              "description": "No provenance log entries for the context or task"
+            },
+            "409": {
+              "description": "The runner does not sign its provenance log"
+            },
+            "500": {
+              "description": "Internal error, or the stored log failed verification"
+            },
+            "501": {
+              "description": "Provenance export not configured"
+            }
+          },
+          "security": [
+            {
+              "RunnerToken": []
+            }
+          ]
+        }
+      },
       "/control/migrate": {
         "post": {
           "tags": [

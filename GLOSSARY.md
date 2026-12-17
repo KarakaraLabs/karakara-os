@@ -172,6 +172,10 @@ _Avoid_: Audit log, write-ahead log, journal
 A durable cryptographic signature, made by a Runner with signing turned on, attesting that a Provenance Log chain ended in a specific hash at a given sequence position and time.
 _Avoid_: Checkpoint, seal, notarization
 
+**Provenance Export**:
+A signed file holding the Provenance Log entries of one Context or Task, verifiable offline with only the Runner's public key.
+_Avoid_: Bundle, audit report, evidence package
+
 **Provenance Graph**:
 The graph of observed runtime facts and causal edges projected from the Provenance Log as the runtime's read model; all reads traverse edges rather than parsing identifier strings.
 _Avoid_: Event log, audit table, database

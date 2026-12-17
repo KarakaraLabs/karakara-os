@@ -181,6 +181,15 @@ karak provenance verify \
 - **Scope flags:** omit chain flags to verify every chain, or pass `--chain <chain_id>`, `--context <context_id>`, or `--lifecycle`. Pass `--json` for machine-readable output: `mode`, `valid`, `result` and `chains`.
 - **Non-failing reports:** missing offloaded blobs (`body unavailable`), pending graph projections, `event_id`s shared by distinct events, and the count of entries after the last Signed Head (not protected by a signature yet) are reported without failing verification.
 
+### Provenance Exports
+
+`karak provenance export` downloads a signed file for one Context or Task, and `karak provenance verify-export` checks it offline. See [`provenance-export.md`](provenance-export.md).
+
+```bash
+karak provenance export --context my-context-id --output export.jsonl
+karak provenance verify-export export.jsonl --public-key "$KEY"
+```
+
 ## Skills
 
 ```bash

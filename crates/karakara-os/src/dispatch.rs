@@ -311,6 +311,22 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
                 key_file,
                 json,
             } => commands::provenance::public_key(&state_dir, key_file.as_deref(), json),
+            ProvenanceCommands::Export {
+                context,
+                task,
+                output,
+                url,
+                runner_token,
+            } => {
+                let token = resolve_runner_token(runner_token.as_deref())?;
+                commands::provenance::export(&url, &context, task.as_deref(), &output, token)
+            }
+            ProvenanceCommands::VerifyExport {
+                file,
+                public_keys,
+                public_key_files,
+                json,
+            } => commands::provenance::verify_export(&file, &public_keys, &public_key_files, json),
             ProvenanceCommands::Verify {
                 provenance_db,
                 surreal_endpoint,

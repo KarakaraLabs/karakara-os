@@ -134,6 +134,20 @@ pub enum ProvenanceError {
         path: PathBuf,
         source: std::io::Error,
     },
+    /// A Provenance Export is signed, so a Runner without a signer cannot make one.
+    #[error("provenance export needs signing: start the Runner with --provenance-signing")]
+    ExportNeedsSigning,
+    #[error("encode provenance export line")]
+    ExportEncode(#[source] serde_json::Error),
+    /// The log holds nothing for the Context or Task to export.
+    #[error("no provenance log entries for context {context_id}{}", task_id.as_ref().map(|id| format!(", task {id}")).unwrap_or_default())]
+    ExportScopeNotFound {
+        context_id: String,
+        task_id: Option<String>,
+    },
+    /// The stored log failed verification, so it is not exported under a fresh signature.
+    #[error("provenance export refused: chain {chain_id} failed verification: {reason}")]
+    ExportLogInvalid { chain_id: String, reason: String },
     /// A Signed Head's signature does not match its content and key.
     #[error("invalid signature on head {chain_id}#{seq}: {reason}")]
     InvalidHeadSignature {

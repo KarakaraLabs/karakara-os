@@ -103,6 +103,7 @@ pub struct ApiState {
     pub mermaid: Option<Arc<dyn MermaidService>>,
     pub context_metrics: Option<Arc<dyn ContextMetricsService>>,
     pub provenance_ops: Option<Arc<dyn ProvenanceOpsService>>,
+    pub provenance_export: Option<Arc<dyn crate::ProvenanceExportService>>,
     pub planning: Option<Arc<dyn PlanningService>>,
     pub episode: Option<Arc<dyn EpisodeService>>,
     pub observation: Option<Arc<dyn crate::ObservationService>>,
@@ -303,6 +304,7 @@ pub struct ApiServerConfig {
     pub mermaid: Option<Arc<dyn MermaidService>>,
     pub context_metrics: Option<Arc<dyn ContextMetricsService>>,
     pub provenance_ops: Option<Arc<dyn ProvenanceOpsService>>,
+    pub provenance_export: Option<Arc<dyn crate::ProvenanceExportService>>,
     pub planning: Option<Arc<dyn PlanningService>>,
     pub episode: Option<Arc<dyn EpisodeService>>,
     pub observation: Option<Arc<dyn crate::ObservationService>>,
@@ -343,6 +345,7 @@ impl ApiServerConfig {
             mermaid: None,
             context_metrics: None,
             provenance_ops: None,
+            provenance_export: None,
             planning: None,
             episode: None,
             observation: None,
@@ -409,6 +412,7 @@ pub fn api_router_with_services_and_deploy(
         mermaid,
         context_metrics,
         provenance_ops,
+        provenance_export,
         planning,
         observation,
         episode,
@@ -527,6 +531,7 @@ pub fn api_router_with_services_and_deploy(
         .routes(utoipa_axum::routes!(handlers::post_deploy))
         .routes(utoipa_axum::routes!(handlers::post_undeploy))
         .routes(utoipa_axum::routes!(handlers::get_deployments))
+        .routes(utoipa_axum::routes!(handlers::get_provenance_export))
         .routes(utoipa_axum::routes!(eval_handlers::post_eval_session))
         .routes(utoipa_axum::routes!(handlers::post_migrate))
         .routes(utoipa_axum::routes!(cluster_agents::get_cluster_agents))
@@ -645,6 +650,7 @@ pub fn api_router_with_services_and_deploy(
         mermaid,
         context_metrics,
         provenance_ops,
+        provenance_export,
         planning,
         observation,
         episode,

@@ -76,6 +76,7 @@ pub mod ops_types;
 pub(crate) mod payload_id;
 pub(crate) mod payload_record;
 pub(crate) mod payload_storage;
+pub mod prov_export;
 pub mod prov_log;
 pub mod prov_log_verify;
 pub(crate) mod prov_write_semantics;
@@ -171,6 +172,11 @@ pub use observation::{
     observation_version_from_bundle, observation_version_from_hasher,
     observation_version_from_loaded, observation_version_page, observation_version_transcript,
     sort_transcript_items, task_ids_for_context, task_ids_for_scope, transcript_delta_rows,
+};
+pub use prov_export::{
+    ExportedGateDecision, ExportedRevision, ExportedToolDigest, PROV_EXPORT_FORMAT,
+    PROV_EXPORT_SIGNATURE_VERSION_TAG, ProvExportFailure, ProvExportReport, ProvExportScope,
+    verify_export,
 };
 pub use prov_log::{
     CONTEXT_CHAIN_PREFIX, EncodedLogEvent, EntryHash, EventHash, GENESIS_PREV_HASH,

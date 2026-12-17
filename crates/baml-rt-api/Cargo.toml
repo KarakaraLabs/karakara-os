@@ -34,6 +34,7 @@ baml-tools-slack = { path = "../tools/slack", optional = true }
 baml-tools-system = { path = "../tools/system" }
 serde = { workspace = true }
 serde_json = { workspace = true }
+thiserror = { workspace = true }
 jsonschema = { workspace = true }
 tokio = { workspace = true }
 async-stream = { workspace = true }

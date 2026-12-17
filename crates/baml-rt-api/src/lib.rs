@@ -29,6 +29,7 @@ mod observation;
 mod openapi;
 mod otel_middleware;
 mod planning;
+mod provenance_export;
 mod provenance_ops;
 mod repository_publish;
 mod router;
@@ -79,6 +80,10 @@ pub use planning::{
     CitationDetail, ContextPlanningResponse, DEFAULT_PLANNING_HISTORY_LIMIT, DriftedCallDetail,
     GateEventDetail, PlanningError, PlanningScopeRequest, PlanningService, PlanningStepSummary,
     TaskGateSummary, TaskPlanDriftSummary, TaskPlanningSnapshot, summarize_plan_steps,
+};
+pub use provenance_export::{
+    PROVENANCE_EXPORT_CONTENT_TYPE, ProvenanceExportError, ProvenanceExportQueryParams,
+    ProvenanceExportService,
 };
 pub use provenance_ops::{ProvenanceOpsError, ProvenanceOpsService};
 pub use router::{
