@@ -152,21 +152,9 @@ class AgentCardDto {
   @@dynamic
 }
 
-enum HistoryContextSessionOp {
-  SearchRead
-  PageRead
-}
+type HistoryContextSessionOp = "SearchRead" | "PageRead"
 
-enum HistoryContextStatus {
-  Done
-    @alias("done")
-  Streaming
-    @alias("streaming")
-  Suspended
-    @alias("suspended")
-  Error
-    @alias("error")
-}
+type HistoryContextStatus = "done" | "streaming" | "suspended" | "error"
 
 class HistoryContextV1 {
   hop int
@@ -200,19 +188,9 @@ class DiscoverAgentsSendInput {
   @@dynamic
 }
 
-enum SessionReadMode {
-  RetrieveRef
-    @alias("retrieve_ref")
-}
+type SessionReadMode = "retrieve_ref"
 
-enum ProvenanceReadProjectionDto {
-  Identity
-    @alias("identity")
-  Summary
-    @alias("summary")
-  Detail
-    @alias("detail")
-}
+type ProvenanceReadProjectionDto = "identity" | "summary" | "detail"
 
 class ProvenanceArchiveSummaryDto {
   archiveRef string
@@ -543,7 +521,6 @@ selected_agent: {{ selected_agent }}
 Return exactly one JSON object of type `SystemExtrospectionAbortStep | SystemExtrospectionFinishStep | SystemExtrospectionPageReadStep | SystemExtrospectionSearchReadStep | SystemExtrospectionSendStep`.
 
 Use `op` as the discriminator: "Abort" | "Finish" | "PageRead" | "SearchRead" | "Send".
-SystemExtrospectionSendStep Send: set `input.read.mode` to exactly one JSON string token: "RetrieveRef" — never an object or sentence.
 Do not add text before or after the JSON object.
 
 Phase policy:

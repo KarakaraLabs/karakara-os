@@ -129,16 +129,7 @@ class ReadOnlyFinishStep {
   reply StructuredReply @description("User-visible answer grounded in the archived tool results read in this session.")
 }
 // Domain types generated from the canonical tool schema graph
-enum MathOperation {
-  Variant0
-    @alias("+")
-  Variant1
-    @alias("-")
-  Variant2
-    @alias("*")
-  Variant3
-    @alias("/")
-}
+type MathOperation = "+" | "-" | "*" | "/"
 
 class Expression {
   left int @description("Left-hand integer operand.")
@@ -168,21 +159,9 @@ class ToolDiscoveryRecordDto {
   @@dynamic
 }
 
-enum HistoryContextSessionOp {
-  SearchRead
-  PageRead
-}
+type HistoryContextSessionOp = "SearchRead" | "PageRead"
 
-enum HistoryContextStatus {
-  Done
-    @alias("done")
-  Streaming
-    @alias("streaming")
-  Suspended
-    @alias("suspended")
-  Error
-    @alias("error")
-}
+type HistoryContextStatus = "done" | "streaming" | "suspended" | "error"
 
 class HistoryContextV1 {
   hop int

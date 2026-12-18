@@ -129,12 +129,7 @@ class ReadOnlyFinishStep {
   reply StructuredReply @description("User-visible answer grounded in the archived tool results read in this session.")
 }
 // Domain types generated from the canonical tool schema graph
-enum CallbackContinuationMode {
-  Detached
-    @alias("detached")
-  ResumeCurrentTask
-    @alias("resume_current_task")
-}
+type CallbackContinuationMode = "detached" | "resume_current_task"
 
 class CallbackScheduleInput {
   afterMs int @description("Delay before the callback event is emitted, in milliseconds.")
@@ -189,21 +184,9 @@ class ToolDiscoveryRecordDto {
   @@dynamic
 }
 
-enum HistoryContextSessionOp {
-  SearchRead
-  PageRead
-}
+type HistoryContextSessionOp = "SearchRead" | "PageRead"
 
-enum HistoryContextStatus {
-  Done
-    @alias("done")
-  Streaming
-    @alias("streaming")
-  Suspended
-    @alias("suspended")
-  Error
-    @alias("error")
-}
+type HistoryContextStatus = "done" | "streaming" | "suspended" | "error"
 
 class HistoryContextV1 {
   hop int

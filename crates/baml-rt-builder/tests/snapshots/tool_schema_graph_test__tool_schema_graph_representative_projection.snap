@@ -1,6 +1,5 @@
 ---
 source: crates/baml-rt-builder/tests/tool_schema_graph_test.rs
-assertion_line: 92
 expression: "format!(\"== graph projection ==\\n{}\\n== rendered BAML ==\\n{}\",\nproject_graph(&graph), rendered.trim_end())"
 ---
 == graph projection ==
@@ -61,12 +60,7 @@ class Address {
   @@dynamic
 }
 
-enum RequestKind {
-  Create
-    @alias("create")
-  Update
-    @alias("update")
-}
+type RequestKind = "create" | "update"
 
 class NestedRequest {
   address Address

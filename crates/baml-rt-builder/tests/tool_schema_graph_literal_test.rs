@@ -110,8 +110,7 @@ fn root_const_unions_accept_non_string_literals() {
 
     let baml = render_tool_schema_baml(&graph).expect("render root const unions");
     for fragment in [
-        "enum Numbers",
-        "@alias(\"1\")",
+        "type Numbers = 1 | 2",
         "type Flags = true | false",
         "type Mixed = \"a\" | 1",
     ] {

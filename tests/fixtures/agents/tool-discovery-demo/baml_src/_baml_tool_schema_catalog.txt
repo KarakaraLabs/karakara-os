@@ -65,11 +65,9 @@ type DiscoverToolsSendInput = {
 
 type Expression = {
   left: int @description("Left-hand integer operand.")
-  operation: MathOperation @description("Arithmetic operation to apply.")
+  operation: ("+" | "-" | "*" | "/") @description("Arithmetic operation to apply.")
   right: int @description("Right-hand integer operand. Must not be 0 when operation is Divide.")
 }
-
-type MathOperation = "Variant0" | "Variant1" | "Variant2" | "Variant3"
 
 type ReadOnlyFinishStep = {
   op: "ReadOnlyFinish"

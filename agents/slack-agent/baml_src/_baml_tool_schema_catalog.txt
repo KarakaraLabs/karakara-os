@@ -104,9 +104,9 @@ type GetConversationHistoryInput = {
   oldest?: string @description("Return messages after this timestamp (Slack format: '1609459200.000001').")
   latest?: string @description("Return messages before this timestamp (Slack format: '1609459200.000001').")
   inclusive?: bool @description("Include messages exactly at oldest/latest boundaries.")
-  order?: SlackHistoryOrder @description("Sort order: JSON string `latest_first` or `oldest_first` (snake_case). `LatestFirst` / `OldestFirst` also accepted.")
-  resolve_users?: SlackUserResolutionMode @description("User enrichment: prefer snake_case `none` or `resolve_users`; PascalCase `None` / `ResolveUsers` also accepted.")
-  auth?: SlackAuthPreference @description("Token: prefer snake_case `auto`, `bot`, or `user`; PascalCase also accepted.")
+  order?: ("latest_first" | "oldest_first") @description("Sort order: JSON string `latest_first` or `oldest_first` (snake_case). `LatestFirst` / `OldestFirst` also accepted.")
+  resolve_users?: ("none" | "resolve_users") @description("User enrichment: prefer snake_case `none` or `resolve_users`; PascalCase `None` / `ResolveUsers` also accepted.")
+  auth?: ("auto" | "bot" | "user") @description("Token: prefer snake_case `auto`, `bot`, or `user`; PascalCase also accepted.")
 }
 
 type GetThreadRepliesInput = {
@@ -117,9 +117,9 @@ type GetThreadRepliesInput = {
   oldest?: string @description("Return replies after this timestamp (Slack format: '1609459200.000001').")
   latest?: string @description("Return replies before this timestamp (Slack format: '1609459200.000001').")
   inclusive?: bool @description("Include messages exactly at oldest/latest boundaries.")
-  order?: SlackHistoryOrder @description("Sort order: JSON string `latest_first` or `oldest_first` (snake_case). `LatestFirst` / `OldestFirst` also accepted.")
-  resolve_users?: SlackUserResolutionMode @description("User enrichment: `none` or `resolve_users` (snake_case). Prefer snake_case; PascalCase (`None`, `ResolveUsers`) is tolerated.")
-  auth?: SlackAuthPreference @description("Token: `auto`, `bot`, or `user` (snake_case). PascalCase also accepted.")
+  order?: ("latest_first" | "oldest_first") @description("Sort order: JSON string `latest_first` or `oldest_first` (snake_case). `LatestFirst` / `OldestFirst` also accepted.")
+  resolve_users?: ("none" | "resolve_users") @description("User enrichment: `none` or `resolve_users` (snake_case). Prefer snake_case; PascalCase (`None`, `ResolveUsers`) is tolerated.")
+  auth?: ("auto" | "bot" | "user") @description("Token: `auto`, `bot`, or `user` (snake_case). PascalCase also accepted.")
 }
 
 type InternalA2aOpenInput = {
@@ -135,12 +135,12 @@ type InternalA2aTarget = {
 }
 
 type ListConversationsInput = {
-  kinds: SlackConversationKind[] @description("Conversation types to include. Pass empty list to include all types.")
+  kinds: ("public_channel" | "private_channel" | "im" | "mpim")[] @description("Conversation types to include. Pass empty list to include all types.")
   cursor?: string @description("Pagination cursor from a previous response's next_cursor.")
   limit?: int @description("Max conversations to return (1\\u{2013}1000, default 100).")
   exclude_archived?: bool @description("Exclude archived conversations (default true).")
   include_num_members?: bool @description("Include member count in results.")
-  auth?: SlackAuthPreference @description("Token: `auto`, `bot`, or `user` (snake_case). PascalCase also accepted.")
+  auth?: ("auto" | "bot" | "user") @description("Token: `auto`, `bot`, or `user` (snake_case). PascalCase also accepted.")
 }
 
 type OpaqueJson = {
@@ -158,32 +158,20 @@ type ReplyPart = (TextPart | DataPart)
 
 type ResolveUsersInput = {
   user_ids: string[] @description("List of Slack user IDs to resolve (e.g. ['U01234ABCDE']).")
-  auth?: SlackAuthPreference @description("Token: `auto`, `bot`, or `user` (snake_case). PascalCase also accepted.")
+  auth?: ("auto" | "bot" | "user") @description("Token: `auto`, `bot`, or `user` (snake_case). PascalCase also accepted.")
 }
 
 type SearchMessagesInput = {
   query: string @description("Search query. Supports modifiers: in:#channel, from:@user, before:YYYY-MM-DD, after:YYYY-MM-DD. Example: 'deploy in:#eng-releases after:2026-01-01'.")
   count?: int @description("Results per page (1\\u{2013}100, default 20).")
   page?: int @description("Page number (1-based).")
-  sort?: SlackSearchSort @description("`score` or `timestamp` (snake_case). `Score` / `Timestamp` also accepted.")
-  direction?: SlackSearchDirection @description("`asc` or `desc` (snake_case). `Asc` / `Desc` also accepted.")
-  resolve_users?: SlackUserResolutionMode @description("`none` or `resolve_users` (snake_case). PascalCase also accepted.")
-  auth?: SlackAuthPreference @description("Token preference \\u{2014} most orgs require User for search.")
+  sort?: ("score" | "timestamp") @description("`score` or `timestamp` (snake_case). `Score` / `Timestamp` also accepted.")
+  direction?: ("asc" | "desc") @description("`asc` or `desc` (snake_case). `Asc` / `Desc` also accepted.")
+  resolve_users?: ("none" | "resolve_users") @description("`none` or `resolve_users` (snake_case). PascalCase also accepted.")
+  auth?: ("auto" | "bot" | "user") @description("Token preference \\u{2014} most orgs require User for search.")
 }
 
-type SlackAuthPreference = "Auto" | "Bot" | "User"
-
-type SlackConversationKind = "PublicChannel" | "PrivateChannel" | "Im" | "Mpim"
-
-type SlackHistoryOrder = "LatestFirst" | "OldestFirst"
-
 type SlackInput = (GetThreadRepliesInput | GetConversationHistoryInput | SearchMessagesInput | ResolveUsersInput | ListConversationsInput)
-
-type SlackSearchDirection = "Asc" | "Desc"
-
-type SlackSearchSort = "Score" | "Timestamp"
-
-type SlackUserResolutionMode = "None" | "ResolveUsers"
 
 type StructuredReply = {
   parts: (TextPart | DataPart)[] @description("Ordered user-visible or machine-readable parts. A reply may contain TextPart (type \"text\"), DataPart (type \"data\", media_type ApplicationJson) with a JSON string, or both. Set media_type TextMarkdown on TextPart for rich answers.")

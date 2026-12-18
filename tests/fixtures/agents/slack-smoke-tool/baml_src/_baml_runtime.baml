@@ -129,28 +129,11 @@ class ReadOnlyFinishStep {
   reply StructuredReply @description("User-visible answer grounded in the archived tool results read in this session.")
 }
 // Domain types generated from the canonical tool schema graph
-enum SlackHistoryOrder {
-  LatestFirst
-    @alias("latest_first")
-  OldestFirst
-    @alias("oldest_first")
-}
+type SlackHistoryOrder = "latest_first" | "oldest_first"
 
-enum SlackUserResolutionMode {
-  None
-    @alias("none")
-  ResolveUsers
-    @alias("resolve_users")
-}
+type SlackUserResolutionMode = "none" | "resolve_users"
 
-enum SlackAuthPreference {
-  Auto
-    @alias("auto")
-  Bot
-    @alias("bot")
-  User
-    @alias("user")
-}
+type SlackAuthPreference = "auto" | "bot" | "user"
 
 class GetThreadRepliesInput {
   channel_id string @description("Slack channel ID containing the thread \u{2014} obtain from ListConversations.")
@@ -177,19 +160,9 @@ class GetConversationHistoryInput {
   auth (SlackAuthPreference | null)? @description("Token: prefer snake_case `auto`, `bot`, or `user`; PascalCase also accepted.")
 }
 
-enum SlackSearchSort {
-  Score
-    @alias("score")
-  Timestamp
-    @alias("timestamp")
-}
+type SlackSearchSort = "score" | "timestamp"
 
-enum SlackSearchDirection {
-  Asc
-    @alias("asc")
-  Desc
-    @alias("desc")
-}
+type SlackSearchDirection = "asc" | "desc"
 
 class SearchMessagesInput {
   query string @description("Search query. Supports modifiers: in:#channel, from:@user, before:YYYY-MM-DD, after:YYYY-MM-DD. Example: \'deploy in:#eng-releases after:2026-01-01\'.")
@@ -206,16 +179,7 @@ class ResolveUsersInput {
   auth (SlackAuthPreference | null)? @description("Token: `auto`, `bot`, or `user` (snake_case). PascalCase also accepted.")
 }
 
-enum SlackConversationKind {
-  PublicChannel
-    @alias("public_channel")
-  PrivateChannel
-    @alias("private_channel")
-  Im
-    @alias("im")
-  Mpim
-    @alias("mpim")
-}
+type SlackConversationKind = "public_channel" | "private_channel" | "im" | "mpim"
 
 class ListConversationsInput {
   kinds SlackConversationKind[] @description("Conversation types to include. Pass empty list to include all types.")
@@ -262,18 +226,7 @@ class SlackUserSummary {
   @@dynamic
 }
 
-enum SlackSourceKind {
-  Conversation
-    @alias("conversation")
-  Message
-    @alias("message")
-  ThreadReply
-    @alias("thread_reply")
-  SearchMatch
-    @alias("search_match")
-  User
-    @alias("user")
-}
+type SlackSourceKind = "conversation" | "message" | "thread_reply" | "search_match" | "user"
 
 class SlackSource {
   kind SlackSourceKind

@@ -129,16 +129,7 @@ class ReadOnlyFinishStep {
   reply StructuredReply @description("User-visible answer grounded in the archived tool results read in this session.")
 }
 // Domain types generated from the canonical tool schema graph
-enum MathOperation {
-  Variant0
-    @alias("+")
-  Variant1
-    @alias("-")
-  Variant2
-    @alias("*")
-  Variant3
-    @alias("/")
-}
+type MathOperation = "+" | "-" | "*" | "/"
 
 class Expression {
   left int @description("Left-hand integer operand.")
@@ -248,7 +239,7 @@ Evaluate this calculation: {{ user_message }}
 Return exactly one JSON object of type `ArchivePageReadStep | ArchiveSearchReadStep | ReadOnlyFinishStep | SupportCalculateSendStep`.
 
 Use `op` as the discriminator: "PageRead" | "ReadOnlyFinish" | "SearchRead" | "Send".
-SupportCalculateSendStep Send: set `input.expression.operation` to exactly one JSON string token: "Variant0" | "Variant1" | "Variant2" | "Variant3" — never an object or sentence.
+SupportCalculateSendStep Send: set `input.expression.operation` to exactly one JSON string token: "*" | "+" | "-" | "/" — never an object or sentence.
 Do not add text before or after the JSON object.
 
 Phase policy:
@@ -293,7 +284,7 @@ Evaluate this calculation: {{ user_message }}
 Return exactly one JSON object of type `SupportCalculateAbortStep | SupportCalculateFinishStep | SupportCalculatePageReadStep | SupportCalculateSearchReadStep | SupportCalculateSendStep`.
 
 Use `op` as the discriminator: "Abort" | "Finish" | "PageRead" | "SearchRead" | "Send".
-SupportCalculateSendStep Send: set `input.expression.operation` to exactly one JSON string token: "Variant0" | "Variant1" | "Variant2" | "Variant3" — never an object or sentence.
+SupportCalculateSendStep Send: set `input.expression.operation` to exactly one JSON string token: "*" | "+" | "-" | "/" — never an object or sentence.
 Do not add text before or after the JSON object.
 
 Phase policy:

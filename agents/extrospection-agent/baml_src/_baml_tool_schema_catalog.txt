@@ -97,13 +97,11 @@ type ReplyMediaType = "TextPlain" | "TextMarkdown" | "ApplicationJson" | "TextCs
 type ReplyPart = (TextPart | DataPart)
 
 type SessionReadEnvelope = {
-  mode?: SessionReadMode
+  mode?: "retrieve_ref"
   refId: string
   projection?: string
   budgetHint?: int
 }
-
-type SessionReadMode = "RetrieveRef"
 
 type StructuredReply = {
   parts: (TextPart | DataPart)[] @description("Ordered user-visible or machine-readable parts. A reply may contain TextPart (type \"text\"), DataPart (type \"data\", media_type ApplicationJson) with a JSON string, or both. Set media_type TextMarkdown on TextPart for rich answers.")
