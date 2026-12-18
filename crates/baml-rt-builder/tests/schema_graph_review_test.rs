@@ -457,7 +457,7 @@ fn named_definitions_prefer_a_valid_schema_title() {
     );
     let rendered = render_tool_schema_baml(&graph).expect("render titled definition");
     assert!(
-        rendered.contains("enum Widget"),
+        rendered.contains("type Widget = \"ok\""),
         "rendered BAML:\n{rendered}"
     );
 }

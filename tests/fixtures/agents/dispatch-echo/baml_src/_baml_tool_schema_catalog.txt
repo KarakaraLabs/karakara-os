@@ -51,14 +51,12 @@ type CallbackCancelInput = {
   op: "cancel"
 }
 
-type CallbackContinuationMode = "Detached" | "ResumeCurrentTask"
-
 type CallbackScheduleInput = {
   afterMs: int @description("Delay before the callback event is emitted, in milliseconds.")
   sourceKey: string @description("Stable event source key for subscription matching, for example `coordinator-agent:follow-up`.")
   payload: OpaqueJson @description("Opaque JSON payload delivered back through onDispatch.")
   dedupeKey?: string @description("Optional idempotency key scoped to the sourceKey. A pending callback with the same sourceKey + dedupeKey is reused instead of creating another row.")
-  continuation?: CallbackContinuationMode @description("Optional continuation policy. Omit it for a detached callback. Use `resume_current_task` to re-enter the current task later in the same context after the current turn has quiesced.")
+  continuation?: ("detached" | "resume_current_task") @description("Optional continuation policy. Omit it for a detached callback. Use `resume_current_task` to re-enter the current task later in the same context after the current turn has quiesced.")
   op: "schedule"
 }
 

@@ -152,21 +152,9 @@ class AgentCardDto {
   @@dynamic
 }
 
-enum HistoryContextSessionOp {
-  SearchRead
-  PageRead
-}
+type HistoryContextSessionOp = "SearchRead" | "PageRead"
 
-enum HistoryContextStatus {
-  Done
-    @alias("done")
-  Streaming
-    @alias("streaming")
-  Suspended
-    @alias("suspended")
-  Error
-    @alias("error")
-}
+type HistoryContextStatus = "done" | "streaming" | "suspended" | "error"
 
 class HistoryContextV1 {
   hop int
@@ -251,17 +239,7 @@ class ConversationChunk {
   @@dynamic
 }
 
-enum InternalA2aCompletion {
-  DONE
-  COMPLETED
-  FAILED
-  CANCELED
-  REJECTED
-  INPUTREQUIRED
-    @alias("INPUT_REQUIRED")
-  AUTHREQUIRED
-    @alias("AUTH_REQUIRED")
-}
+type InternalA2aCompletion = "DONE" | "COMPLETED" | "FAILED" | "CANCELED" | "REJECTED" | "INPUT_REQUIRED" | "AUTH_REQUIRED"
 
 class InternalA2aNextOutput {
   chunks ConversationChunk[]

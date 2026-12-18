@@ -152,21 +152,9 @@ class AgentCardDto {
   @@dynamic
 }
 
-enum HistoryContextSessionOp {
-  SearchRead
-  PageRead
-}
+type HistoryContextSessionOp = "SearchRead" | "PageRead"
 
-enum HistoryContextStatus {
-  Done
-    @alias("done")
-  Streaming
-    @alias("streaming")
-  Suspended
-    @alias("suspended")
-  Error
-    @alias("error")
-}
+type HistoryContextStatus = "done" | "streaming" | "suspended" | "error"
 
 class HistoryContextV1 {
   hop int
@@ -251,17 +239,7 @@ class ConversationChunk {
   @@dynamic
 }
 
-enum InternalA2aCompletion {
-  DONE
-  COMPLETED
-  FAILED
-  CANCELED
-  REJECTED
-  INPUTREQUIRED
-    @alias("INPUT_REQUIRED")
-  AUTHREQUIRED
-    @alias("AUTH_REQUIRED")
-}
+type InternalA2aCompletion = "DONE" | "COMPLETED" | "FAILED" | "CANCELED" | "REJECTED" | "INPUT_REQUIRED" | "AUTH_REQUIRED"
 
 class InternalA2aNextOutput {
   chunks ConversationChunk[]
@@ -285,28 +263,11 @@ class InternalA2aSendInput {
   @@dynamic
 }
 
-enum SlackHistoryOrder {
-  LatestFirst
-    @alias("latest_first")
-  OldestFirst
-    @alias("oldest_first")
-}
+type SlackHistoryOrder = "latest_first" | "oldest_first"
 
-enum SlackUserResolutionMode {
-  None
-    @alias("none")
-  ResolveUsers
-    @alias("resolve_users")
-}
+type SlackUserResolutionMode = "none" | "resolve_users"
 
-enum SlackAuthPreference {
-  Auto
-    @alias("auto")
-  Bot
-    @alias("bot")
-  User
-    @alias("user")
-}
+type SlackAuthPreference = "auto" | "bot" | "user"
 
 class GetThreadRepliesInput {
   channel_id string @description("Slack channel ID containing the thread \u{2014} obtain from ListConversations.")
@@ -333,19 +294,9 @@ class GetConversationHistoryInput {
   auth (SlackAuthPreference | null)? @description("Token: prefer snake_case `auto`, `bot`, or `user`; PascalCase also accepted.")
 }
 
-enum SlackSearchSort {
-  Score
-    @alias("score")
-  Timestamp
-    @alias("timestamp")
-}
+type SlackSearchSort = "score" | "timestamp"
 
-enum SlackSearchDirection {
-  Asc
-    @alias("asc")
-  Desc
-    @alias("desc")
-}
+type SlackSearchDirection = "asc" | "desc"
 
 class SearchMessagesInput {
   query string @description("Search query. Supports modifiers: in:#channel, from:@user, before:YYYY-MM-DD, after:YYYY-MM-DD. Example: \'deploy in:#eng-releases after:2026-01-01\'.")
@@ -362,16 +313,7 @@ class ResolveUsersInput {
   auth (SlackAuthPreference | null)? @description("Token: `auto`, `bot`, or `user` (snake_case). PascalCase also accepted.")
 }
 
-enum SlackConversationKind {
-  PublicChannel
-    @alias("public_channel")
-  PrivateChannel
-    @alias("private_channel")
-  Im
-    @alias("im")
-  Mpim
-    @alias("mpim")
-}
+type SlackConversationKind = "public_channel" | "private_channel" | "im" | "mpim"
 
 class ListConversationsInput {
   kinds SlackConversationKind[] @description("Conversation types to include. Pass empty list to include all types.")
@@ -418,18 +360,7 @@ class SlackUserSummary {
   @@dynamic
 }
 
-enum SlackSourceKind {
-  Conversation
-    @alias("conversation")
-  Message
-    @alias("message")
-  ThreadReply
-    @alias("thread_reply")
-  SearchMatch
-    @alias("search_match")
-  User
-    @alias("user")
-}
+type SlackSourceKind = "conversation" | "message" | "thread_reply" | "search_match" | "user"
 
 class SlackSource {
   kind SlackSourceKind
@@ -762,12 +693,12 @@ When this retrieve step is complete without further tool work, return ReadOnlyRe
 Return exactly one JSON object of type `SupportSlackAbortStep | SupportSlackFinishStep | SupportSlackPageReadStep | SupportSlackSearchReadStep | SupportSlackSendStep`.
 
 Use `op` as the discriminator: "Abort" | "Finish" | "PageRead" | "SearchRead" | "Send".
-SupportSlackSendStep Send: set `input.auth` to exactly one JSON string token: "Auto" | "Bot" | "User" — never an object or sentence.
-SupportSlackSendStep Send: set `input.direction` to exactly one JSON string token: "Asc" | "Desc" — never an object or sentence.
-SupportSlackSendStep Send: set `input.kinds` to exactly one JSON string token: "Im" | "Mpim" | "PrivateChannel" | "PublicChannel" — never an object or sentence.
-SupportSlackSendStep Send: set `input.order` to exactly one JSON string token: "LatestFirst" | "OldestFirst" — never an object or sentence.
-SupportSlackSendStep Send: set `input.resolve_users` to exactly one JSON string token: "None" | "ResolveUsers" — never an object or sentence.
-SupportSlackSendStep Send: set `input.sort` to exactly one JSON string token: "Score" | "Timestamp" — never an object or sentence.
+SupportSlackSendStep Send: set `input.auth` to exactly one JSON string token: "auto" | "bot" | "user" — never an object or sentence.
+SupportSlackSendStep Send: set `input.direction` to exactly one JSON string token: "asc" | "desc" — never an object or sentence.
+SupportSlackSendStep Send: set `input.kinds` to exactly one JSON string token: "im" | "mpim" | "private_channel" | "public_channel" — never an object or sentence.
+SupportSlackSendStep Send: set `input.order` to exactly one JSON string token: "latest_first" | "oldest_first" — never an object or sentence.
+SupportSlackSendStep Send: set `input.resolve_users` to exactly one JSON string token: "none" | "resolve_users" — never an object or sentence.
+SupportSlackSendStep Send: set `input.sort` to exactly one JSON string token: "score" | "timestamp" — never an object or sentence.
 Do not add text before or after the JSON object.
 
 Phase policy:

@@ -45,7 +45,7 @@ pub(crate) struct TaggedVariantShape {
 pub(crate) struct SendEnumScalarHint {
     pub send_step_type: String,
     pub json_path: String,
-    pub enum_type: String,
+    pub enum_type: Option<String>,
     pub values: Vec<String>,
 }
 
@@ -541,25 +541,12 @@ fn collect_enum_scalar_hints_for_type(ty: &TypeNonStreaming, ctx: &mut SendEnumW
             let Some((_, enum_details)) = ctx.ir.enums.get(name) else {
                 return;
             };
-            let mut values: Vec<String> = enum_details
+            let values: Vec<String> = enum_details
                 .values
                 .iter()
                 .map(|value| format!("{value:?}"))
                 .collect();
-            values.sort();
-            values.dedup();
-            if values.is_empty() {
-                return;
-            }
-            let key = (ctx.send_step_type.to_string(), ctx.path.to_string());
-            if ctx.seen.insert(key) {
-                ctx.out.push(SendEnumScalarHint {
-                    send_step_type: ctx.send_step_type.to_string(),
-                    json_path: ctx.path.to_string(),
-                    enum_type: name.clone(),
-                    values,
-                });
-            }
+            push_send_enum_scalar_hint(ctx, Some(name.clone()), values);
         }
         TypeNonStreaming::Class { name, .. } => {
             if !ctx.seen_classes.insert(name.clone()) {
@@ -585,6 +572,10 @@ fn collect_enum_scalar_hints_for_type(ty: &TypeNonStreaming, ctx: &mut SendEnumW
             ctx.seen_aliases.remove(name);
         }
         TypeNonStreaming::Union(union, _) => {
+            if let Some(values) = string_literal_union_values(ty) {
+                push_send_enum_scalar_hint(ctx, None, values);
+                return;
+            }
             let variant_types: Vec<&TypeNonStreaming> = match union.view() {
                 UnionTypeViewGeneric::Null => return,
                 UnionTypeViewGeneric::Optional(inner) => vec![inner],
@@ -607,6 +598,52 @@ fn collect_enum_scalar_hints_for_type(ty: &TypeNonStreaming, ctx: &mut SendEnumW
         | TypeNonStreaming::Arrow(..)
         | TypeNonStreaming::Top(..) => {}
     }
+}
+
+fn push_send_enum_scalar_hint(
+    ctx: &mut SendEnumWalkCtx<'_>,
+    enum_type: Option<String>,
+    mut values: Vec<String>,
+) {
+    values.sort();
+    values.dedup();
+    if values.is_empty() {
+        return;
+    }
+    let key = (ctx.send_step_type.to_string(), ctx.path.to_string());
+    if ctx.seen.insert(key) {
+        ctx.out.push(SendEnumScalarHint {
+            send_step_type: ctx.send_step_type.to_string(),
+            json_path: ctx.path.to_string(),
+            enum_type,
+            values,
+        });
+    }
+}
+
+/// Extract quoted JSON string literal tokens when `ty` is a homogeneous multi-variant
+/// string-literal union (e.g. `"+" | "-" | "*" | "/"` or `("latest_first" | "oldest_first")?`).
+fn string_literal_union_values(ty: &TypeNonStreaming) -> Option<Vec<String>> {
+    let TypeNonStreaming::Union(union, _) = ty else {
+        return None;
+    };
+    let variants = match union.view() {
+        UnionTypeViewGeneric::OneOf(variants) | UnionTypeViewGeneric::OneOfOptional(variants) => {
+            variants
+        }
+        UnionTypeViewGeneric::Null | UnionTypeViewGeneric::Optional(_) => return None,
+    };
+    if variants.len() < 2 {
+        return None;
+    }
+    let mut values = Vec::with_capacity(variants.len());
+    for variant in variants {
+        let TypeNonStreaming::Literal(LiteralValue::String(value), _) = variant else {
+            return None;
+        };
+        values.push(format!("{value:?}"));
+    }
+    Some(values)
 }
 
 #[cfg(test)]
@@ -708,7 +745,7 @@ mod tests {
         assert_eq!(hints.len(), 1, "hints: {hints:?}");
         assert_eq!(hints[0].send_step_type, "SupportCalculateSendStep");
         assert_eq!(hints[0].json_path, "input.expression.operation");
-        assert_eq!(hints[0].enum_type, "MathOperation");
+        assert_eq!(hints[0].enum_type.as_deref(), Some("MathOperation"));
         assert!(hints[0].values.iter().any(|v| v.contains("Add")));
     }
 
