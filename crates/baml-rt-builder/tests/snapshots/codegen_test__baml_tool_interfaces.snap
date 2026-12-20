@@ -133,16 +133,7 @@ class ReadOnlyFinishStep {
   reply StructuredReply @description("User-visible answer grounded in the archived tool results read in this session.")
 }
 // Domain types generated from the canonical tool schema graph
-enum MathOperation {
-  Variant0
-    @alias("+")
-  Variant1
-    @alias("-")
-  Variant2
-    @alias("*")
-  Variant3
-    @alias("/")
-}
+type MathOperation = "+" | "-" | "*" | "/"
 
 class Expression {
   left int @description("Left-hand integer operand.")

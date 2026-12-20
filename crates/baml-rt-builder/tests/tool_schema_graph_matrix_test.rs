@@ -80,7 +80,7 @@ fn schema_support_and_diagnostic_matrix() {
             SupportExpectation::Renders(&[
                 "items string[]",
                 "labels map<string, int>",
-                "enum MatrixRootMode",
+                "type MatrixRootMode = \"fast\" | \"slow\"",
             ]),
         ),
         (
@@ -176,7 +176,10 @@ fn schema_support_and_diagnostic_matrix() {
                 "required": ["mode"],
                 "additionalProperties": false
             }),
-            SupportExpectation::Renders(&["enum MatrixRootMode", "mode MatrixRootMode"]),
+            SupportExpectation::Renders(&[
+                "type MatrixRootMode = \"fast\" | \"slow\"",
+                "mode MatrixRootMode",
+            ]),
         ),
         (
             "integer enum with an explicit type",
@@ -186,11 +189,7 @@ fn schema_support_and_diagnostic_matrix() {
                 "required": ["level"],
                 "additionalProperties": false
             }),
-            SupportExpectation::Renders(&[
-                "enum MatrixRootLevel",
-                "level MatrixRootLevel",
-                "@alias(\"1\")",
-            ]),
+            SupportExpectation::Renders(&["type MatrixRootLevel = 1 | 2", "level MatrixRootLevel"]),
         ),
         (
             "object const is unsupported",

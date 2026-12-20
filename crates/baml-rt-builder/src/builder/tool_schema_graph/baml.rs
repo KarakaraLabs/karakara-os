@@ -5,9 +5,8 @@
 //! Render a [`ToolSchemaGraph`] into BAML tool DTO declarations.
 
 use super::{
-    AdditionalProperties, SchemaDeclaration, SchemaDeclarationKind, SchemaEnum, SchemaEnumVariant,
-    SchemaLiteral, SchemaLocation, SchemaObject, SchemaTypeRef, ToolSchemaGraph,
-    cycles::baml_emission_order,
+    AdditionalProperties, SchemaDeclaration, SchemaDeclarationKind, SchemaEnum, SchemaLiteral,
+    SchemaLocation, SchemaObject, SchemaTypeRef, ToolSchemaGraph, cycles::baml_emission_order,
 };
 use crate::builder::error::{BamlBuilderError, Result, write_line};
 
@@ -56,6 +55,12 @@ fn validate_baml_literals(graph: &ToolSchemaGraph) -> Result<()> {
                 validate_baml_type_literals(ty, &declaration.source)?;
             }
             SchemaDeclarationKind::Enum(enumeration) => {
+                if enumeration.variants.is_empty() {
+                    return Err(BamlBuilderError::InvalidArgument(format!(
+                        "unsupported empty generated BAML enum `{}` at {}",
+                        declaration.symbol, declaration.source
+                    )));
+                }
                 for variant in &enumeration.variants {
                     if !matches!(
                         &variant.wire_value,
@@ -156,42 +161,19 @@ fn render_class(
     write_line(output, "}")
 }
 
+/// Render a schema enum as a BAML literal type alias so exact JSON wire values survive
+/// prompt rendering, catalog generation, and `serialize_partial()` without synthetic
+/// variant identifiers (e.g. `Variant0`) or `@alias` drift.
 fn render_enum(output: &mut String, enum_name: &str, e: &SchemaEnum) -> Result<()> {
-    write_line(output, &format!("enum {enum_name} {{"))?;
-    for variant in &e.variants {
-        render_enum_variant(output, variant)?;
-    }
-    write_line(output, "}")
-}
-
-fn render_enum_variant(output: &mut String, variant: &SchemaEnumVariant) -> Result<()> {
-    let name = &variant.preferred_identifier;
-    let description = variant
-        .description
-        .as_deref()
-        .map(|s| format!(" @description(\"{}\")", escape_baml_string(s)))
-        .unwrap_or_default();
-    match &variant.wire_value {
-        SchemaLiteral::String(wire) => {
-            write_line(output, &format!("  {name}{description}"))?;
-            if wire != name {
-                write_line(
-                    output,
-                    &format!("    @alias(\"{}\")", escape_baml_string(wire)),
-                )?;
-            }
-        }
-        SchemaLiteral::Integer(wire) => {
-            write_line(output, &format!("  {name}{description}"))?;
-            write_line(output, &format!("    @alias(\"{wire}\")"))?;
-        }
-        // Literal enums other than strings/integers are not representable in the current BAML
-        // contract; lowering rejects them before rendering.
-        SchemaLiteral::Number(_) | SchemaLiteral::Boolean(_) | SchemaLiteral::Null => {
-            write_line(output, &format!("  {name}{description}"))?;
-        }
-    }
-    Ok(())
+    let literals: Vec<String> = e
+        .variants
+        .iter()
+        .map(|variant| render_literal(&variant.wire_value))
+        .collect();
+    write_line(
+        output,
+        &format!("type {enum_name} = {}", literals.join(" | ")),
+    )
 }
 
 /// Render a normalized graph type expression in BAML syntax.

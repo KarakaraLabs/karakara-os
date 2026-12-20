@@ -152,21 +152,9 @@ class AgentCardDto {
   @@dynamic
 }
 
-enum HistoryContextSessionOp {
-  SearchRead
-  PageRead
-}
+type HistoryContextSessionOp = "SearchRead" | "PageRead"
 
-enum HistoryContextStatus {
-  Done
-    @alias("done")
-  Streaming
-    @alias("streaming")
-  Suspended
-    @alias("suspended")
-  Error
-    @alias("error")
-}
+type HistoryContextStatus = "done" | "streaming" | "suspended" | "error"
 
 class HistoryContextV1 {
   hop int
@@ -251,17 +239,7 @@ class ConversationChunk {
   @@dynamic
 }
 
-enum InternalA2aCompletion {
-  DONE
-  COMPLETED
-  FAILED
-  CANCELED
-  REJECTED
-  INPUTREQUIRED
-    @alias("INPUT_REQUIRED")
-  AUTHREQUIRED
-    @alias("AUTH_REQUIRED")
-}
+type InternalA2aCompletion = "DONE" | "COMPLETED" | "FAILED" | "CANCELED" | "REJECTED" | "INPUT_REQUIRED" | "AUTH_REQUIRED"
 
 class InternalA2aNextOutput {
   chunks ConversationChunk[]
@@ -295,12 +273,7 @@ class NotionGetPageInput {
   page_id string @description("Notion page UUID from a SearchPages result, e.g. \'238cff78-8181-80c8-8273-cc5fbdd8c7da\'.")
 }
 
-enum BlockRenderMode {
-  Raw
-    @alias("raw")
-  Enriched
-    @alias("enriched")
-}
+type BlockRenderMode = "raw" | "enriched"
 
 class NotionGetPageBlocksInput {
   block_id string @description("Page UUID to read blocks from \u{2014} same value as the page id from SearchPages.")

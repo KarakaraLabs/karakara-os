@@ -60,8 +60,6 @@ type ArchiveSearchReadStep = {
   input: ArchiveSearchReadInput @description("SearchRead step: archive_ref must be an @ handle (@1, @2, …) from a prior Send only — never #N or any # syntax (# indexes transcript lines, not archives). Read a filtered window: required archive_ref and non-empty grep. A matching field inside a rendered array item materializes the complete record; non-record content returns matching lines. Continue with the returned next_offset when more results remain. For contiguous unfiltered text, use PageRead instead.")
 }
 
-type BlockRenderMode = "Raw" | "Enriched"
-
 type ConversationPart = {
   text?: string @description("Plain text content for this conversation part.")
   data?: OpaqueJson @description("Structured JSON content for this conversation part.")
@@ -115,7 +113,7 @@ type NotionGetPageBlocksInput = {
   block_id: string @description("Page UUID to read blocks from \\u{2014} same value as the page id from SearchPages.")
   start_cursor?: string @description("Pagination cursor for large pages.")
   page_size?: int
-  raw_blocks?: BlockRenderMode @description("Block render mode (omit for default enriched rendering).")
+  raw_blocks?: ("raw" | "enriched") @description("Block render mode (omit for default enriched rendering).")
   max_depth?: int @description("Max child block depth to expand (omit to expand all children).")
 }
 

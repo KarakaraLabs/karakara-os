@@ -251,8 +251,12 @@ fn tool_schema_graph_dual_render_normalized_ir_matrix() {
 
         if tool_name == "support/calculate" {
             assert!(
-                graph_baml.contains("@alias(\"+\")") && graph_baml.contains("@alias(\"/\")"),
-                "symbolic enum wire values must survive the schema path:\n{graph_baml}"
+                graph_baml.contains("type MathOperation = \"+\" | \"-\" | \"*\" | \"/\""),
+                "symbolic enum wire values must survive the schema path without synthetic Variant identifiers:\n{graph_baml}"
+            );
+            assert!(
+                !graph_baml.contains("Variant0"),
+                "symbolic enum must not emit synthetic Variant0:\n{graph_baml}"
             );
             assert!(
                 graph_baml.contains("Left-hand integer operand."),
@@ -277,31 +281,50 @@ fn compile_dto(name: &str, baml: &str) -> baml_runtime::BamlRuntime {
     .expect("compile DTO declarations")
 }
 
-fn type_str(ty: &baml_types::TypeIR) -> String {
+fn format_wire_literal_union(mut literals: Vec<String>) -> String {
+    literals.sort();
+    match literals.len() {
+        1 => literals.remove(0),
+        _ => format!("({})", literals.join(" | ")),
+    }
+}
+
+fn type_str(ty: &baml_types::TypeIR, enum_literals: &HashMap<String, Vec<String>>) -> String {
     use baml_types::ir_type::{TypeGeneric, UnionTypeViewGeneric};
     match ty {
         TypeGeneric::Top(_) => "any".to_string(),
         TypeGeneric::Primitive(tv, _) => tv.basename().to_string(),
-        TypeGeneric::Class { name, .. }
-        | TypeGeneric::Enum { name, .. }
-        | TypeGeneric::RecursiveTypeAlias { name, .. } => name.clone(),
+        TypeGeneric::Class { name, .. } | TypeGeneric::RecursiveTypeAlias { name, .. } => {
+            name.clone()
+        }
+        TypeGeneric::Enum { name, .. } => enum_literals
+            .get(name)
+            .map(|lits| format_wire_literal_union(lits.clone()))
+            .unwrap_or_else(|| name.clone()),
         TypeGeneric::Union(union, _) => {
             let (mut parts, optional) = match union.view() {
                 UnionTypeViewGeneric::Null => return "null".to_string(),
                 UnionTypeViewGeneric::Optional(inner) => {
-                    return format!("{}?", type_str(inner));
+                    if let TypeGeneric::Enum { name, .. } = inner
+                        && let Some(lits) = enum_literals.get(name)
+                    {
+                        let mut parts = lits.clone();
+                        parts.push("null".to_string());
+                        return format_wire_literal_union(parts);
+                    }
+                    return format!("{}?", type_str(inner, enum_literals));
                 }
                 UnionTypeViewGeneric::OneOf(variants) => (
                     variants
                         .iter()
-                        .map(|variant| type_str(variant))
+                        .map(|variant| type_str(variant, enum_literals))
                         .collect::<Vec<_>>(),
                     false,
                 ),
                 UnionTypeViewGeneric::OneOfOptional(variants) => (
                     variants
                         .iter()
-                        .map(|variant| type_str(variant))
+                        .map(|variant| type_str(variant, enum_literals))
                         .collect::<Vec<_>>(),
                     true,
                 ),
@@ -312,13 +335,21 @@ fn type_str(ty: &baml_types::TypeIR) -> String {
             parts.sort();
             format!("({})", parts.join(" | "))
         }
-        TypeGeneric::List(item, _) => format!("{}[]", type_str(item)),
+        TypeGeneric::List(item, _) => format!("{}[]", type_str(item, enum_literals)),
         TypeGeneric::Map(key, value, _) => {
-            format!("map<{}, {}>", type_str(key), type_str(value))
+            format!(
+                "map<{}, {}>",
+                type_str(key, enum_literals),
+                type_str(value, enum_literals)
+            )
         }
         TypeGeneric::Tuple(items, _) => format!(
             "({})",
-            items.iter().map(type_str).collect::<Vec<_>>().join(", ")
+            items
+                .iter()
+                .map(|item| type_str(item, enum_literals))
+                .collect::<Vec<_>>()
+                .join(", ")
         ),
         TypeGeneric::Literal(lv, _) => {
             use baml_types::LiteralValue;
@@ -333,10 +364,35 @@ fn type_str(ty: &baml_types::TypeIR) -> String {
 }
 
 /// Normalized projection of compiled BAML DTO IR. Field and enum identifiers are resolved to
-/// wire spellings, union members are sorted, and every representable IR type keeps its shape.
+/// wire spellings, enum declarations and literal-union aliases normalize to the same wire union,
+/// union members are sorted, and every representable IR type keeps its shape.
 fn normalized_dto_ir(runtime: &baml_runtime::BamlRuntime) -> Vec<String> {
     let ir = runtime.ir.deref();
     let mut lines = Vec::new();
+    let mut enum_literals = HashMap::new();
+
+    for en in &ir.enums {
+        let mut values: Vec<String> = en
+            .elem
+            .values
+            .iter()
+            .map(|(v, _)| {
+                let wire = v
+                    .attributes
+                    .alias()
+                    .map(|a| a.to_string())
+                    .unwrap_or_else(|| v.elem.0.clone());
+                format!("\"{wire}\"")
+            })
+            .collect();
+        values.sort();
+        lines.push(format!(
+            "alias {}={}",
+            en.elem.name,
+            format_wire_literal_union(values.clone())
+        ));
+        enum_literals.insert(en.elem.name.clone(), values);
+    }
 
     for class in &ir.classes {
         let mut fields: Vec<String> = class
@@ -349,34 +405,21 @@ fn normalized_dto_ir(runtime: &baml_runtime::BamlRuntime) -> Vec<String> {
                     .alias()
                     .map(|a| a.to_string())
                     .unwrap_or_else(|| f.elem.name.clone());
-                format!("{wire_name}:{}", type_str(&f.elem.r#type.elem))
+                format!(
+                    "{wire_name}:{}",
+                    type_str(&f.elem.r#type.elem, &enum_literals)
+                )
             })
             .collect();
         fields.sort();
         lines.push(format!("class {}[{}]", class.elem.name, fields.join(";")));
     }
 
-    for en in &ir.enums {
-        let mut values: Vec<String> = en
-            .elem
-            .values
-            .iter()
-            .map(|(v, _)| {
-                v.attributes
-                    .alias()
-                    .map(|a| a.to_string())
-                    .unwrap_or_else(|| v.elem.0.clone())
-            })
-            .collect();
-        values.sort();
-        lines.push(format!("enum {}[{}]", en.elem.name, values.join(";")));
-    }
-
     for alias in &ir.type_aliases {
         lines.push(format!(
             "alias {}={}",
             alias.elem.name,
-            type_str(&alias.elem.r#type.elem)
+            type_str(&alias.elem.r#type.elem, &enum_literals)
         ));
     }
 
