@@ -17,9 +17,11 @@ use baml_rt::{
 };
 use baml_rt_core::{
     A2aRequestHandler, A2aStreamChunk, A2aWireRequest, AgentDiscoveryEntry, AgentLister,
-    AgentPackageName, BamlRtError, BusStream, ContextId, DISPATCH_METADATA_SCHEDULING_CONTEXT_ID,
-    DISPATCH_METADATA_SCHEDULING_TASK_ID, EventDeliveryOutcome, Result,
+    AgentPackageName, BamlRtError, BusStream, CallbackDeliveryVerdict, ContextId,
+    DISPATCH_METADATA_SCHEDULING_CONTEXT_ID, DISPATCH_METADATA_SCHEDULING_TASK_ID,
+    EventDeliveryOutcome, EventSchemaVersion, EventSourceKind, EventSubscription, Result,
     context::{self, InvocationScope},
+    event_subscription::EventSourceKeyPrefix,
     ids::{AgentId, ExternalId, MessageId, TaskId, UuidId},
 };
 use baml_rt_tools::{
@@ -93,7 +95,18 @@ fn test_registry() -> Arc<ToolRegistry> {
         ))
         .unwrap();
     registry.set_agent_package(test_agent_package());
+    registry.set_subscriptions(vec![test_callback_subscription()]);
     registry
+}
+
+/// The test agent receives its own callbacks under `coordinator-agent:`.
+fn test_callback_subscription() -> EventSubscription {
+    EventSubscription {
+        schema_versions: vec![EventSchemaVersion::parse(CALLBACK_EVENT_SCHEMA_VERSION).unwrap()],
+        source_kinds: vec![EventSourceKind::parse(CALLBACK_SOURCE_KIND).unwrap()],
+        source_key_prefixes: vec![EventSourceKeyPrefix::parse("coordinator-agent:").unwrap()],
+        ..Default::default()
+    }
 }
 
 /// Delivery outcome of a callback its scheduling agent accepted.
@@ -271,8 +284,15 @@ struct ToggleDeliveryGate {
 
 #[async_trait]
 impl CallbackDeliveryGate for ToggleDeliveryGate {
-    async fn can_emit_callback(&self, _callback: &StoredCallback) -> Result<bool> {
-        Ok(self.allow.load(Ordering::Relaxed))
+    async fn callback_verdict(
+        &self,
+        _callback: &StoredCallback,
+    ) -> Result<CallbackDeliveryVerdict> {
+        Ok(if self.allow.load(Ordering::Relaxed) {
+            CallbackDeliveryVerdict::Emit
+        } else {
+            CallbackDeliveryVerdict::Defer
+        })
     }
 }
 
@@ -389,10 +409,7 @@ async fn callback_tool_schedules_and_dedupes_against_pending_rows() {
         rows[0].callback.task_id.as_ref().map(|t| t.as_str()),
         Some(expected_dispatch_task)
     );
-    assert_eq!(
-        rows[0].callback.requesting_agent_id.as_deref(),
-        Some(agent_id.as_str())
-    );
+    assert_eq!(rows[0].callback.requesting_agent_id, agent_id);
     assert_eq!(
         rows[0].callback.requesting_agent_package,
         test_agent_package(),
@@ -516,6 +533,9 @@ async fn callback_plan_from_baml_invocation_executes_wrapped_payloads() {
     manager
         .tool_registry()
         .set_agent_package(test_agent_package());
+    manager
+        .tool_registry()
+        .set_subscriptions(vec![test_callback_subscription()]);
     manager
         .register_llm_interceptor(StubCallbackPlanInterceptor)
         .await;
@@ -882,6 +902,36 @@ async fn callback_tool_schedule_requires_active_task_scope() {
 }
 
 #[tokio::test]
+async fn callback_tool_refuses_a_source_key_the_caller_does_not_subscribe_to() {
+    let _suite_guard = suite_lock().lock().await;
+    clear_callback_store();
+    let store = Arc::new(MemoryCallbackStore::default());
+    install_callback_store(store.clone());
+
+    let step = invoke_callback_tool(
+        test_registry().as_ref(),
+        &test_context_id(),
+        &test_agent_id(),
+        Some(&test_task_id()),
+        json!({
+            "op": "schedule",
+            "afterMs": 250,
+            "sourceKey": "other-agent:follow-up",
+            "payload": { "kind": "reminder" }
+        }),
+    )
+    .await;
+    assert!(
+        expect_error_message(step).contains(
+            "does not match any subscription of agent 'callback-test-agent', so the callback could never be delivered"
+        )
+    );
+    assert!(store.snapshot().await.is_empty(), "nothing is scheduled");
+
+    clear_callback_store();
+}
+
+#[tokio::test]
 async fn callback_tool_schedule_requires_agent_package() {
     let _suite_guard = suite_lock().lock().await;
     clear_callback_store();
@@ -1153,7 +1203,7 @@ async fn callback_producer_errors_on_invalid_stored_source_key() {
             task_id: None,
             scheduling_context_id: Some(test_context_id()),
             scheduling_task_id: Some(test_task_id()),
-            requesting_agent_id: None,
+            requesting_agent_id: test_agent_id(),
             requesting_agent_package: test_agent_package(),
             requesting_message_id: None,
         })
@@ -1209,7 +1259,7 @@ async fn callback_producer_defers_until_delivery_gate_opens() {
             task_id: Some(test_task_id()),
             scheduling_context_id: Some(test_context_id()),
             scheduling_task_id: Some(test_task_id()),
-            requesting_agent_id: Some(test_agent_id().as_str().to_string()),
+            requesting_agent_id: test_agent_id(),
             requesting_agent_package: test_agent_package(),
             requesting_message_id: None,
         })
@@ -1276,7 +1326,7 @@ async fn callback_producer_polls_and_settles_delivery() {
             task_id: Some(TaskId::from_external(ExternalId::new("task-resume-1"))),
             scheduling_context_id: Some(ContextId::new(50, 4)),
             scheduling_task_id: Some(TaskId::from_external(ExternalId::new("task-resume-1"))),
-            requesting_agent_id: Some("agent-123".to_string()),
+            requesting_agent_id: test_agent_id(),
             requesting_agent_package: test_agent_package(),
             requesting_message_id: Some(MessageId::from("msg-123")),
         })
@@ -1397,7 +1447,7 @@ async fn callback_producer_redelivers_pending_rows_when_checkpoint_is_missing() 
             task_id: None,
             scheduling_context_id: Some(test_context_id()),
             scheduling_task_id: Some(test_task_id()),
-            requesting_agent_id: Some("agent-123".to_string()),
+            requesting_agent_id: test_agent_id(),
             requesting_agent_package: test_agent_package(),
             requesting_message_id: None,
         })
@@ -1459,7 +1509,7 @@ async fn callback_producer_respects_max_poll_limit() {
                 scheduling_task_id: Some(TaskId::from_external(ExternalId::new(format!(
                     "bulk-sched-{i}"
                 )))),
-                requesting_agent_id: None,
+                requesting_agent_id: test_agent_id(),
                 requesting_agent_package: test_agent_package(),
                 requesting_message_id: None,
             })

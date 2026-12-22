@@ -13,6 +13,7 @@ use baml_rt_core::{
     },
     clock_events,
     event_subscription::{EventSourceKey, EventSourceKind},
+    ids::{AgentId, UuidId},
     ingress_store::{IngressId, IngressItem, IngressStore},
     now_unix_ms,
 };
@@ -168,15 +169,17 @@ impl DeploymentStateStore {
         Ok(())
     }
 
-    /// Full cutover: pending rows without scheduling scope, or without the Agent Package
-    /// that scheduled them (the only agent a callback is delivered to), cannot be delivered.
+    /// Full cutover: pending rows without scheduling scope, or without the Agent and Agent
+    /// Package that scheduled them (the only revision a callback is delivered to), cannot be
+    /// delivered.
     async fn purge_pre_cutover_pending_callbacks(&self) -> Result<()> {
         let mut resp = self
             .db
             .query(format!(
                 "DELETE FROM {TBL_SCHEDULED_CALLBACKS} WHERE status = 'pending' \
                  AND (scheduling_context_id IS NONE OR scheduling_task_id IS NONE \
-                      OR requesting_agent_package IS NONE) RETURN BEFORE"
+                      OR requesting_agent_id IS NONE OR requesting_agent_package IS NONE) \
+                 RETURN BEFORE"
             ))
             .await
             .map_err(to_write_err)?;
@@ -184,7 +187,7 @@ impl DeploymentStateStore {
         if !rows.is_empty() {
             warn!(
                 removed = rows.len(),
-                "removed pre-cutover pending scheduled_callbacks rows missing scheduling scope or agent package"
+                "removed pre-cutover pending scheduled_callbacks rows missing scheduling scope or scheduling agent"
             );
         }
         Ok(())
@@ -803,6 +806,44 @@ impl DeploymentStateStore {
         Ok(())
     }
 
+    /// Mark undeliverable the pending callbacks scheduled under `package`, except those
+    /// scheduled by `keep` (when given). Returns how many were dropped.
+    ///
+    /// A deploy keeps only the callbacks of the AgentId it brings up, whose tools and
+    /// behavior they were scheduled against; an operator undeploy drops them all.
+    pub async fn drop_package_callbacks(
+        &self,
+        package: &AgentPackageName,
+        keep: Option<&AgentId>,
+        undeliverable_at_unix_ms: u64,
+    ) -> Result<usize> {
+        let mut resp = self
+            .db
+            .query(format!(
+                "UPDATE {TBL_SCHEDULED_CALLBACKS} SET \
+                    status = 'undeliverable', \
+                    undeliverable_at_unix_ms = $undeliverable_at_unix_ms \
+                 WHERE status = 'pending' \
+                   AND requesting_agent_package = $package \
+                   AND ($keep IS NONE OR requesting_agent_id != $keep)"
+            ))
+            .bind(("package", package.as_str().to_string()))
+            .bind(("keep", keep.map(|agent_id| agent_id.as_str().to_string())))
+            .bind(("undeliverable_at_unix_ms", undeliverable_at_unix_ms as i64))
+            .await
+            .map_err(to_write_err)?;
+        let dropped: Vec<serde_json::Value> = resp.take(0).map_err(to_read_err)?;
+        if !dropped.is_empty() {
+            warn!(
+                agent_package = %package,
+                kept_agent_id = ?keep.map(AgentId::as_str),
+                dropped = dropped.len(),
+                "dropped pending callbacks of a package no longer running their scheduling AgentId"
+            );
+        }
+        Ok(dropped.len())
+    }
+
     pub async fn mark_callbacks_emitted(
         &self,
         callback_ids: &[String],
@@ -1010,7 +1051,10 @@ impl DeploymentStateStore {
                     .as_ref()
                     .map(|value| value.as_str().to_string()),
             ))
-            .bind(("requesting_agent_id", callback.requesting_agent_id.clone()))
+            .bind((
+                "requesting_agent_id",
+                callback.requesting_agent_id.as_str().to_string(),
+            ))
             .bind((
                 "requesting_agent_package",
                 callback.requesting_agent_package.as_str().to_string(),
@@ -1120,8 +1164,7 @@ fn parse_callback_row(row: serde_json::Value) -> Result<StoredCallback> {
         scheduling_context_id: Option<String>,
         #[serde(default)]
         scheduling_task_id: Option<String>,
-        #[serde(default)]
-        requesting_agent_id: Option<String>,
+        requesting_agent_id: String,
         requesting_agent_package: String,
         #[serde(default)]
         requesting_message_id: Option<String>,
@@ -1153,7 +1196,13 @@ fn parse_callback_row(row: serde_json::Value) -> Result<StoredCallback> {
         scheduling_task_id: parsed.scheduling_task_id.map(|value| {
             baml_rt_core::ids::TaskId::from_external(baml_rt_core::ids::ExternalId::new(value))
         }),
-        requesting_agent_id: parsed.requesting_agent_id,
+        requesting_agent_id: UuidId::parse_str(&parsed.requesting_agent_id)
+            .map(AgentId::from_uuid)
+            .map_err(|err| {
+                BamlRtError::InvalidArgument(format!(
+                    "invalid callback requesting_agent_id from state DB: {err}"
+                ))
+            })?,
         requesting_agent_package: AgentPackageName::parse(&parsed.requesting_agent_package)
             .ok_or_else(|| {
                 BamlRtError::InvalidArgument(format!(
@@ -1353,6 +1402,10 @@ mod tests {
         ingress_store::{IngressId, IngressItem},
     };
 
+    fn test_callback_agent_id() -> AgentId {
+        AgentId::from_uuid(UuidId::parse_str("00000000-0000-0000-0000-0000000001aa").unwrap())
+    }
+
     use super::*;
 
     #[test]
@@ -1534,7 +1587,7 @@ mod tests {
                 task_id: Some(dispatch_task.clone()),
                 scheduling_context_id: Some(sched_ctx),
                 scheduling_task_id: Some(sched_task),
-                requesting_agent_id: Some("agent-immediate".into()),
+                requesting_agent_id: test_callback_agent_id(),
                 requesting_agent_package: AgentPackageName::parse("coordinator-agent").unwrap(),
                 requesting_message_id: None,
             })
@@ -1569,7 +1622,7 @@ mod tests {
                 task_id: Some(TaskId::from_external(ExternalId::new("task-99"))),
                 scheduling_context_id: Some(ContextId::new(12, 2)),
                 scheduling_task_id: Some(TaskId::from_external(ExternalId::new("task-99"))),
-                requesting_agent_id: Some("agent-42".to_string()),
+                requesting_agent_id: test_callback_agent_id(),
                 requesting_agent_package: AgentPackageName::parse("coordinator-agent").unwrap(),
                 requesting_message_id: Some(MessageId::from("msg-77")),
             })
@@ -1586,7 +1639,7 @@ mod tests {
                 task_id: Some(TaskId::from_external(ExternalId::new("task-99"))),
                 scheduling_context_id: Some(ContextId::new(12, 2)),
                 scheduling_task_id: Some(TaskId::from_external(ExternalId::new("task-99"))),
-                requesting_agent_id: Some("agent-42".to_string()),
+                requesting_agent_id: test_callback_agent_id(),
                 requesting_agent_package: AgentPackageName::parse("coordinator-agent").unwrap(),
                 requesting_message_id: Some(MessageId::from("msg-78")),
             })
@@ -1601,7 +1654,7 @@ mod tests {
         assert_eq!(due.len(), 1);
         assert_eq!(due[0].callback_id, scheduled.callback.callback_id);
         assert_eq!(due[0].source_key, "coordinator-agent:resume");
-        assert_eq!(due[0].requesting_agent_id.as_deref(), Some("agent-42"));
+        assert_eq!(due[0].requesting_agent_id, test_callback_agent_id());
         assert_eq!(
             due[0].requesting_agent_package.as_str(),
             "coordinator-agent"
@@ -1651,7 +1704,7 @@ mod tests {
                     task_id: Some(task_id.clone()),
                     scheduling_context_id: Some(ContextId::new(12, 4)),
                     scheduling_task_id: Some(task_id),
-                    requesting_agent_id: None,
+                    requesting_agent_id: test_callback_agent_id(),
                     requesting_agent_package: AgentPackageName::parse("coordinator-agent").unwrap(),
                     requesting_message_id: None,
                 })
@@ -1674,6 +1727,75 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn drop_package_callbacks_keeps_only_the_given_agent_id() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let store = DeploymentStateStore::open(&dir.path().join("state.db"))
+            .await
+            .unwrap();
+        let current = test_callback_agent_id();
+        let previous =
+            AgentId::from_uuid(UuidId::parse_str("00000000-0000-0000-0000-0000000001bb").unwrap());
+        let package = AgentPackageName::parse("coordinator-agent").unwrap();
+        let schedule = async |agent_id: &AgentId, package: &str, label: &str| {
+            let task_id = TaskId::from_external(ExternalId::new(format!("task-{label}")));
+            store
+                .schedule_callback(&ScheduleCallbackRequest {
+                    source_key: format!("{package}:{label}"),
+                    dedupe_key: None,
+                    payload: serde_json::json!({}),
+                    scheduled_for_unix_ms: 10,
+                    requested_at_unix_ms: 5,
+                    context_id: Some(ContextId::new(12, 5)),
+                    task_id: Some(task_id.clone()),
+                    scheduling_context_id: Some(ContextId::new(12, 5)),
+                    scheduling_task_id: Some(task_id),
+                    requesting_agent_id: agent_id.clone(),
+                    requesting_agent_package: AgentPackageName::parse(package).unwrap(),
+                    requesting_message_id: None,
+                })
+                .await
+                .unwrap()
+                .callback
+                .callback_id
+        };
+        let kept = schedule(&current, "coordinator-agent", "current").await;
+        schedule(&previous, "coordinator-agent", "previous").await;
+        let other_package = schedule(&previous, "slack-agent", "other-package").await;
+
+        // A deploy of `current` drops what another AgentId of the package scheduled.
+        assert_eq!(
+            store
+                .drop_package_callbacks(&package, Some(&current), 20)
+                .await
+                .unwrap(),
+            1
+        );
+        let mut due = store
+            .list_due_callbacks(1_000, 10)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|callback| callback.callback_id)
+            .collect::<Vec<_>>();
+        due.sort();
+        let mut expected = vec![kept.clone(), other_package.clone()];
+        expected.sort();
+        assert_eq!(due, expected);
+
+        // An undeploy request drops all of the package's callbacks.
+        assert_eq!(
+            store
+                .drop_package_callbacks(&package, None, 30)
+                .await
+                .unwrap(),
+            1
+        );
+        let due = store.list_due_callbacks(1_000, 10).await.unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].callback_id, other_package);
+    }
+
+    #[tokio::test]
     async fn undeliverable_callbacks_leave_the_due_list() {
         let dir = tempfile::tempdir().expect("temp dir");
         let store = DeploymentStateStore::open(&dir.path().join("state.db"))
@@ -1690,7 +1812,7 @@ mod tests {
                 task_id: Some(TaskId::from_external(ExternalId::new("task-gone"))),
                 scheduling_context_id: Some(ContextId::new(12, 3)),
                 scheduling_task_id: Some(TaskId::from_external(ExternalId::new("task-gone"))),
-                requesting_agent_id: None,
+                requesting_agent_id: test_callback_agent_id(),
                 requesting_agent_package: AgentPackageName::parse("gone-agent").unwrap(),
                 requesting_message_id: None,
             })
@@ -1741,7 +1863,7 @@ mod tests {
                 task_id: None,
                 scheduling_context_id: Some(ContextId::new(99, 1)),
                 scheduling_task_id: Some(TaskId::from_external(ExternalId::new("sched-agent-42"))),
-                requesting_agent_id: Some("agent-42".to_string()),
+                requesting_agent_id: test_callback_agent_id(),
                 requesting_agent_package: AgentPackageName::parse("coordinator-agent").unwrap(),
                 requesting_message_id: None,
             })
@@ -1769,7 +1891,7 @@ mod tests {
                 task_id: None,
                 scheduling_context_id: Some(ContextId::new(99, 1)),
                 scheduling_task_id: Some(TaskId::from_external(ExternalId::new("sched-agent-42"))),
-                requesting_agent_id: Some("agent-42".to_string()),
+                requesting_agent_id: test_callback_agent_id(),
                 requesting_agent_package: AgentPackageName::parse("coordinator-agent").unwrap(),
                 requesting_message_id: None,
             })

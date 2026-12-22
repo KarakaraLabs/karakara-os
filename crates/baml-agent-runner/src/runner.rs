@@ -23,7 +23,7 @@ use baml_rt_core::{
     DeploymentStatus, DispatchTarget, Result, UndeployResult,
     bus::BusStream,
     callback_scheduling_scopes_differ_from_dispatch, context, ensure_dispatch_task_scope,
-    ids::{AgentId, ContextId, TaskId},
+    ids::{AgentId, ContextId},
     scheduling_scope_from_dispatch_metadata,
 };
 use baml_rt_hash::AgentIdentityDigest;
@@ -405,31 +405,13 @@ impl AgentRunner {
         })
     }
 
-    pub(crate) async fn requesting_task_still_in_flight(
-        &self,
-        requesting_agent_id: &str,
-        context_id: &ContextId,
-        task_id: &TaskId,
-    ) -> bool {
-        let agent = {
-            let routed_agents = self.routed_agents.read().expect("RwLock poison");
-            routed_agents
-                .values()
-                .find(|agent| agent.agent_id().as_str() == requesting_agent_id)
-                .cloned()
-        };
-        match agent {
-            Some(agent) => agent.has_in_flight_turn(context_id, Some(task_id)).await,
-            None => {
-                tracing::warn!(
-                    requesting_agent_id,
-                    context_id = %context_id,
-                    task_id = %task_id,
-                    "system/callback could not find requesting agent while evaluating continuation deferral"
-                );
-                false
-            }
-        }
+    /// The agent currently routed under `route`, if one is deployed.
+    pub(crate) fn routed_agent(&self, route: &AgentRouteKey) -> Option<baml_rt_a2a::A2aAgent> {
+        self.routed_agents
+            .read()
+            .expect("RwLock poison")
+            .get(route)
+            .cloned()
     }
 
     // ── Repository fetch ────────────────────────────────────────────────────
@@ -1355,7 +1337,7 @@ impl AgentRunner {
                 new_content_hash = %content_hash.as_str(),
                 "superseding deployment: draining prior revision before boot (up to 30s if traffic in flight)"
             );
-            self.undeploy_by_hash(old_hash, None).await?;
+            self.remove_revision(old_hash, None).await?;
         }
 
         let (name, route_key, booted) = self
@@ -1378,6 +1360,17 @@ impl AgentRunner {
             )));
         }
         let booted_agent_id = booted.agent.agent_id().clone();
+
+        // Callbacks scheduled by another AgentId of this package were scheduled against tools
+        // and behavior this revision may not have. Drop them before it becomes routable, so
+        // they never reach it and its own schedules never dedupe against them.
+        self.deployment_state
+            .drop_package_callbacks(
+                &route_key.agent_package,
+                Some(&booted_agent_id),
+                baml_rt_core::now_unix_ms(baml_rt_core::clock_events::SYSTEM_CALLBACK_SETTLE),
+            )
+            .await?;
 
         {
             let mut agents = self.agents.write().expect("RwLock poison");
@@ -1465,18 +1458,11 @@ impl AgentRunner {
             already_deployed: false,
         })
     }
-}
 
-#[async_trait(?Send)]
-impl DeploymentManager for AgentRunner {
-    async fn deploy_by_hash(
-        &self,
-        content_hash: &DeploymentContentHash,
-    ) -> Result<baml_rt_core::DeployResult> {
-        self.deploy_by_hash_expected(content_hash, None).await
-    }
-
-    async fn undeploy_by_hash(
+    /// Remove a deployed revision: refuse while recently active contexts pin it (unless
+    /// overridden), drain it, and drop it from routing. Its pending callbacks stay for the
+    /// revision that replaces it: a deploy drops those of any other AgentId.
+    pub(crate) async fn remove_revision(
         &self,
         content_hash: &DeploymentContentHash,
         override_rationale: Option<&str>,
@@ -1661,6 +1647,46 @@ impl DeploymentManager for AgentRunner {
 
         tracing::info!(agent = %target_name, "agent drained and undeployed");
         Ok(UndeployResult { removed: true })
+    }
+}
+
+#[async_trait(?Send)]
+impl DeploymentManager for AgentRunner {
+    async fn deploy_by_hash(
+        &self,
+        content_hash: &DeploymentContentHash,
+    ) -> Result<baml_rt_core::DeployResult> {
+        self.deploy_by_hash_expected(content_hash, None).await
+    }
+
+    /// An undeploy request removes the receiver: the package's pending callbacks go with it.
+    async fn undeploy_by_hash(
+        &self,
+        content_hash: &DeploymentContentHash,
+        override_rationale: Option<&str>,
+    ) -> Result<UndeployResult> {
+        let package = {
+            let agents = self.agents.read().expect("RwLock poison");
+            agents
+                .iter()
+                .find(|(_, agent)| agent.content_hash() == Some(content_hash))
+                .and_then(|(name, _)| AgentPackageName::parse(name))
+        };
+        let result = self
+            .remove_revision(content_hash, override_rationale)
+            .await?;
+        if result.removed
+            && let Some(package) = package
+        {
+            self.deployment_state
+                .drop_package_callbacks(
+                    &package,
+                    None,
+                    baml_rt_core::now_unix_ms(baml_rt_core::clock_events::SYSTEM_CALLBACK_SETTLE),
+                )
+                .await?;
+        }
+        Ok(result)
     }
 
     async fn list_deployments(&self) -> Result<Vec<DeploymentRecord>> {

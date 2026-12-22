@@ -234,6 +234,7 @@ fn session_ctx_with(secrets: ToolSecrets) -> ToolSessionContext {
     ToolSessionContext {
         agent_package: None,
         emits: std::sync::Arc::default(),
+        subscriptions: Default::default(),
         session_id: ToolSessionId::random(),
         tool_name: ToolName::parse(TOOL).unwrap(),
         context_id: ContextId::new(1, 1),

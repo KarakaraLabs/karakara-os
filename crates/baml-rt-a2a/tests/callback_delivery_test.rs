@@ -16,7 +16,7 @@ use baml_rt_core::{
     ContextId, EventSchemaVersion, EventSourceKind, HostPublishService, Result,
     callback_store::{CallbackStore, ScheduleCallbackRequest},
     event_subscription::{EventSourceKeyPrefix, EventSubscription},
-    ids::{ExternalId, TaskId},
+    ids::{AgentId, ExternalId, TaskId, UuidId},
     now_unix_ms,
 };
 use baml_rt_tools::{EventProducerBuildContext, ProducerCheckpoint};
@@ -198,7 +198,7 @@ async fn schedule(
             task_id: Some(task_id.clone()),
             scheduling_context_id: Some(context_id),
             scheduling_task_id: Some(task_id),
-            requesting_agent_id: None,
+            requesting_agent_id: agent_id(agent),
             requesting_agent_package: AgentPackageName::parse(agent).unwrap(),
             requesting_message_id: None,
         })
@@ -206,6 +206,16 @@ async fn schedule(
         .expect("schedule callback")
         .callback
         .callback_id
+}
+
+/// A stable AgentId per test agent name.
+fn agent_id(agent: &str) -> AgentId {
+    let digest = agent.bytes().fold(0u64, |acc, byte| {
+        acc.wrapping_mul(31).wrapping_add(u64::from(byte))
+    }) & 0xffff_ffff_ffff;
+    AgentId::from_uuid(
+        UuidId::parse_str(&format!("00000000-0000-0000-0000-{digest:012x}")).unwrap(),
+    )
 }
 
 async fn run_cycles(dispatcher: &mut EventDispatcher, cycles: usize) {

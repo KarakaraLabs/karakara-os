@@ -759,7 +759,8 @@ fn system_callback_settled_counter() -> &'static Counter<u64> {
 
 /// One due `system/callback` after its delivery attempt. `outcome`: `delivered`, `retry`
 /// (the scheduling agent failed or rejected it), `awaiting_agent` (no agent could receive
-/// it yet), `undeliverable` (given up after the grace period).
+/// it yet), `undeliverable` (given up after the grace period), `superseded` (its package
+/// now runs another AgentId).
 pub fn record_system_callback_settled(outcome: &str) {
     let attrs = &[KeyValue::new("outcome", outcome.to_string())];
     system_callback_settled_counter().add(1, attrs);

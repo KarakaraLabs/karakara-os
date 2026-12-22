@@ -27,7 +27,7 @@ use serde_json::Value;
 
 use crate::{
     AgentPackageName, BamlRtError, Result,
-    ids::{ContextId, MessageId, TaskId},
+    ids::{AgentId, ContextId, MessageId, TaskId},
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -50,8 +50,10 @@ pub struct StoredCallback {
     pub scheduling_context_id: Option<ContextId>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scheduling_task_id: Option<TaskId>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub requesting_agent_id: Option<String>,
+    /// Agent that scheduled the callback. Its AgentId digests the agent's behavior (code,
+    /// BAML, tools and their schemas, subscriptions), so a deployed revision with another
+    /// AgentId never receives this callback.
+    pub requesting_agent_id: AgentId,
     /// Agent Package that scheduled the callback: the only agent it is delivered to.
     pub requesting_agent_package: AgentPackageName,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -69,7 +71,7 @@ pub struct ScheduleCallbackRequest {
     pub task_id: Option<TaskId>,
     pub scheduling_context_id: Option<ContextId>,
     pub scheduling_task_id: Option<TaskId>,
-    pub requesting_agent_id: Option<String>,
+    pub requesting_agent_id: AgentId,
     pub requesting_agent_package: AgentPackageName,
     pub requesting_message_id: Option<MessageId>,
 }
@@ -155,14 +157,25 @@ pub trait CallbackStore: Send + Sync {
     ) -> Result<()>;
 }
 
-/// Host-installed gate for deciding whether a due callback may be emitted now.
+/// What the host decides for one due callback before it is emitted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallbackDeliveryVerdict {
+    /// Emit it on this poll cycle.
+    Emit,
+    /// Leave it pending and ask again on a later cycle.
+    Defer,
+    /// Never deliver it: the scheduling agent's package now runs another AgentId, whose
+    /// tools or behavior may differ. The callback is marked undeliverable.
+    Drop,
+}
+
+/// Host-installed gate deciding what happens to a due callback.
 ///
 /// This is intentionally optional. Hosts that do not install a gate get the
-/// default behavior: every due callback is eligible for delivery immediately.
+/// default behavior: every due callback is emitted immediately.
 #[async_trait]
 pub trait CallbackDeliveryGate: Send + Sync {
-    /// Return true when the callback may be emitted on this poll cycle.
-    async fn can_emit_callback(&self, callback: &StoredCallback) -> Result<bool>;
+    async fn callback_verdict(&self, callback: &StoredCallback) -> Result<CallbackDeliveryVerdict>;
 }
 
 /// Used by `baml-tools-system` when the global callback store is missing.

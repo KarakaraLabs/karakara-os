@@ -6,8 +6,8 @@ use std::{collections::HashSet, sync::Arc};
 
 use async_trait::async_trait;
 use baml_rt_core::{
-    AgentDispatchRoutingKey, AgentPackageName, AgentRouteKey, BamlRtError, EventDeliveryOutcome,
-    EventSchemaVersion, EventSourceKind, ProducedEvent, Result, clock_events,
+    AgentDispatchRoutingKey, AgentPackageName, AgentRouteKey, BamlRtError, CallbackDeliveryVerdict,
+    EventDeliveryOutcome, EventSchemaVersion, EventSourceKind, ProducedEvent, Result, clock_events,
     event_subscription::EventSourceKey, now_unix_ms,
 };
 use baml_rt_observability::metrics;
@@ -123,11 +123,12 @@ impl EventProducer for CallbackEventProducer {
         let due_callbacks = if let Some(gate) = callback_delivery_gate() {
             let mut deliverable = Vec::with_capacity(due_callbacks.len());
             let mut deferred_count = 0usize;
+            let mut dropped_ids = Vec::new();
             for callback in due_callbacks {
-                if gate.can_emit_callback(&callback).await? {
-                    deliverable.push(callback);
-                } else {
-                    deferred_count += 1;
+                match gate.callback_verdict(&callback).await? {
+                    CallbackDeliveryVerdict::Emit => deliverable.push(callback),
+                    CallbackDeliveryVerdict::Defer => deferred_count += 1,
+                    CallbackDeliveryVerdict::Drop => dropped_ids.push(callback.callback_id),
                 }
             }
             if deferred_count > 0 {
@@ -136,6 +137,17 @@ impl EventProducer for CallbackEventProducer {
                     deliverable_count = deliverable.len(),
                     "system/callback deferred due callbacks until host delivery gate opens"
                 );
+            }
+            if !dropped_ids.is_empty() {
+                store
+                    .mark_callbacks_undeliverable(
+                        &dropped_ids,
+                        now_unix_ms(clock_events::SYSTEM_CALLBACK_SETTLE),
+                    )
+                    .await?;
+                for _ in &dropped_ids {
+                    metrics::record_system_callback_settled("superseded");
+                }
             }
             deliverable
         } else {
@@ -338,7 +350,7 @@ impl CallbackEventProducer {
                     "task_id": callback.task_id.as_ref().map(|id| id.as_str()),
                     "scheduling_context_id": scheduling_context_str.as_deref(),
                     "scheduling_task_id": scheduling_task_str.as_deref(),
-                    "requesting_agent_id": callback.requesting_agent_id.as_deref(),
+                    "requesting_agent_id": callback.requesting_agent_id.as_str(),
                     "requesting_agent_package": callback.requesting_agent_package.as_str(),
                     "requesting_message_id": callback
                         .requesting_message_id

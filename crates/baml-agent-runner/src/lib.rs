@@ -2942,4 +2942,151 @@ globalThis.onDispatch = async function(_request, host) {
             "boot must fail with the AgentBooted write error, got: {chain:?}"
         );
     }
+
+    /// Schedule a callback, already due, as `agent_id` deployed under `package`.
+    async fn schedule_due_callback(
+        state: &deployment_state::DeploymentStateStore,
+        package: &str,
+        agent_id: &baml_rt_core::ids::AgentId,
+        label: &str,
+    ) -> String {
+        use baml_rt_core::{
+            callback_store::ScheduleCallbackRequest,
+            ids::{ContextId, ExternalId, TaskId},
+        };
+        let task_id = TaskId::from_external(ExternalId::new(format!("task-{label}")));
+        state
+            .schedule_callback(&ScheduleCallbackRequest {
+                source_key: format!("{package}:callback:{label}"),
+                dedupe_key: None,
+                payload: serde_json::json!({}),
+                scheduled_for_unix_ms: 0,
+                requested_at_unix_ms: 0,
+                context_id: Some(ContextId::new(132, 2)),
+                task_id: Some(task_id.clone()),
+                scheduling_context_id: Some(ContextId::new(132, 2)),
+                scheduling_task_id: Some(task_id),
+                requesting_agent_id: agent_id.clone(),
+                requesting_agent_package: baml_rt_core::AgentPackageName::parse(package).unwrap(),
+                requesting_message_id: None,
+            })
+            .await
+            .expect("schedule callback")
+            .callback
+            .callback_id
+    }
+
+    fn other_agent_id() -> baml_rt_core::ids::AgentId {
+        baml_rt_core::ids::AgentId::from_uuid(
+            baml_rt_core::ids::UuidId::parse_str("00000000-0000-0000-0000-0000000013a2").unwrap(),
+        )
+    }
+
+    #[tokio::test]
+    async fn callback_gate_delivers_only_to_the_scheduling_agent_id_matrix() {
+        use baml_rt_core::{CallbackDeliveryGate, CallbackDeliveryVerdict};
+
+        let state = test_deployment_state().await;
+        let runner = make_runner(test_provenance_config().await, Arc::clone(&state));
+        let agent = build_test_agent().await;
+        let deployed_agent_id = agent.agent_id().clone();
+        runner.routed_agents.write().expect("RwLock poison").insert(
+            baml_rt_core::AgentRouteKey::new(
+                baml_rt_core::AgentPackageName::parse("callback-owner").unwrap(),
+            ),
+            agent,
+        );
+        let gate = crate::callback_delivery::RunnerCallbackDeliveryGate {
+            runner: Arc::clone(&runner),
+        };
+
+        let cases = [
+            (
+                "same AgentId",
+                "callback-owner",
+                deployed_agent_id.clone(),
+                CallbackDeliveryVerdict::Emit,
+            ),
+            (
+                "package now runs another AgentId",
+                "callback-owner",
+                other_agent_id(),
+                CallbackDeliveryVerdict::Drop,
+            ),
+            // A redeploy in progress: emitted, it matches no agent and stays pending.
+            (
+                "package not deployed",
+                "absent-agent",
+                deployed_agent_id.clone(),
+                CallbackDeliveryVerdict::Emit,
+            ),
+        ];
+        for (label, package, agent_id, _) in &cases {
+            schedule_due_callback(&state, package, agent_id, label.replace(' ', "-").as_str())
+                .await;
+        }
+        let due = state.list_due_callbacks(u64::MAX >> 1, 10).await.unwrap();
+        assert_eq!(due.len(), cases.len());
+        for (label, package, agent_id, expected) in cases {
+            let callback = due
+                .iter()
+                .find(|callback| {
+                    callback.requesting_agent_package.as_str() == package
+                        && callback.requesting_agent_id == agent_id
+                })
+                .unwrap_or_else(|| panic!("{label}: callback not found"));
+            assert_eq!(
+                gate.callback_verdict(callback).await.unwrap(),
+                expected,
+                "{label}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn operator_undeploy_drops_the_package_callbacks() {
+        use baml_rt_core::{ArtifactHash, DeploymentContentHash, DeploymentManager};
+
+        let state = test_deployment_state().await;
+        let runner = make_runner(test_provenance_config().await, Arc::clone(&state));
+        let agent = build_test_agent().await;
+        let agent_id = agent.agent_id().clone();
+        let content_hash: DeploymentContentHash = "e".repeat(64).parse().expect("content hash");
+        let mut booted = make_booted(agent.clone(), "callback-owner");
+        booted.provenance = crate::agent_package::DeploymentProvenance::Repository {
+            content_hash: content_hash.clone(),
+            artifact_hash: ArtifactHash::from_bytes(b"callback-owner-revision"),
+            version: 1,
+        };
+        {
+            let mut agents = runner.agents.write().expect("RwLock poison");
+            agents.insert("callback-owner".to_string(), booted);
+            let mut routed = runner.routed_agents.write().expect("RwLock poison");
+            routed.insert(
+                baml_rt_core::AgentRouteKey::new(
+                    baml_rt_core::AgentPackageName::parse("callback-owner").unwrap(),
+                ),
+                agent,
+            );
+        }
+        schedule_due_callback(&state, "callback-owner", &agent_id, "first").await;
+        schedule_due_callback(&state, "callback-owner", &agent_id, "second").await;
+        let unrelated = schedule_due_callback(&state, "other-agent", &agent_id, "unrelated").await;
+
+        let removed = DeploymentManager::undeploy_by_hash(runner.as_ref(), &content_hash, None)
+            .await
+            .expect("undeploy");
+
+        assert!(removed.removed);
+        let due = state.list_due_callbacks(u64::MAX >> 1, 10).await.unwrap();
+        let due_ids = due
+            .iter()
+            .map(|callback| callback.callback_id.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            due_ids,
+            vec![unrelated.as_str()],
+            "an undeploy request drops the package's callbacks and no others"
+        );
+    }
 }

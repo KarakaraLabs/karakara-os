@@ -8,8 +8,9 @@ use std::sync::{
 };
 
 use baml_rt_core::{
-    BamlRtError, Result, callback_scheduling_scopes_differ_from_dispatch, clock_events,
-    event_subscription::EventSourceKey,
+    AgentPackageName, BamlRtError, EventSchemaVersion, EventSourceKind, Result,
+    callback_scheduling_scopes_differ_from_dispatch, clock_events,
+    event_subscription::{EventSourceKey, PublishedEvent, subscriptions_match_published_event},
     ids::{ContextId, ExternalId, TaskId},
     now_unix_ms,
 };
@@ -23,6 +24,7 @@ use tracing::debug;
 use uuid::Uuid;
 
 use crate::{
+    callback_producer::{CALLBACK_EVENT_SCHEMA_VERSION, CALLBACK_SOURCE_KIND},
     callback_store::{
         CancelCallbackSelector, ScheduleCallbackRequest, StoredCallback, require_callback_store,
     },
@@ -131,8 +133,10 @@ async fn schedule_callback(
             )
         }
     };
+    let source_key = normalize_source_key(&input.source_key)?;
+    ensure_caller_receives(session_ctx, &requesting_agent_package, &source_key)?;
     let request = ScheduleCallbackRequest {
-        source_key: normalize_source_key(&input.source_key)?,
+        source_key,
         dedupe_key,
         payload: input.payload.into_inner(),
         scheduled_for_unix_ms,
@@ -141,7 +145,7 @@ async fn schedule_callback(
         task_id: task_id.clone(),
         scheduling_context_id: Some(scheduling_context_id.clone()),
         scheduling_task_id: Some(scheduling_task_id.clone()),
-        requesting_agent_id: Some(session_ctx.agent_id.as_str().to_string()),
+        requesting_agent_id: session_ctx.agent_id.clone(),
         requesting_agent_package,
         requesting_message_id: None,
     };
@@ -245,6 +249,34 @@ async fn cancel_callback(
             .map(|callback| callback.source_key.clone()),
         dedupe_key: cancelled.and_then(|callback| callback.dedupe_key),
     }))
+}
+
+/// Refuse a callback the scheduling agent could never receive: only it is dispatched the
+/// callback, and only when its own Subscriptions match the key.
+fn ensure_caller_receives(
+    session_ctx: &ToolSessionContext,
+    agent_package: &AgentPackageName,
+    source_key: &str,
+) -> Result<()> {
+    let event = PublishedEvent {
+        schema_version: EventSchemaVersion::parse(CALLBACK_EVENT_SCHEMA_VERSION)
+            .expect("static callback schema version"),
+        source_kind: EventSourceKind::parse(CALLBACK_SOURCE_KIND)
+            .expect("static callback source kind"),
+        source_key: EventSourceKey::parse(source_key).ok_or_else(|| {
+            BamlRtError::InvalidArgument(format!(
+                "system/callback sourceKey '{source_key}' has an invalid format"
+            ))
+        })?,
+    };
+    if subscriptions_match_published_event(&session_ctx.subscriptions, &event) {
+        return Ok(());
+    }
+    Err(BamlRtError::InvalidArgument(format!(
+        "system/callback sourceKey '{source_key}' does not match any subscription of agent \
+         '{agent_package}', so the callback could never be delivered; add a `system.callback.v1` \
+         subscription matching it to the manifest"
+    )))
 }
 
 fn normalize_source_key(raw: &str) -> Result<String> {
