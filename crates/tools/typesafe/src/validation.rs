@@ -7,7 +7,7 @@ use std::{collections::BTreeMap, fmt, marker::PhantomData};
 use baml_rt_observability::record_typesafe_provider_invariant_drift;
 use baml_rt_tools::OpaqueJson;
 use serde::{Deserialize, Deserializer, Serialize, de};
-use serde_json::Value;
+use serde_json::{Number, Value};
 
 use crate::{
     ChoiceAnswer, ChoiceQuestion, NoulAnswer, ScoreAnswer, ScoreQuestion, SystemOneAnswer,
@@ -467,16 +467,19 @@ enum ProviderAnswer {
 #[derive(Debug, Deserialize)]
 struct ProviderChoiceAnswer {
     choice: String,
-    #[serde(deserialize_with = "deserialize_unique_btree_map")]
+    #[serde(deserialize_with = "deserialize_unique_f64_map")]
     probabilities: BTreeMap<String, f64>,
+    #[serde(deserialize_with = "deserialize_f64")]
     confidence: f64,
 }
 
 #[derive(Debug, Deserialize)]
 struct ProviderScoreAnswer {
+    #[serde(deserialize_with = "deserialize_f64")]
     score: f64,
-    #[serde(deserialize_with = "deserialize_unique_btree_map")]
+    #[serde(deserialize_with = "deserialize_unique_f64_map")]
     probabilities: BTreeMap<String, f64>,
+    #[serde(deserialize_with = "deserialize_f64")]
     confidence: f64,
     #[serde(default, deserialize_with = "deserialize_optional_unique_btree_map")]
     legend: Option<BTreeMap<String, Value>>,
@@ -484,6 +487,7 @@ struct ProviderScoreAnswer {
 
 #[derive(Debug, Deserialize)]
 struct ProviderNoulAnswer {
+    #[serde(deserialize_with = "deserialize_f64")]
     noul: f64,
 }
 
@@ -736,6 +740,34 @@ where
     }
 
     deserializer.deserialize_map(UniqueMapVisitor(PhantomData))
+}
+
+/// Read a float inside [`ProviderAnswer`].
+///
+/// `serde_json/arbitrary_precision` is on workspace-wide, and then a plain `f64` cannot be read
+/// from JSON text inside an internally tagged enum. [`Number`] can.
+fn deserialize_f64<'de, D>(deserializer: D) -> Result<f64, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    number_to_f64(&Number::deserialize(deserializer)?)
+}
+
+/// [`deserialize_unique_btree_map`] for floats; see [`deserialize_f64`].
+fn deserialize_unique_f64_map<'de, D>(deserializer: D) -> Result<BTreeMap<String, f64>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    deserialize_unique_btree_map::<D, Number>(deserializer)?
+        .into_iter()
+        .map(|(key, number)| Ok((key, number_to_f64(&number)?)))
+        .collect()
+}
+
+fn number_to_f64<E: de::Error>(number: &Number) -> Result<f64, E> {
+    number
+        .as_f64()
+        .ok_or_else(|| de::Error::custom("number out of range"))
 }
 
 fn deserialize_optional_unique_btree_map<'de, D, T>(

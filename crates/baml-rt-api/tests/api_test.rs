@@ -1312,7 +1312,7 @@ async fn get_agents_returns_discovery_list() {
         .await
         .unwrap();
     let snapshot = response_snapshot(status, &body);
-    insta::assert_json_snapshot!(snapshot);
+    test_support::assert_json_value_snapshot!(snapshot);
 }
 
 #[tokio::test]
@@ -1335,7 +1335,7 @@ async fn get_agents_empty_list_returns_200() {
         .await
         .unwrap();
     let snapshot = response_snapshot(status, &body);
-    insta::assert_json_snapshot!(snapshot);
+    test_support::assert_json_value_snapshot!(snapshot);
 }
 
 #[tokio::test]
@@ -1369,7 +1369,7 @@ async fn get_agents_returns_agent_cards_when_present() {
         .await
         .unwrap();
     let snapshot = response_snapshot(status, &body);
-    insta::assert_json_snapshot!(snapshot);
+    test_support::assert_json_value_snapshot!(snapshot);
 }
 
 #[tokio::test]
@@ -1558,7 +1558,7 @@ async fn get_openapi_json_returns_spec() {
     if let Some(version) = snapshot.pointer_mut("/body/info/version") {
         *version = Value::String("[crate_version]".to_string());
     }
-    insta::assert_json_snapshot!(snapshot);
+    test_support::assert_json_value_snapshot!(snapshot);
 }
 
 #[tokio::test]
@@ -1703,7 +1703,7 @@ async fn post_a2a_returns_jsonrpc_array() {
         .await
         .unwrap();
     let snapshot = response_snapshot(status, &body);
-    insta::assert_json_snapshot!(snapshot);
+    test_support::assert_json_value_snapshot!(snapshot);
 }
 
 #[tokio::test]
@@ -1743,7 +1743,7 @@ async fn post_dispatch_returns_buffered_ack() {
         .await
         .unwrap();
     let snapshot = response_snapshot(status, &body);
-    insta::assert_json_snapshot!(snapshot);
+    test_support::assert_json_value_snapshot!(snapshot);
 }
 
 #[tokio::test]
@@ -2000,7 +2000,7 @@ async fn get_mermaid_context_returns_snapshot() {
         .await
         .unwrap();
     let snapshot = response_snapshot(status, &body);
-    insta::assert_json_snapshot!(snapshot);
+    test_support::assert_json_value_snapshot!(snapshot);
 }
 
 #[tokio::test]
@@ -2027,7 +2027,7 @@ async fn get_mermaid_task_returns_snapshot() {
         .await
         .unwrap();
     let snapshot = response_snapshot(status, &body);
-    insta::assert_json_snapshot!(snapshot);
+    test_support::assert_json_value_snapshot!(snapshot);
 }
 
 #[tokio::test]
@@ -2058,7 +2058,7 @@ async fn get_provenance_llm_calls_returns_snapshot() {
         .await
         .unwrap();
     let snapshot = response_snapshot(status, &body);
-    insta::assert_json_snapshot!(snapshot);
+    test_support::assert_json_value_snapshot!(snapshot);
 }
 
 #[tokio::test]
@@ -2124,7 +2124,7 @@ async fn get_provenance_aggregates_unavailable_returns_501_snapshot() {
         .await
         .unwrap();
     let snapshot = response_snapshot(status, &body);
-    insta::assert_json_snapshot!(snapshot);
+    test_support::assert_json_value_snapshot!(snapshot);
 }
 
 #[tokio::test]
@@ -2155,7 +2155,7 @@ async fn get_provenance_tool_calls_returns_snapshot() {
         .await
         .unwrap();
     let snapshot = response_snapshot(status, &body);
-    insta::assert_json_snapshot!(snapshot);
+    test_support::assert_json_value_snapshot!(snapshot);
 }
 
 #[tokio::test]
@@ -2182,7 +2182,7 @@ async fn get_provenance_messages_returns_snapshot() {
         .await
         .unwrap();
     let snapshot = response_snapshot(status, &body);
-    insta::assert_json_snapshot!(snapshot);
+    test_support::assert_json_value_snapshot!(snapshot);
 }
 
 #[tokio::test]
@@ -2209,7 +2209,7 @@ async fn get_conversation_history_returns_snapshot() {
         .await
         .unwrap();
     let snapshot = response_snapshot(status, &body);
-    insta::assert_json_snapshot!(snapshot);
+    test_support::assert_json_value_snapshot!(snapshot);
 }
 
 #[tokio::test]
@@ -2266,7 +2266,7 @@ async fn get_conversation_history_pagination_returns_snapshot() {
         "page1": response_snapshot(status_1, &body_1),
         "page2": response_snapshot(status_2, &body_2),
     });
-    insta::assert_json_snapshot!(snapshot);
+    test_support::assert_json_value_snapshot!(snapshot);
 }
 
 #[tokio::test]
@@ -2292,7 +2292,7 @@ async fn get_conversation_history_invalid_cursor_returns_400_snapshot() {
         .await
         .unwrap();
     let snapshot = response_snapshot(status, &body);
-    insta::assert_json_snapshot!(snapshot);
+    test_support::assert_json_value_snapshot!(snapshot);
 }
 
 #[tokio::test]
@@ -2321,7 +2321,7 @@ async fn get_context_index_returns_snapshot() {
         .await
         .unwrap();
     let snapshot = response_snapshot(status, &body);
-    insta::assert_json_snapshot!(snapshot);
+    test_support::assert_json_value_snapshot!(snapshot);
 }
 
 #[tokio::test]
@@ -2355,7 +2355,7 @@ async fn get_context_index_cursor_scope_mismatch_returns_400() {
         .await
         .unwrap();
     let snapshot = response_snapshot(status, &body);
-    insta::assert_json_snapshot!(snapshot);
+    test_support::assert_json_value_snapshot!(snapshot);
 }
 
 #[tokio::test]
@@ -2408,7 +2408,7 @@ async fn get_provenance_llm_calls_pagination_returns_snapshot() {
         "page1": response_snapshot(status_1, &body_1),
         "page2": response_snapshot(status_2, &body_2),
     });
-    insta::assert_json_snapshot!(snapshot);
+    test_support::assert_json_value_snapshot!(snapshot);
 }
 
 #[tokio::test]
@@ -2465,7 +2465,7 @@ async fn get_provenance_llm_calls_filter_sort_and_drilldown_returns_snapshot() {
         "filtered": response_snapshot(filtered_status, &filtered_body),
         "drilldown": response_snapshot(drilled_status, &drilled_body),
     });
-    insta::assert_json_snapshot!(snapshot);
+    test_support::assert_json_value_snapshot!(snapshot);
 }
 
 #[tokio::test]
@@ -2495,7 +2495,7 @@ async fn get_provenance_tool_calls_filter_sort_returns_snapshot() {
         .await
         .unwrap();
     let snapshot = response_snapshot(status, &body);
-    insta::assert_json_snapshot!(snapshot);
+    test_support::assert_json_value_snapshot!(snapshot);
 }
 
 #[tokio::test]
@@ -2543,7 +2543,7 @@ async fn get_provenance_failure_evidence_linked_modes_returns_snapshot() {
         "llm_linked_prompt_rejected": response_snapshot(llm_status, &llm_body),
         "tool_linked_emitted_message": response_snapshot(tool_status, &tool_body),
     });
-    insta::assert_json_snapshot!(snapshot);
+    test_support::assert_json_value_snapshot!(snapshot);
 }
 
 #[tokio::test]
@@ -2571,7 +2571,7 @@ async fn get_mermaid_context_emits_http_and_handler_spans() {
         "status": response.status().as_u16(),
         "spans": spans_snapshot_for_test(&spans, "get_mermaid_context_emits_http_and_handler_spans"),
     });
-    insta::assert_json_snapshot!(snapshot);
+    test_support::assert_json_value_snapshot!(snapshot);
 }
 
 // ── Auth boundary tests ──────────────────────────────────────────────

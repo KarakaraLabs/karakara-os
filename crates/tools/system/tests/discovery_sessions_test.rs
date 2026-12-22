@@ -150,15 +150,18 @@ fn assert_discovery_output_and_scope_snapshots(
     scope_name: &'static str,
     output: serde_json::Value,
 ) {
-    insta::assert_json_snapshot!(output_name, snapshot_safe_tool_output(output.clone()));
-    insta::assert_json_snapshot!(
+    test_support::assert_json_value_snapshot!(
+        output_name,
+        snapshot_safe_tool_output(output.clone())
+    );
+    test_support::assert_json_value_snapshot!(
         scope_name,
         redact_runtime_fields(discovery_request_payload(&output))
     );
 }
 
 fn assert_discovery_redacted_json_snapshot(name: &'static str, value: serde_json::Value) {
-    insta::assert_json_snapshot!(name, redact_runtime_fields(value));
+    test_support::assert_json_value_snapshot!(name, redact_runtime_fields(value));
 }
 
 async fn seeded_store_for_context(

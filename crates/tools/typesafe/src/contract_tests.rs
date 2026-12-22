@@ -562,7 +562,7 @@ fn schema_covers_all_question_and_answer_variants() {
             "schema must contain the {tag} variant"
         );
     }
-    insta::assert_json_snapshot!("system_one_json_schema", schema);
+    test_support::assert_json_value_snapshot!("system_one_json_schema", schema);
 }
 
 #[test]
@@ -656,7 +656,7 @@ async fn imperative_quickjs_path_returns_production_disabled_envelope() {
     assert_eq!(envelope["error"]["disposition"], "inform_and_continue");
     assert_eq!(envelope["error"]["retryable"], false);
     assert!(envelope["error"]["retry_after_ms"].is_null());
-    insta::assert_json_snapshot!("imperative_error_envelope", envelope);
+    test_support::assert_json_value_snapshot!("imperative_error_envelope", envelope);
 }
 
 #[tokio::test]
@@ -692,7 +692,7 @@ async fn invoke_tool_bridge_returns_one_shot_error_envelope() {
     assert_eq!(envelope["error"]["disposition"], "inform_and_continue");
     assert_eq!(envelope["error"]["retryable"], false);
     assert!(envelope["error"]["retry_after_ms"].is_null());
-    insta::assert_json_snapshot!("invoke_tool_disabled_envelope", envelope);
+    test_support::assert_json_value_snapshot!("invoke_tool_disabled_envelope", envelope);
 }
 
 #[tokio::test]

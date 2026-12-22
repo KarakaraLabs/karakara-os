@@ -55,6 +55,7 @@ url = { workspace = true }
 uuid = { workspace = true }
 
 [dev-dependencies]
+test-support = { path = "../test-support" }
 async-trait = { workspace = true }
 # `test-util` enables tokio's paused clock (`#[tokio::test(start_paused)]`) used
 # by the runtime_progress ticker test. Dev-only: feature unification adds it for

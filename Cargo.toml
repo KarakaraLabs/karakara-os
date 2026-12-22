@@ -83,7 +83,8 @@ categories = ["asynchronous", "command-line-utilities", "development-tools"]
 # Core
 clap = { version = "4", features = ["derive", "env"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# `arbitrary_precision` matches BAML v1 (#150), which turns it on for the whole build.
+serde_json = { version = "1", features = ["arbitrary_precision"] }
 serde_jcs = "0.2"
 anyhow = "1"
 thiserror = "2"
