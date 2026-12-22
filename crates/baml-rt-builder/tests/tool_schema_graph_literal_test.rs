@@ -4,11 +4,17 @@
 
 //! Literal support for the canonical tool schema graph.
 
-use std::collections::HashMap;
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::{Path, PathBuf},
+};
 
-use baml_rt_builder::builder::tool_schema_graph::{
-    SchemaDeclarationKind, SchemaLiteral, SchemaTypeRef, ToolSchemaGraph,
-    baml::render_tool_schema_baml,
+use baml_rt_builder::builder::{
+    baml_ir::BamlIr,
+    tool_schema_graph::{
+        SchemaDeclarationKind, SchemaLiteral, SchemaTypeRef, ToolSchemaGraph,
+        baml::render_tool_schema_baml,
+    },
 };
 use serde_json::{Value, json};
 
@@ -25,14 +31,9 @@ fn lower_root(schema: Value) -> Result<ToolSchemaGraph, String> {
 }
 
 fn compile(baml: &str) {
-    let files = HashMap::from([("literal.baml".to_string(), baml.to_string())]);
-    baml_runtime::BamlRuntime::from_file_content(
-        "test",
-        &files,
-        HashMap::<String, String>::new(),
-        internal_baml_core::feature_flags::FeatureFlags::default(),
-    )
-    .unwrap_or_else(|error| panic!("rendered BAML must compile: {error}\n{baml}"));
+    let files = BTreeMap::from([(PathBuf::from("literal.baml"), baml.to_string())]);
+    BamlIr::from_files(Path::new("test"), &files)
+        .unwrap_or_else(|error| panic!("rendered BAML must compile: {error}\n{baml}"));
 }
 
 #[test]

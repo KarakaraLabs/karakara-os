@@ -1,5 +1,6 @@
 ---
 source: crates/baml-rt-builder/tests/codegen_test.rs
+assertion_line: 359
 expression: baml_output
 ---
 type MathOperation = "Add" | "Subtract" | "Multiply" | "Divide"
@@ -8,5 +9,4 @@ class Expression {
   left int
   operation MathOperation
   right int
-  @@dynamic
 }

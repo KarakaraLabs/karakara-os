@@ -1,17 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Semiotic AI, Inc.
+// SPDX-FileCopyrightText: 2026 Karakara Labs
 //
 // SPDX-License-Identifier: Apache-2.0
 
-//! Single owner of canonical model-facing prompt order.
+//! Single owner of canonical model-facing prompt order (BAML v1 backtick templates).
 //!
 //! Callers describe the **shape** they want — authored non-FSM, unified-primary phase, or
 //! tool-session phase (entry / active) — and the compositor emits a `String` whose opening is
 //! byte-identical across every shape so OpenAI prefix-cache hits across all prompts in an
 //! agent package. No caller pushes prefix / transcript / output-format strings by hand.
-//!
-//! Only one prompt in the workspace bypasses this skeleton: the synthetic catalog function
-//! `AgentToolSchemaCatalog__bamlrt`, whose body is exactly `{{ ctx.output_format }}` so BAML's
-//! renderer can produce the catalog text without recursing on itself.
 
 use baml_rt_tools::{
     CONVERSATION_TRANSCRIPT_TAG, SESSION_STEP_STABLE_PREFIX_BAML, TOOL_SCHEMA_PRELUDE_TAG,
@@ -61,8 +58,13 @@ pub struct UnifiedPrimaryPhaseSpec<'a> {
     pub phase_policy: &'a str,
 }
 
+/// Escape plain prose for inclusion inside a BAML v1 backtick prompt template.
+pub(crate) fn escape_v1_prompt_prose(text: &str) -> String {
+    text.replace('`', r"\`")
+}
+
 /// Single domain object — all prompt assembly flows through this. Stateless; methods just emit
-/// strings according to the canonical segment order.
+/// BAML v1 backtick-template strings according to the canonical segment order.
 pub struct PromptCompositor;
 
 impl PromptCompositor {
@@ -84,15 +86,15 @@ impl PromptCompositor {
                 .len()
                 .saturating_add(TOOL_SCHEMA_PRELUDE_TAG.len().saturating_mul(4))
                 .saturating_add(CONVERSATION_TRANSCRIPT_TAG.len().saturating_mul(4))
-                .saturating_add(128),
+                .saturating_add(192),
         );
         push_stable_prefix(&mut out, layout.stable_prefix);
         push_transcript_if_block(&mut out);
         out
     }
 
-    /// Render an authored non-FSM function's `prompt #"..."#` inner body in canonical order:
-    /// stable prefix → transcript if-block → sanitized author body → output binding line →
+    /// Render an authored non-FSM function's `prompt: \`...\`` inner body in canonical order:
+    /// stable prefix → transcript if-let block → sanitized author body → output binding line →
     /// generated selection hint. Used by the BAML source rewriter on every authored function
     /// except the IR-inlined parents (session-plan + unified-primary).
     pub fn authored_non_fsm(author_inner: &str, selection_hint: &str) -> String {
@@ -142,7 +144,7 @@ impl PromptCompositor {
     }
 
     fn render_layout(layout: PromptLayout<'_>) -> String {
-        let mut out = String::with_capacity(layout.post_history.task_body.len() + 768);
+        let mut out = String::with_capacity(layout.post_history.task_body.len() + 1024);
         push_stable_prefix(&mut out, layout.stable_prefix);
         push_transcript_if_block(&mut out);
         if layout.post_history.render_archive_receipt {
@@ -157,7 +159,7 @@ impl PromptCompositor {
 }
 
 fn push_stable_prefix(out: &mut String, _spec: StablePrefixSpec) {
-    out.push_str(SESSION_STEP_STABLE_PREFIX_BAML);
+    out.push_str(&escape_v1_prompt_prose(SESSION_STEP_STABLE_PREFIX_BAML));
     push_tool_schema_prelude_if_block(out);
 }
 
@@ -181,29 +183,24 @@ fn push_transcript_if_block(out: &mut String) {
     if !out.ends_with('\n') {
         out.push('\n');
     }
-    out.push_str("{% if ctx.tags['");
+    out.push_str("${if let _transcript: string = ");
     out.push_str(CONVERSATION_TRANSCRIPT_TAG);
-    out.push_str("'] %}\nSession history:\n{{ ctx.tags['");
-    out.push_str(CONVERSATION_TRANSCRIPT_TAG);
-    out.push_str("'] }}\n{% endif %}\n");
+    out.push_str(" { `\nSession history:\n${_transcript}\n` } else { \"\" }}\n");
 }
 
 fn push_archive_receipt_if_block(out: &mut String) {
-    out.push_str("{% if session_context.last_receipt %}\nCompleted tool result:\n");
-    out.push_str("{{ session_context.last_receipt.archive_ref }} · {{ session_context.last_receipt.tool_name }}:{{ session_context.last_receipt.action_identity }} · {{ session_context.last_receipt.line_count }}L · {{ session_context.last_receipt.size_display }} · {{ session_context.last_receipt.completion }}\n");
-    out.push_str("Result body is archived and is not visible yet.\n");
-    out.push_str("{% if session_context.last_receipt.search_hints %}Search hints: {{ session_context.last_receipt.search_hints | join(', ') }}\n{% endif %}");
-    out.push_str("Next: SearchRead using this archive ref with a concrete filter, PageRead using this archive ref with a small limit, or finish. Do not repeat the completed Send.\n{% endif %}\n");
-    out.push_str("{% if session_context.archives %}Recent archives:\n{% for archive in session_context.archives %}{{ archive.archive_ref }} · {{ archive.header }}\n{% endfor %}{% endif %}\n");
+    out.push_str(
+        "${if let _sc: SessionContext = session_context { `${if let _receipt: ArchiveReceipt = _sc.last_receipt { `\nCompleted tool result:\n${_receipt.archive_ref} · ${_receipt.tool_name}:${_receipt.action_identity} · ${_receipt.line_count}L · ${_receipt.size_display} · ${_receipt.completion}\nResult body is archived and is not visible yet.\n${if let _hints: string[] = _receipt.search_hints { if (_hints.length() > 0) { `Search hints: ${_hints.join(\", \")}\n` } else { \"\" } } else { \"\" }}Next: SearchRead using this archive ref with a concrete filter, PageRead using this archive ref with a small limit, or finish. Do not repeat the completed Send.\n` } else { \"\" }}${if let _archives: ArchiveLedgerEntry[] = _sc.archives { if (_archives.length() > 0) { `Recent archives:\n${for (let _archive in _archives)}${_archive.archive_ref} · ${_archive.header}\n${endfor}` } else { \"\" } } else { \"\" }}` } else { \"\" }}\n",
+    );
 }
 
 fn push_output_contract(out: &mut String, contract: OutputContractSpec<'_>) {
     match contract {
-        OutputContractSpec::OutputFormat => out.push_str("{{ ctx.output_format }}\n"),
+        OutputContractSpec::OutputFormat => out.push_str("${ctx.output_format()}\n"),
         OutputContractSpec::Text(text) => {
             let trimmed = text.trim_end();
             if !trimmed.is_empty() {
-                out.push_str(trimmed);
+                out.push_str(&escape_v1_prompt_prose(trimmed));
                 out.push('\n');
             }
         }
@@ -215,7 +212,7 @@ fn push_selection_hint(out: &mut String, selection_hint: &str) {
         return;
     }
     out.push('\n');
-    out.push_str(selection_hint.trim_end());
+    out.push_str(&escape_v1_prompt_prose(selection_hint.trim_end()));
     out.push('\n');
 }
 
@@ -224,18 +221,16 @@ fn push_phase_policy(out: &mut String, phase_policy: Option<&str>) {
         let trimmed = policy.trim();
         if !trimmed.is_empty() {
             out.push('\n');
-            out.push_str(trimmed);
+            out.push_str(&escape_v1_prompt_prose(trimmed));
             out.push('\n');
         }
     }
 }
 
 fn push_tool_schema_prelude_if_block(out: &mut String) {
-    out.push_str("{% if ctx.tags['");
+    out.push_str("${if let _prelude: string = ");
     out.push_str(TOOL_SCHEMA_PRELUDE_TAG);
-    out.push_str("'] %}\nTool and operation types:\n{{ ctx.tags['");
-    out.push_str(TOOL_SCHEMA_PRELUDE_TAG);
-    out.push_str("'] }}\n\n{% endif %}\n");
+    out.push_str(" { `\nTool and operation types:\n${_prelude}\n\n` } else { \"\" }}\n");
 }
 
 #[cfg(test)]
@@ -272,7 +267,7 @@ mod tests {
             "Plan things.",
             "Return exactly one output matching the schema below.\n",
         );
-        assert_eq!(s.matches("{{ ctx.output_format }}").count(), 1);
+        assert_eq!(s.matches("${ctx.output_format()}").count(), 1);
         assert!(s.contains("Plan things."));
         let hist_pos = s.find("Session history:").expect("history");
         let task_pos = s.find("Plan things.").expect("task");
@@ -287,16 +282,16 @@ mod tests {
             selection_hint: "Use `op` as the discriminator: \"Open\" | \"SearchRead\".\nDo not add text before or after the JSON object.\n",
             phase_policy: "Phase policy:\n- Entry excludes Send.\n",
         });
-        assert_eq!(s.matches("{{ ctx.output_format }}").count(), 0);
+        assert_eq!(s.matches("${ctx.output_format()}").count(), 0);
         assert!(s.contains(
-            "Return exactly one JSON object of type `XOpenStep | ArchiveSearchReadStep`."
+            r"Return exactly one JSON object of type \`XOpenStep | ArchiveSearchReadStep\`."
         ));
         assert!(s.contains("Phase policy:"));
         assert!(s.contains("Current step instructions:"));
         let hist_pos = s.find("Session history:").expect("history");
         let task_pos = s.find("IR body.").expect("task");
         let contract_pos = s
-            .find("Return exactly one JSON object of type `XOpenStep | ArchiveSearchReadStep`.")
+            .find(r"Return exactly one JSON object of type \`XOpenStep | ArchiveSearchReadStep\`.")
             .expect("contract");
         assert!(hist_pos < task_pos, "history must precede task body");
         assert!(
@@ -320,10 +315,10 @@ mod tests {
             history < receipt && receipt < task,
             "receipt placement: {s}"
         );
-        assert!(s.contains("session_context.last_receipt.archive_ref"));
+        assert!(s.contains("_receipt.archive_ref"));
         assert!(s.contains("Result body is archived and is not visible yet."));
         assert!(s.contains("Do not repeat the completed Send."));
-        assert!(!s.contains("{{ session_context }}"));
+        assert!(!s.contains("${session_context}"));
     }
 
     #[test]
@@ -334,12 +329,14 @@ mod tests {
             selection_hint: "Choose the matching object type.\nDo not add text before or after the JSON object.\n",
             phase_policy: "Phase policy:\n- Structured only.\n",
         });
-        assert_eq!(s.matches("{{ ctx.output_format }}").count(), 0);
+        assert_eq!(s.matches("${ctx.output_format()}").count(), 0);
         assert!(s.contains("Phase policy:"));
         let hist_pos = s.find("Session history:").expect("history");
         let task_pos = s.find("IR body.").expect("task");
         let contract_pos = s
-            .find("Return exactly one JSON object of type `WorkflowPlan | CoordinatorStructuredAskUser`.")
+            .find(
+                r"Return exactly one JSON object of type \`WorkflowPlan | CoordinatorStructuredAskUser\`.",
+            )
             .expect("contract present");
         assert!(hist_pos < task_pos, "history must precede task body");
         assert!(

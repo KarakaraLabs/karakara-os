@@ -46,24 +46,24 @@ class ClickUpPriorityIntent {
   statuses string[]? @description("Every task status the conversation is currently about, for example the statuses of the tasks just listed. Use instead of status_filter when more than one applies.")
 }
 
-function InferClickUpIntent() -> NeedClarification | NotRelevant | ClickUpIntent | ClickUpPriorityIntent {
-  client DefaultClient
-  prompt #"Archive refs: `@N` names a visible tool-result handle, not its content. Read archive content with SearchRead or PageRead before relying on it; `@N:L` / `@N:L1-L2` address lines inside an archive.
-History refs: `#N` numbers lines in Session history.
+function InferClickUpIntent(
+  conversation_transcript: string?,
+  tool_schema_prelude: string?,
+) -> NeedClarification | NotRelevant | ClickUpIntent | ClickUpPriorityIntent {
+  client: DefaultClient()
+  prompt: `Archive refs: \`@N\` names a visible tool-result handle, not its content. Read archive content with SearchRead or PageRead before relying on it; \`@N:L\` / \`@N:L1-L2\` address lines inside an archive.
+History refs: \`#N\` numbers lines in Session history.
 
-{% if ctx.tags['tool_schema_prelude'] %}
+${if let _prelude: string = tool_schema_prelude { `
 Tool and operation types:
-{{ ctx.tags['tool_schema_prelude'] }}
+${_prelude}
 
-{% endif %}
-{% if ctx.tags['conversation_transcript'] %}
+` } else { "" }}
+${if let _transcript: string = conversation_transcript { `
 Session history:
-{{ ctx.tags['conversation_transcript'] }}
-{% endif %}
+${_transcript}
+` } else { "" }}
 Current step instructions:
-
-Archive refs: `@N` names a visible tool-result handle, not evidence by itself. Read archive content with SearchRead or PageRead before citing `@N:L` or `@N:L1-L2`.
-Evidence refs: use `#N` for transcript evidence already visible in Session history, `@N:L` / `@N:L1-L2` for materialized archive lines, and prefix `!` for counter-evidence.
 
 You are the intent classifier for a ClickUp workspace assistant.
     Your only job is to categorise the user's message — do NOT fetch data or execute actions.
@@ -160,17 +160,17 @@ You are the intent classifier for a ClickUp workspace assistant.
 
     Classify from Session history above (host ingress poll and per-unit task lines).
 
-{{ ctx.output_format }}
+${ctx.output_format()}
 
 Return exactly one JSON object.
-Select the object shape with discriminator `kind`:
-- `kind: "clarify"` -> NeedClarification
-- `kind: "not_relevant"` -> NotRelevant
-- `kind: "intent"` -> ClickUpIntent
-- `kind: "prioritize"` -> ClickUpPriorityIntent
-Set `kind` exactly. Do not mix fields from different object shapes.
+Select the object shape with discriminator \`kind\`:
+- \`kind: "clarify"\` -> NeedClarification
+- \`kind: "not_relevant"\` -> NotRelevant
+- \`kind: "intent"\` -> ClickUpIntent
+- \`kind: "prioritize"\` -> ClickUpPriorityIntent
+Set \`kind\` exactly. Do not mix fields from different object shapes.
 Do not add text before or after the JSON object.
-"#
+`
 }
 
 /// One row in the ClickUp host plan — wire keys match coordination `StandardAgentPlanStep`.
@@ -187,29 +187,31 @@ class ClickUpStructuredPlan {
   plan_steps ClickUpPlanStep[] @description("Ordered steps: at least one clickup-execute, then exactly one clickup-format as the LAST step. Extra clickup-execute rows only when separate tool passes are needed.")
 }
 
-/// Phase 2 — Plan ClickUp work. Contract is in `ClickUpStructuredPlan` / `ClickUpPlanStep` and `{{ ctx.output_format }}`.
-function PlanClickUpWork(intent: string, operation_kind: string) -> ClickUpStructuredPlan {
-  client DefaultClient
-  prompt #"Archive refs: `@N` names a visible tool-result handle, not its content. Read archive content with SearchRead or PageRead before relying on it; `@N:L` / `@N:L1-L2` address lines inside an archive.
-History refs: `#N` numbers lines in Session history.
+/// Phase 2 — Plan ClickUp work. Contract is in `ClickUpStructuredPlan` / `ClickUpPlanStep` and `${ctx.output_format()}`.
+function PlanClickUpWork(
+  intent: string,
+  operation_kind: string,
+  conversation_transcript: string?,
+  tool_schema_prelude: string?,
+) -> ClickUpStructuredPlan {
+  client: DefaultClient()
+  prompt: `Archive refs: \`@N\` names a visible tool-result handle, not its content. Read archive content with SearchRead or PageRead before relying on it; \`@N:L\` / \`@N:L1-L2\` address lines inside an archive.
+History refs: \`#N\` numbers lines in Session history.
 
-{% if ctx.tags['tool_schema_prelude'] %}
+${if let _prelude: string = tool_schema_prelude { `
 Tool and operation types:
-{{ ctx.tags['tool_schema_prelude'] }}
+${_prelude}
 
-{% endif %}
-{% if ctx.tags['conversation_transcript'] %}
+` } else { "" }}
+${if let _transcript: string = conversation_transcript { `
 Session history:
-{{ ctx.tags['conversation_transcript'] }}
-{% endif %}
+${_transcript}
+` } else { "" }}
 Current step instructions:
 
-Archive refs: `@N` names a visible tool-result handle, not evidence by itself. Read archive content with SearchRead or PageRead before citing `@N:L` or `@N:L1-L2`.
-Evidence refs: use `#N` for transcript evidence already visible in Session history, `@N:L` / `@N:L1-L2` for materialized archive lines, and prefix `!` for counter-evidence.
-
 You are the planner for a ClickUp workspace assistant.
-    Validated intent: {{ intent }}
-    Operation kind: {{ operation_kind }}
+    Validated intent: ${intent}
+    Operation kind: ${operation_kind}
     Plan only — do NOT call tools or fetch data.
 
     Output ClickUpStructuredPlan (not StandardStructuredPlan):
@@ -229,7 +231,7 @@ You are the planner for a ClickUp workspace assistant.
     - Prefer ONE clickup-execute step. Extra execute steps are accepted only when they are genuinely separate
       passes, and TypeScript collapses consecutive read-only execute steps into one anyway because evidence
       does not carry across executor loops.
-    - Set `expects` on every execute step to the evidence that step must produce: "task_list" when the step
+    - Set \`expects\` on every execute step to the evidence that step must produce: "task_list" when the step
       must return tasks, "task_detail" for one task record, "navigation" for teams/spaces/lists only,
       "write_confirmation" for a successful create/update/delete. Use "none" for clickup-format.
     - Respect operation_kind: read vs write vs delete in sub_messages (delete flow needs confirmation semantics in executor).
@@ -237,11 +239,11 @@ You are the planner for a ClickUp workspace assistant.
     - When the session transcript below is present, you may shorten later execute sub_messages when IDs are
       already in history, but you MUST still include ≥1 clickup-execute before clickup-format.
 
-{{ ctx.output_format }}
+${ctx.output_format()}
 
-Return exactly one `ClickUpStructuredPlan` JSON object.
+Return exactly one \`ClickUpStructuredPlan\` JSON object.
 Do not add text before or after the JSON object.
-"#
+`
 }
 
 class FinalResponse {
@@ -251,38 +253,43 @@ class FinalResponse {
 
 /// Formats a priority result after TypeScript has traversed ClickUp and validated Jev's typed output.
 /// It receives evidence only; it does not choose tools or re-rank tasks.
-function FormatClickUpPrioritization(intent: string, decision_json: string) -> FinalResponse {
-  client DefaultClient
-  prompt #"Archive refs: `@N` names a visible tool-result handle, not its content. Read archive content with SearchRead or PageRead before relying on it; `@N:L` / `@N:L1-L2` address lines inside an archive.
-History refs: `#N` numbers lines in Session history.
+function FormatClickUpPrioritization(
+  intent: string,
+  decision_json: string,
+  conversation_transcript: string?,
+  tool_schema_prelude: string?,
+) -> FinalResponse {
+  client: DefaultClient()
+  prompt: `Archive refs: \`@N\` names a visible tool-result handle, not its content. Read archive content with SearchRead or PageRead before relying on it; \`@N:L\` / \`@N:L1-L2\` address lines inside an archive.
+History refs: \`#N\` numbers lines in Session history.
 
-{% if ctx.tags['tool_schema_prelude'] %}
+${if let _prelude: string = tool_schema_prelude { `
 Tool and operation types:
-{{ ctx.tags['tool_schema_prelude'] }}
+${_prelude}
 
-{% endif %}
-{% if ctx.tags['conversation_transcript'] %}
+` } else { "" }}
+${if let _transcript: string = conversation_transcript { `
 Session history:
-{{ ctx.tags['conversation_transcript'] }}
-{% endif %}
+${_transcript}
+` } else { "" }}
 Current step instructions:
 
 You are formatting a ClickUp task-prioritization result.
 
-User goal: {{ intent }}
-Validated decision JSON:
-{{ decision_json }}
+    User goal: ${intent}
+    Validated decision JSON:
+    ${decision_json}
 
-Use the decision JSON as the authority for recommendation versus abstention. Do not select a
-new task, change the task ID, infer missing evidence, or call tools. If it says abstain, explain
-what evidence is missing and ask one concise follow-up question. If it recommends a task, explain
-why using only the returned task fields. Include the task URL when present. Return concise Markdown.
+    Use the decision JSON as the authority for recommendation versus abstention. Do not select a
+    new task, change the task ID, infer missing evidence, or call tools. If it says abstain, explain
+    what evidence is missing and ask one concise follow-up question. If it recommends a task, explain
+    why using only the returned task fields. Include the task URL when present. Return concise Markdown.
 
-{{ ctx.output_format }}
+${ctx.output_format()}
 
-Return exactly one `FinalResponse` JSON object.
+Return exactly one \`FinalResponse\` JSON object.
 Do not add text before or after the JSON object.
-"#
+`
 }
 
 /// Step executor: called repeatedly by runGeneratedStepExecutor for ONE plan step at a time.
@@ -294,14 +301,14 @@ function ChooseClickUpAction(
   prior_results: string?,
   session_context: SessionContext?,
 ) -> FinalResponse | SupportClickupSessionPlan {
-  client DefaultClient
-  prompt #"
+  client: DefaultClient()
+  prompt: `
     You are a ClickUp workspace assistant executing one plan step.
     Stay focused on this step only and use prior tool evidence from this turn.
 
-    Overall goal: {{ goal }}
-    Current step: {{ step_description }}
-    Operation kind: {{ operation_kind }}
+    Overall goal: ${goal}
+    Current step: ${step_description}
+    Operation kind: ${operation_kind}
 
     Domain rules:
     - Reuse IDs from prior_results / history; do not invent IDs for required fields.
@@ -310,32 +317,19 @@ function ChooseClickUpAction(
     - For delete operations: require explicit confirmation flow. First send confirm_delete=false; only send confirm_delete=true after clear user confirmation in prior results/history.
     - For final formatting steps, return FinalResponse with a user-ready message grounded in retrieved results.
 
-    {% if prior_results %}
-    Results from previous steps (use IDs and data from here):
-    {{ prior_results }}
-    {% endif %}
-  "#
+    ${if let pr: string = prior_results { `Results from previous steps (use IDs and data from here):
+    ${pr}` } else { "" }}
+  `
 }
 
 // Transient OpenRouter failures (HTTP 429 admission control, 5xx, network timeouts) are retried
-// by BAML with exponential backoff. The ~1s+2s+4s+8s spread clears OpenRouter's ~10s credit
-// reset without any manual retry loop in the agent.
-retry_policy OpenRouterBackoff {
-  max_retries 4
-  strategy {
-    type exponential_backoff
-    delay_ms 1000
-    multiplier 2
-    max_delay_ms 30000
-  }
-}
-
-client DefaultClient {
-  provider openai-generic
-  retry_policy OpenRouterBackoff
-  options {
-    model env.BAML_TEST_MODEL
-    base_url "https://openrouter.ai/api/v1"
-    api_key env.OPENROUTER_API_KEY
-  }
+// by BAML with exponential backoff.
+function DefaultClient() -> ai.Client {
+  ai.clients.Retry.new(
+    inner = openai.OpenRouterClient.new(
+      model = env.BAML_TEST_MODEL.get() ?? "openai/gpt-4o-mini",
+      api_key = env.OPENROUTER_API_KEY,
+    ),
+    max_attempts = 5,
+  )
 }

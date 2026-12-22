@@ -169,23 +169,22 @@ fn manifest_json(name: &str, description: &str, tools: &[String]) -> String {
 fn prompt_template_no_tools(prompt_name: &str) -> String {
     let fn_name = capitalize_first(&prompt_name.replace('_', " ")).replace(' ', "");
     format!(
-        r##"// Agent prompt
+        r#"// Agent prompt
 function {fn_name}(input: string) -> string {{
-  client DefaultClient
-  prompt #"
-    You are a helpful agent. The user said: {{ input }}
+  client: DefaultClient()
+  prompt: `
+    You are a helpful agent. The user said: ${{input}}
     Reply briefly.
-  "#
+  `
 }}
 
-client DefaultClient {{
-  provider openai
-  options {{
-    model "gpt-4o-mini"
-    api_key env.OPENAI_API_KEY
-  }}
+function DefaultClient() -> ai.Client {{
+  openai.ChatClient.new(
+    model = "gpt-4o-mini",
+    api_key = env.OPENAI_API_KEY,
+  )
 }}
-"##,
+"#,
         fn_name = fn_name
     )
 }
@@ -196,30 +195,29 @@ fn prompt_template_with_tools(prompt_name: &str, session_plan_type: &str) -> Str
         capitalize_first(&prompt_name.replace('_', " ")).replace(' ', "")
     );
     format!(
-        r##"// Agent prompt with tool choice
+        r#"// Agent prompt with tool choice
 // (_baml_runtime.baml is loaded from the same directory by the runtime)
 
 function {fn_name}(user_message: string) -> {session_plan_type} {{
-  client DefaultClient
-  prompt #"
-    The user said: {{ user_message }}
+  client: DefaultClient()
+  prompt: `
+    The user said: ${{user_message}}
     Decide whether to use a tool and produce a session plan.
 
-    {{ ctx.output_format }}
+    ${{ctx.output_format()}}
 
-    {{ _.role('user') }}
-    {{ user_message }}
-  "#
+    ${{role("user")}}
+    ${{user_message}}
+  `
 }}
 
-client DefaultClient {{
-  provider openai
-  options {{
-    model "gpt-4o-mini"
-    api_key env.OPENAI_API_KEY
-  }}
+function DefaultClient() -> ai.Client {{
+  openai.ChatClient.new(
+    model = "gpt-4o-mini",
+    api_key = env.OPENAI_API_KEY,
+  )
 }}
-"##,
+"#,
         fn_name = fn_name,
         session_plan_type = session_plan_type
     )

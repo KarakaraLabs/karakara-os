@@ -27,7 +27,6 @@ fn render_simple_class() {
                 skip: false,
             },
         ],
-        dynamic: false,
     });
 
     insta::assert_snapshot!(def.render(), @r"
@@ -73,7 +72,6 @@ fn render_class_with_doc_and_attributes() {
                 skip: true,
             },
         ],
-        dynamic: true,
     });
 
     insta::assert_snapshot!(def.render(), @r#"
@@ -82,7 +80,6 @@ fn render_class_with_doc_and_attributes() {
       action ClickUpAction
       team_id string? @description("Required for ListSpaces.")
       task_id string? @alias("task_identifier")
-      @@dynamic
     }
     "#);
 }
@@ -226,7 +223,6 @@ fn render_class_with_complex_types() {
                 skip: false,
             },
         ],
-        dynamic: false,
     });
 
     insta::assert_snapshot!(def.render(), @r"
@@ -269,7 +265,6 @@ fn render_multiple_definitions() {
                 description: None,
                 skip: false,
             }],
-            dynamic: false,
         }),
     ];
 

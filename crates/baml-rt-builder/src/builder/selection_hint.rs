@@ -2,19 +2,20 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-use baml_types::ir_type::TypeNonStreaming;
-use internal_baml_core::ir::ir_hasher::IRSignature;
-
-use crate::builder::return_shape::{
-    NestedTaggedUnionShape, ReturnShape, SendEnumScalarHint, TaggedUnionShape, UntaggedUnionShape,
-    analyze_named_union_shape, analyze_return_shape, collect_send_enum_scalar_hints,
+use crate::builder::{
+    baml_ir::{BamlIr, BamlType},
+    return_shape::{
+        NestedTaggedUnionShape, ReturnShape, SendEnumScalarHint, TaggedUnionShape,
+        UntaggedUnionShape, analyze_named_union_shape, analyze_return_shape,
+        collect_send_enum_scalar_hints,
+    },
 };
 
 pub(crate) fn default_selection_hint() -> &'static str {
     "Return exactly one output matching the schema below. Do not add extra text before or after it.\n"
 }
 
-pub(crate) fn render_selection_hint_for_type(ty: &TypeNonStreaming, ir: &IRSignature) -> String {
+pub(crate) fn render_selection_hint_for_type(ty: &BamlType, ir: &BamlIr) -> String {
     render_selection_hint(&analyze_return_shape(ty, ir))
 }
 
@@ -35,7 +36,7 @@ pub(crate) fn render_type_reference_contract_for_named_union(
 
 pub(crate) fn render_step_executor_selection_hint_for_named_union(
     legal_type_names: &[String],
-    ir: &IRSignature,
+    ir: &BamlIr,
 ) -> String {
     let shape = analyze_named_union_shape(legal_type_names, ir);
     render_step_executor_selection_hint(&shape, ir)
@@ -57,7 +58,7 @@ pub(crate) fn render_selection_hint(shape: &ReturnShape) -> String {
     }
 }
 
-fn render_step_executor_selection_hint(shape: &ReturnShape, ir: &IRSignature) -> String {
+fn render_step_executor_selection_hint(shape: &ReturnShape, ir: &BamlIr) -> String {
     match shape {
         ReturnShape::Scalar | ReturnShape::SingleObject(_) => {
             "Do not add text before or after the JSON object.\n".to_string()
@@ -107,7 +108,7 @@ fn render_tagged_union_hint(tagged: &TaggedUnionShape) -> String {
     out
 }
 
-fn render_compact_tagged_union_hint(tagged: &TaggedUnionShape, ir: &IRSignature) -> String {
+fn render_compact_tagged_union_hint(tagged: &TaggedUnionShape, ir: &BamlIr) -> String {
     let mut values: Vec<String> = tagged
         .variants
         .iter()

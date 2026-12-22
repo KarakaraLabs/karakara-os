@@ -40,7 +40,7 @@ fn generated_prompt_artifacts_match_committed_hashes() {
         Fixture {
             name: "coordinator-agent",
             source: root.join("agents/coordinator-agent"),
-            prelude_hash: "bb3ead4be4ea44e2794cd587baf76e5270d024bb6b7f248349145996b5a0a004",
+            prelude_hash: "a35329d21786c67ab6e12c94ef9b1f55e04a4ba1bb015dab713fab5aba43216e",
             has_catalog: true,
         },
         Fixture {
@@ -52,7 +52,7 @@ fn generated_prompt_artifacts_match_committed_hashes() {
         Fixture {
             name: "unified-step-harness-demo",
             source: root.join("tests/fixtures/agents/unified-step-harness-demo"),
-            prelude_hash: "47b9d1eade9c381ce4c7029c40d2481e619d025b9649d5507f7c405fece9f0f4",
+            prelude_hash: "a0261adc556d4299258167abe7c5fcad4e2883cc8a25834c39297261d09412a6",
             has_catalog: true,
         },
     ];

@@ -40,7 +40,6 @@ use syn::{DeriveInput, parse_macro_input};
 ///
 /// # Container Attributes
 ///
-/// - `#[baml(dynamic)]` — adds `@@dynamic` to the BAML class (BAML only)
 /// - `#[baml(union)]` — generates a BAML union type alias and a TypeScript union
 ///
 /// # Field Attributes

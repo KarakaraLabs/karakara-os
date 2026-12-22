@@ -60,6 +60,8 @@ type ArchiveSearchReadStep = {
   input: ArchiveSearchReadInput @description("SearchRead step: archive_ref must be an @ handle (@1, @2, …) from a prior Send only — never #N or any # syntax (# indexes transcript lines, not archives). Read a filtered window: required archive_ref and non-empty grep. A matching field inside a rendered array item materializes the complete record; non-record content returns matching lines. Continue with the returned next_offset when more results remain. For contiguous unfiltered text, use PageRead instead.")
 }
 
+type BlockRenderMode = ("raw" | "enriched")
+
 type ConversationPart = {
   text?: string @description("Plain text content for this conversation part.")
   data?: OpaqueJson @description("Structured JSON content for this conversation part.")
@@ -110,10 +112,10 @@ type InternalA2aTarget = {
 }
 
 type NotionGetPageBlocksInput = {
-  block_id: string @description("Page UUID to read blocks from \\u{2014} same value as the page id from SearchPages.")
+  block_id: string @description("Page UUID to read blocks from — same value as the page id from SearchPages.")
   start_cursor?: string @description("Pagination cursor for large pages.")
   page_size?: int
-  raw_blocks?: ("raw" | "enriched") @description("Block render mode (omit for default enriched rendering).")
+  raw_blocks?: BlockRenderMode @description("Block render mode (omit for default enriched rendering).")
   max_depth?: int @description("Max child block depth to expand (omit to expand all children).")
 }
 
@@ -143,7 +145,7 @@ type ReplyMediaType = "TextPlain" | "TextMarkdown" | "ApplicationJson" | "TextCs
 type ReplyPart = (TextPart | DataPart)
 
 type StructuredReply = {
-  parts: (TextPart | DataPart)[] @description("Ordered user-visible or machine-readable parts. A reply may contain TextPart (type \"text\"), DataPart (type \"data\", media_type ApplicationJson) with a JSON string, or both. Set media_type TextMarkdown on TextPart for rich answers.")
+  parts: ReplyPart[] @description("Ordered user-visible or machine-readable parts. A reply may contain TextPart (type \"text\"), DataPart (type \"data\", media_type ApplicationJson) with a JSON string, or both. Set media_type TextMarkdown on TextPart for rich answers.")
 }
 
 type SupportNotionPageReadStep = {
@@ -159,7 +161,7 @@ type SupportNotionSearchReadStep = {
 type SupportNotionSendStep = {
   op: "Send"
   tool_name: "support/notion" @description("Tool this Send targets")
-  input: (NotionSearchPagesInput | NotionGetPageInput | NotionGetPageBlocksInput) @description("Payload for this step.")
+  input: NotionInput @description("Payload for this step.")
 }
 
 type SystemDiscoverAgentsAbortStep = {

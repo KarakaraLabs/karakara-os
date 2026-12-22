@@ -7,16 +7,12 @@
 //! Covers typed function signatures (args + return), supporting type declarations
 //! (interfaces, enums, type aliases), and primitives/optional/union/list/map.
 
-use std::collections::HashMap;
-
 use baml_rt_builder::builder::{
-    baml_signature_gen::{extract_baml_signatures, session_plan_functions_map},
+    baml_signature_gen::{extract_baml_signatures_from_dir, session_plan_functions_map},
     tool_schema_graph::ToolSchemaGraph,
     ts_gen::{load_manifest_tools, render_ts_declarations},
 };
 use baml_rt_tools::tool_catalog::resolve_manifest_tools;
-use baml_runtime::BamlRuntime;
-use internal_baml_core::feature_flags::FeatureFlags;
 
 fn workspace_root() -> std::path::PathBuf {
     std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -41,12 +37,8 @@ fn generate_ts_from_fixture(fixture_name: &str) -> Result<String, Box<dyn std::e
     if !baml_src.exists() {
         return Err(format!("fixture baml_src not found: {}", baml_src.display()).into());
     }
-    let env_vars: HashMap<String, String> = HashMap::new();
-    let feature_flags = FeatureFlags::default();
-    let runtime = BamlRuntime::from_directory(&baml_src, env_vars, feature_flags)
-        .map_err(|e| format!("BamlRuntime::from_directory: {}", e))?;
-    let ir_signature =
-        extract_baml_signatures(&runtime).map_err(|e| format!("extract_baml_signatures: {}", e))?;
+    let ir_signature = extract_baml_signatures_from_dir(&baml_src)
+        .map_err(|e| format!("extract_baml_signatures_from_dir: {}", e))?;
     let tool_names =
         load_manifest_tools(&baml_src).map_err(|e| format!("load_manifest_tools: {}", e))?;
     let tool_metadata = resolve_manifest_tools(&tool_names)
@@ -160,18 +152,14 @@ async fn baml_to_ts_type_mapper_class_produces_deps() {
     if !baml_src.exists() {
         return;
     }
-    let env_vars: HashMap<String, String> = HashMap::new();
-    let runtime = BamlRuntime::from_directory(&baml_src, env_vars, FeatureFlags::default())
-        .expect("load runtime");
-    let ir_signature = extract_baml_signatures(&runtime).expect("extract signatures");
+    let ir_signature = extract_baml_signatures_from_dir(&baml_src).expect("extract signatures");
 
     let func = ir_signature
         .functions
         .get("ChooseCalcTool")
         .expect("ChooseCalcTool in IR");
-    let frag =
-        baml_rt_builder::builder::ir_to_ts::type_to_ts_expr(func.output.as_ref(), &ir_signature)
-            .expect("type_to_ts_expr");
+    let frag = baml_rt_builder::builder::ir_to_ts::type_to_ts_expr(&func.output, &ir_signature)
+        .expect("type_to_ts_expr");
 
     assert_eq!(frag.expr, "SupportCalculateSessionPlan");
     assert!(
@@ -191,16 +179,13 @@ async fn baml_to_ts_type_mapper_primitive_arg() {
     if !baml_src.exists() {
         return;
     }
-    let env_vars: HashMap<String, String> = HashMap::new();
-    let runtime = BamlRuntime::from_directory(&baml_src, env_vars, FeatureFlags::default())
-        .expect("load runtime");
-    let ir_signature = extract_baml_signatures(&runtime).expect("extract signatures");
+    let ir_signature = extract_baml_signatures_from_dir(&baml_src).expect("extract signatures");
 
     let func = ir_signature
         .functions
         .get("ChooseCalcTool")
         .expect("ChooseCalcTool in IR");
-    let (_, arg_ty) = func.inputs.iter().next().expect("one input");
+    let (_, arg_ty) = func.inputs.first().expect("one input");
     let frag = baml_rt_builder::builder::ir_to_ts::type_to_ts_expr(arg_ty, &ir_signature)
         .expect("type_to_ts_expr");
 

@@ -1,19 +1,19 @@
 // SPDX-FileCopyrightText: 2026 Semiotic AI, Inc.
+// SPDX-FileCopyrightText: 2026 Karakara Labs
 //
 // SPDX-License-Identifier: Apache-2.0
 
-//! Map BAML IR types (TypeNonStreaming) to TypeScript type expressions.
+//! Map BAML v1 IR types ([`BamlType`]) to TypeScript type expressions.
 //!
 //! Semantics aligned with upstream BoundaryML TS generator: primitives, optional
 //! as T | null, unions, classes, enums, lists, maps. No BAML source parsing.
 
 use std::collections::{BTreeSet, HashSet};
 
-use baml_types::ir_type::{LiteralValue, TypeNonStreaming, TypeValue, UnionTypeViewGeneric};
 use genco::{lang::js, prelude::*};
-use internal_baml_core::ir::ir_hasher::IRSignature;
 
 use crate::builder::{
+    baml_ir::{BamlIr, BamlLiteral, BamlPrimitive, BamlType, BamlUnionView},
     error::{BamlBuilderError, Result},
     tool_schema_graph::typescript::TsSymbolMap,
     ts_declarations::{TsDeclaration, TsDeclarationOrigin},
@@ -26,8 +26,8 @@ pub struct TsTypeFrag {
     pub deps: Vec<String>,
 }
 
-/// Map a non-streaming BAML type to a TypeScript type expression and collect referenced type names.
-pub fn type_to_ts_expr(ty: &TypeNonStreaming, _ir: &IRSignature) -> Result<TsTypeFrag> {
+/// Map a BAML type to a TypeScript type expression and collect referenced type names.
+pub fn type_to_ts_expr(ty: &BamlType, _ir: &BamlIr) -> Result<TsTypeFrag> {
     type_to_ts_expr_with_symbols(ty, &TsSymbolMap::default())
 }
 
@@ -35,47 +35,36 @@ pub fn type_to_ts_expr(ty: &TypeNonStreaming, _ir: &IRSignature) -> Result<TsTyp
 ///
 /// Dependency names stay in their original BAML spelling so IR lookup still works; only the emitted
 /// expression uses the mapped TypeScript name.
-pub fn type_to_ts_expr_with_symbols(
-    ty: &TypeNonStreaming,
-    symbols: &TsSymbolMap,
-) -> Result<TsTypeFrag> {
+pub fn type_to_ts_expr_with_symbols(ty: &BamlType, symbols: &TsSymbolMap) -> Result<TsTypeFrag> {
     let mut deps = Vec::new();
     let expr = type_to_ts_inner(ty, &mut deps, symbols)?;
     Ok(TsTypeFrag { expr, deps })
 }
 
 fn type_to_ts_inner(
-    ty: &TypeNonStreaming,
+    ty: &BamlType,
     deps: &mut Vec<String>,
     symbols: &TsSymbolMap,
 ) -> Result<String> {
-    use TypeNonStreaming as T;
-
-    let mut recursive =
-        |t: &TypeNonStreaming| -> Result<String> { type_to_ts_inner(t, deps, symbols) };
+    let mut recursive = |t: &BamlType| -> Result<String> { type_to_ts_inner(t, deps, symbols) };
 
     Ok(match ty {
-        T::Primitive(tv, _) => match tv {
-            TypeValue::String => "string".to_string(),
-            TypeValue::Int | TypeValue::Float => "number".to_string(),
-            TypeValue::Bool => "boolean".to_string(),
-            TypeValue::Null => "null".to_string(),
-            TypeValue::Media(_) => "string".to_string(), // media as string in TS surface
+        BamlType::Primitive(p) => match p {
+            BamlPrimitive::String | BamlPrimitive::Media => "string".to_string(),
+            BamlPrimitive::Int | BamlPrimitive::Float => "number".to_string(),
+            BamlPrimitive::Bool => "boolean".to_string(),
+            BamlPrimitive::Null => "null".to_string(),
         },
-        T::Enum { name, .. } => {
+        BamlType::Enum(name) | BamlType::Class(name) | BamlType::TypeAlias(name) => {
             deps.push(name.clone());
             symbols.map_name(name).to_string()
         }
-        T::Literal(lit, _) => match lit {
-            LiteralValue::String(s) => format!("{:?}", s),
-            LiteralValue::Int(n) => n.to_string(),
-            LiteralValue::Bool(b) => b.to_string(),
+        BamlType::Literal(lit) => match lit {
+            BamlLiteral::String(s) => format!("{:?}", s),
+            BamlLiteral::Int(n) => n.to_string(),
+            BamlLiteral::Bool(b) => b.to_string(),
         },
-        T::Class { name, .. } => {
-            deps.push(name.clone());
-            symbols.map_name(name).to_string()
-        }
-        T::List(inner, _) => {
+        BamlType::List(inner) => {
             let inner_ts = recursive(inner)?;
             // `A | B[]` parses as `A | (B[])` — parenthesize union element types.
             if inner_ts.contains(" | ") {
@@ -84,49 +73,32 @@ fn type_to_ts_inner(
                 format!("{inner_ts}[]")
             }
         }
-        T::Map(_k, v, _) => {
+        BamlType::Map(_k, v) => {
             let v_ts = recursive(v)?;
             format!("Record<string, {v_ts}>")
         }
-        T::RecursiveTypeAlias { name, .. } => {
-            deps.push(name.clone());
-            symbols.map_name(name).to_string()
-        }
-        T::Tuple(inner, _) => {
+        BamlType::Tuple(inner) => {
             let parts: Vec<String> = inner.iter().map(&mut recursive).collect::<Result<_>>()?;
             format!("[{}]", parts.join(", "))
         }
-        T::Arrow(..) => {
-            return Err(BamlBuilderError::InvalidArgument(
-                "Arrow types are not supported in generated TypeScript".to_string(),
-            ));
-        }
-        T::Union(union_gen, _) => match union_gen.view() {
-            UnionTypeViewGeneric::Null => "null".to_string(),
-            UnionTypeViewGeneric::Optional(inner) => {
+        BamlType::Optional(_) | BamlType::Union(_) => match ty.union_view() {
+            Some(BamlUnionView::Null) | None => "null".to_string(),
+            Some(BamlUnionView::Optional(inner)) => {
                 let inner_ts = recursive(inner)?;
                 format!("{inner_ts} | null")
             }
-            UnionTypeViewGeneric::OneOf(variants) => {
-                let parts: Vec<String> = variants
-                    .iter()
-                    .map(|t| recursive(t))
-                    .collect::<Result<_>>()?;
+            Some(BamlUnionView::OneOf(variants)) => {
+                let parts: Vec<String> =
+                    variants.into_iter().map(recursive).collect::<Result<_>>()?;
                 parts.join(" | ")
             }
-            UnionTypeViewGeneric::OneOfOptional(variants) => {
-                let parts: Vec<String> = variants
-                    .iter()
-                    .map(|t| recursive(t))
-                    .collect::<Result<_>>()?;
+            Some(BamlUnionView::OneOfOptional(variants)) => {
+                let parts: Vec<String> =
+                    variants.into_iter().map(recursive).collect::<Result<_>>()?;
                 format!("{} | null", parts.join(" | "))
             }
         },
-        T::Top(_) => {
-            return Err(BamlBuilderError::InvalidArgument(
-                "Top/any type should not appear in TS generation".to_string(),
-            ));
-        }
+        BamlType::Json => "JsonValue".to_string(),
     })
 }
 
@@ -145,7 +117,7 @@ pub fn collect_type_decl_deps(frag: &TsTypeFrag) -> HashSet<String> {
 /// symbols are returned too; [`crate::builder::ts_declarations::TsDeclarationRegistry`] owns their
 /// suppression.
 pub fn collect_ir_type_declarations(
-    ir: &IRSignature,
+    ir: &BamlIr,
     needed: &HashSet<String>,
 ) -> Result<Vec<TsDeclaration>> {
     collect_ir_type_declarations_with_symbols(ir, needed, &TsSymbolMap::default())
@@ -153,26 +125,24 @@ pub fn collect_ir_type_declarations(
 
 /// Collect structured IR declarations using the graph's TypeScript symbol mapping.
 pub fn collect_ir_type_declarations_with_symbols(
-    ir: &IRSignature,
+    ir: &BamlIr,
     needed: &HashSet<String>,
     symbols: &TsSymbolMap,
 ) -> Result<Vec<TsDeclaration>> {
     let mut all_needed = needed.clone();
     let mut worklist: Vec<String> = needed.iter().cloned().collect();
     while let Some(name) = worklist.pop() {
-        if let Some((_, class_details)) = ir.classes.get(&name) {
-            for (_, fty) in class_details.fields.iter() {
-                let frag = type_to_ts_expr_with_symbols(fty.as_ref(), symbols)?;
+        if let Some(class_def) = ir.classes.get(&name) {
+            for field in &class_def.fields {
+                let frag = type_to_ts_expr_with_symbols(&field.ty, symbols)?;
                 for dep in frag.deps {
                     if all_needed.insert(dep.clone()) {
                         worklist.push(dep);
                     }
                 }
             }
-        } else if let Some(alias_node) = ir.type_aliases.get(&name) {
-            // Return/arg types often surface as a `RecursiveTypeAlias` name only; the nested classes
-            // live in the alias RHS and were previously never pulled into `all_needed`.
-            let frag = type_to_ts_expr_with_symbols(alias_node.field_type.as_ref(), symbols)?;
+        } else if let Some(alias_def) = ir.type_aliases.get(&name) {
+            let frag = type_to_ts_expr_with_symbols(&alias_def.ty, symbols)?;
             for dep in frag.deps {
                 if all_needed.insert(dep.clone()) {
                     worklist.push(dep);
@@ -192,21 +162,22 @@ pub fn collect_ir_type_declarations_with_symbols(
 }
 
 fn ir_type_declaration(
-    ir: &IRSignature,
+    ir: &BamlIr,
     name: &str,
     symbols: &TsSymbolMap,
 ) -> Result<Option<TsDeclaration>> {
     let ts_symbol = symbols.map_name(name);
-    if let Some((_, class_details)) = ir.classes.get(name) {
+    if let Some(class_def) = ir.classes.get(name) {
         let mut fields: js::Tokens = quote!();
         let mut dependencies = BTreeSet::new();
-        for (fname, fty) in class_details.fields.iter() {
-            let frag = type_to_ts_expr_with_symbols(fty.as_ref(), symbols)?;
+        for field in &class_def.fields {
+            let frag = type_to_ts_expr_with_symbols(&field.ty, symbols)?;
             dependencies.extend(
                 frag.deps
                     .iter()
                     .map(|dep| symbols.map_name(dep).to_string()),
             );
+            let fname = field.name.as_str();
             let type_expr = frag.expr.as_str();
             quote_in!(fields => $(fname): $(type_expr););
             fields.push();
@@ -219,8 +190,8 @@ fn ir_type_declaration(
             dependencies,
             origin: TsDeclarationOrigin::BamlIr,
         }))
-    } else if let Some((_, enum_details)) = ir.enums.get(name) {
-        let variants: Vec<String> = enum_details
+    } else if let Some(enum_def) = ir.enums.get(name) {
+        let variants: Vec<String> = enum_def
             .values
             .iter()
             .map(|v| {
@@ -235,11 +206,11 @@ fn ir_type_declaration(
             dependencies: BTreeSet::new(),
             origin: TsDeclarationOrigin::BamlIr,
         }))
-    } else if let Some(type_node) = ir.type_aliases.get(name) {
+    } else if let Some(alias_def) = ir.type_aliases.get(name) {
         let (type_expr, dependencies) = if name == "OpaqueJson" {
             ("JsonValue".to_string(), BTreeSet::new())
         } else {
-            let frag = type_to_ts_expr_with_symbols(type_node.field_type.as_ref(), symbols)?;
+            let frag = type_to_ts_expr_with_symbols(&alias_def.ty, symbols)?;
             (
                 frag.expr,
                 frag.deps
@@ -273,10 +244,7 @@ fn render_tokens(tokens: js::Tokens) -> Result<String> {
 /// Compatibility renderer for callers that still want one token stream. Symbols owned by the static
 /// runtime block are skipped because [`render_runtime_typescript`](baml_rt_tools::ts_gen::render_runtime_typescript)
 /// emits them.
-pub fn emit_type_declarations_tokens(
-    ir: &IRSignature,
-    needed: &HashSet<String>,
-) -> Result<js::Tokens> {
+pub fn emit_type_declarations_tokens(ir: &BamlIr, needed: &HashSet<String>) -> Result<js::Tokens> {
     let declarations = collect_ir_type_declarations(ir, needed)?;
     let runtime_symbols: HashSet<&str> = baml_rt_tools::ts_gen::runtime_typescript_symbols()
         .iter()

@@ -134,7 +134,6 @@ class AgentEventSubscriptionDto {
   sourceKinds string[]?
   sourceKeys string[]?
   sourceKeyPrefixes string[]?
-  @@dynamic
 }
 
 class AgentCardDto {
@@ -149,7 +148,6 @@ class AgentCardDto {
   tags string[]?
   subscriptions AgentEventSubscriptionDto[]?
   emits string[]?
-  @@dynamic
 }
 
 type HistoryContextSessionOp = "SearchRead" | "PageRead"
@@ -163,19 +161,16 @@ class HistoryContextV1 {
   truncated bool?
   cursor (string | null)?
   payload (map<string, OpaqueJson> | null)?
-  @@dynamic
 }
 
 class DiscoverAgentsNextOutput {
   agents AgentCardDto[]
   done bool
   historyContext (HistoryContextV1 | null)?
-  @@dynamic
 }
 
 class DiscoverAgentsOpenInput {
   reason (string | null)?
-  @@dynamic
 }
 
 class DiscoverAgentsSendInput {
@@ -185,7 +180,6 @@ class DiscoverAgentsSendInput {
   requiredSourceKinds (string[] | null)?
   limit (int | null)?
   offset (int | null)?
-  @@dynamic
 }
 
 class EmitEventInput {
@@ -193,13 +187,11 @@ class EmitEventInput {
   payload OpaqueJson @description("The event body: a single JSON object delivered to each subscriber.")
   topic (string | null)? @description("Optional topic that narrows the event\'s source key to `agent:<package>/<topic>`. `/`-separated segments of letters, digits, `_`, `-` and `.`.")
   dedupeKey (string | null)? @description("Optional stable key. A repeated call with the same key in the same context and schemaVersion returns the first event\'s id with `enqueued: false` and is not dispatched again.")
-  @@dynamic
 }
 
 class EmitEventOutput {
   eventId string
   enqueued bool
-  @@dynamic
 }
 
 /// Tool card for system/emit_event: metadata for polymorphic Open selection.

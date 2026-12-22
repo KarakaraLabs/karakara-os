@@ -39,8 +39,6 @@ use baml_rt_tools::{
     gather_coordination_fragments, split_manifest_tool_entry,
     tools::{ToolFunctionMetadata, ToolName},
 };
-use baml_runtime::BamlRuntime;
-use internal_baml_core::ir::ir_hasher::IRSignature;
 
 use super::{
     atomic_io::atomic_write,
@@ -52,7 +50,8 @@ use crate::builder::{
         purge_managed_generated_baml_files, render_baml_tool_interfaces_from_metadata,
         render_generated_session_baml_from_ir,
     },
-    baml_signature_gen::{extract_baml_signatures, session_plan_functions_map},
+    baml_ir::BamlIr,
+    baml_signature_gen::session_plan_functions_map,
     error::{BamlBuilderError, Result},
     selection_hint::render_selection_hint_for_type,
     tool_schema_graph::ToolSchemaGraph,
@@ -210,9 +209,8 @@ pub(super) struct PreludeWritten {
 
 impl PreludeWritten {
     pub(super) fn compile_first_pass(self) -> Result<CompiledFirstPass> {
-        let runtime = compile_runtime(&self.paths.baml_src_build)?;
-        let ir_signature = extract_baml_signatures(&runtime)?;
-        let session_plan_map = session_plan_functions_map(&ir_signature);
+        let ir = compile_ir(&self.paths.baml_src_build)?;
+        let session_plan_map = session_plan_functions_map(&ir);
 
         Ok(CompiledFirstPass {
             paths: self.paths,
@@ -220,8 +218,7 @@ impl PreludeWritten {
             tool_schema_graph: self.tool_schema_graph,
             unified_roots: self.unified_roots,
             generated_baml: self.generated_baml,
-            runtime,
-            ir_signature,
+            ir,
             session_plan_map,
         })
     }
@@ -235,8 +232,7 @@ pub(super) struct CompiledFirstPass {
     pub tool_schema_graph: Arc<ToolSchemaGraph>,
     pub unified_roots: UnifiedStepExecutorFunctionsMap,
     pub generated_baml: String,
-    pub runtime: BamlRuntime,
-    pub ir_signature: IRSignature,
+    pub ir: BamlIr,
     pub session_plan_map: SessionPlanFunctionsMap,
 }
 
@@ -245,16 +241,15 @@ impl CompiledFirstPass {
     /// model-facing prompt opens with the canonical prefix. Excluded by [`DefaultPromptRewritePolicy`]:
     /// session-plan parents, unified-primary roots, and the synthetic catalog function.
     ///
-    /// The first-pass runtime is preserved across this transition; it still reflects the
-    /// pre-rewrite IR but session-plan parent / unified-primary parent `prompt_template` text
-    /// is unchanged (those names are skipped by the policy), and only their IR is consumed by
-    /// downstream phase generation. Avoids a redundant `BamlRuntime::from_directory` call.
+    /// The first-pass IR is preserved across this transition; session-plan parent / unified-primary
+    /// parent `prompt_template` text is unchanged (those names are skipped by the policy), and only
+    /// their IR is consumed by downstream phase generation.
     pub(super) fn normalize_authored_prompts(self) -> Result<PromptsNormalized> {
         let session_plan_parent_names: std::collections::HashSet<String> =
             self.session_plan_map.keys().cloned().collect();
         let unified_primary_root_names: std::collections::HashSet<String> =
             self.unified_roots.keys().cloned().collect();
-        let selection_hints = authored_selection_hints(&self.ir_signature);
+        let selection_hints = authored_selection_hints(&self.ir);
         let policy = DefaultPromptRewritePolicy {
             session_plan_parent_names: &session_plan_parent_names,
             unified_primary_root_names: &unified_primary_root_names,
@@ -274,20 +269,19 @@ impl CompiledFirstPass {
             tool_schema_graph: self.tool_schema_graph,
             unified_roots: self.unified_roots,
             generated_baml: self.generated_baml,
-            runtime: self.runtime,
-            ir_signature: self.ir_signature,
+            ir: self.ir,
             session_plan_map: self.session_plan_map,
         })
     }
 }
 
-fn authored_selection_hints(ir: &IRSignature) -> HashMap<String, String> {
+fn authored_selection_hints(ir: &BamlIr) -> HashMap<String, String> {
     ir.functions
         .iter()
         .map(|(name, func_sig)| {
             (
                 name.clone(),
-                render_selection_hint_for_type(func_sig.output.as_ref(), ir),
+                render_selection_hint_for_type(&func_sig.output, ir),
             )
         })
         .collect()
@@ -301,11 +295,10 @@ pub(super) struct PromptsNormalized {
     pub tool_schema_graph: Arc<ToolSchemaGraph>,
     pub unified_roots: UnifiedStepExecutorFunctionsMap,
     pub generated_baml: String,
-    /// Pre-rewrite runtime; safe to feed to [`render_generated_session_baml_from_ir`] because
+    /// Pre-rewrite IR; safe to feed to [`render_generated_session_baml_from_ir`] because
     /// session-plan parents and unified-primary roots (whose `prompt_template` is inlined) are
     /// excluded from the rewrite.
-    pub runtime: BamlRuntime,
-    pub ir_signature: IRSignature,
+    pub ir: BamlIr,
     pub session_plan_map: SessionPlanFunctionsMap,
 }
 
@@ -315,7 +308,7 @@ impl PromptsNormalized {
     /// emitted (so subsequent codegen and the catalog renderer see the full IR).
     pub(super) fn emit_session_artifacts(mut self) -> Result<SessionArtifactsEmitted> {
         let session_baml = render_generated_session_baml_from_ir(
-            &self.runtime,
+            &self.ir,
             &self.tool_metadata,
             &self.tool_schema_graph,
             &self.unified_roots,
@@ -341,7 +334,7 @@ impl PromptsNormalized {
             }
             if needs_recompile {
                 atomic_write(&self.paths.prelude_path, self.generated_baml.as_bytes())?;
-                let _post_session_runtime = compile_runtime(&self.paths.baml_src_build)?;
+                let _post_session_ir = compile_ir(&self.paths.baml_src_build)?;
             }
         }
 
@@ -350,7 +343,7 @@ impl PromptsNormalized {
             tool_metadata: self.tool_metadata,
             tool_schema_graph: self.tool_schema_graph,
             unified_roots: self.unified_roots,
-            ir_signature: self.ir_signature,
+            ir: self.ir,
             session_plan_map: self.session_plan_map,
             session_baml,
         })
@@ -364,7 +357,7 @@ pub(super) struct SessionArtifactsEmitted {
     pub tool_metadata: Vec<ToolFunctionMetadata>,
     pub tool_schema_graph: Arc<ToolSchemaGraph>,
     pub unified_roots: UnifiedStepExecutorFunctionsMap,
-    pub ir_signature: IRSignature,
+    pub ir: BamlIr,
     pub session_plan_map: SessionPlanFunctionsMap,
     pub session_baml: GeneratedSessionBaml,
 }
@@ -377,7 +370,7 @@ impl SessionArtifactsEmitted {
             tool_metadata: self.tool_metadata,
             tool_schema_graph: self.tool_schema_graph,
             unified_roots: self.unified_roots,
-            ir_signature: self.ir_signature,
+            ir: self.ir,
             session_plan_map: self.session_plan_map,
             catalog_text: if self.session_baml.catalog_plan.is_empty() {
                 None
@@ -396,7 +389,7 @@ pub(super) struct RuntimeFinalized {
     /// The graph built in `WorkspaceReady`, retained for graph-backed TypeScript codegen.
     pub tool_schema_graph: Arc<ToolSchemaGraph>,
     pub unified_roots: UnifiedStepExecutorFunctionsMap,
-    pub ir_signature: IRSignature,
+    pub ir: BamlIr,
     pub session_plan_map: SessionPlanFunctionsMap,
     pub catalog_text: Option<String>,
 }
@@ -404,7 +397,7 @@ pub(super) struct RuntimeFinalized {
 impl RuntimeFinalized {
     pub(super) fn emit_typescript_declarations(&self) -> Result<()> {
         let declarations = render_ts_declarations(
-            &self.ir_signature,
+            &self.ir,
             &self.tool_metadata,
             &self.tool_schema_graph,
             &self.session_plan_map,
@@ -495,11 +488,8 @@ impl CatalogRenderInputs {
 
 // ── Helpers shared across phases ────────────────────────────────────────────
 
-fn compile_runtime(baml_src_build: &std::path::Path) -> Result<BamlRuntime> {
-    let env_vars: HashMap<String, String> = HashMap::new();
-    let feature_flags = internal_baml_core::feature_flags::FeatureFlags::default();
-    BamlRuntime::from_directory(baml_src_build, env_vars, feature_flags)
-        .map_err(|e| BamlBuilderError::RuntimeLoadFailed { source: e })
+fn compile_ir(baml_src_build: &std::path::Path) -> Result<BamlIr> {
+    BamlIr::from_directory(baml_src_build)
 }
 
 fn load_unified_step_executors_authoring(

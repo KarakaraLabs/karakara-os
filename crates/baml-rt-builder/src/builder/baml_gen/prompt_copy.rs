@@ -22,8 +22,8 @@
 //!   (see `docs/assertions/how-to-write-agents.md` — prompt layout for session step functions).
 //! - **Step-executor archive policy:** [`baml_rt_tools::session_ctx_tags::SESSION_STEP_STABLE_PREFIX_BAML`]
 //!   is prepended literally to generated per-phase `prompt` bodies in `session_from_ir`. History
-//!   uses **`ctx.tags['conversation_transcript']` only** — no other `ctx.tags` keys are injected for
-//!   step-executor hops.
+//!   is passed via the `conversation_transcript: string?` parameter and the tool vocabulary via
+//!   `tool_schema_prelude: string?`.
 
 use super::escape::escape_baml_description;
 
@@ -44,22 +44,24 @@ pub(crate) const ARCHIVE_PAGE_READ_OFFSET: &str = "0-based offset over full rend
 
 pub(crate) const ARCHIVE_READ_LIMIT: &str = "Max result units in this read window. SearchRead units may be complete records; PageRead units are lines. Prefer a small explicit value when exploring. Omitting limit uses the host default (bounded).";
 
-// --- Conversation history (ctx.tags) — must match runtime projection ---
+// --- Conversation history parameter — must match runtime projection ---
 
-/// Canonical Jinja for past turns: inject [`format_conversation_history_transcript`]
-/// (`baml_rt_tools::prompt_projection`) as `ctx.tags['conversation_transcript']` — `role: content`
-/// per turn, blank line between turns. This is the **only** history tag BAML receives.
+/// Canonical BAML v1 template expression for past turns: the host passes
+/// [`format_conversation_history_transcript`] (`baml_rt_tools::prompt_projection`) into the
+/// function's `conversation_transcript: string?` parameter — `role: content` per turn, blank line
+/// between turns.
 ///
-/// **Session-plan parents** (`Choose*` → `*SessionPlan`): do **not** paste transcript `{% if %}` blocks
+/// **Session-plan parents** (`Choose*` → `*SessionPlan`): do **not** paste transcript blocks
 /// or Open/Send/SearchRead field-shape litanies — generated `__entry` / `__active__*`
 /// inject archive policy, optional `tool_schema_prelude`, narrowed-type footer, transcript, and phase
 /// constraints. Author only task- and domain-specific lines (IDs, safety rules, channel/thread form).
 ///
 /// For **non-phase** BAML (classifiers, planners, synthesis), keep order: task lines →
-/// `{{ ctx.tags['conversation_transcript'] }}` when needed → `{{ ctx.output_format }}` last.
+/// `${if let t: string = conversation_transcript { ... } else { "" }}` when needed →
+/// `${ctx.output_format()}` last.
 #[expect(dead_code, reason = "authoring reference for non-phase prompts")]
-pub(crate) const BAML_CONVERSATION_HISTORY_JINJA_BLOCK: &str = r#"{{ ctx.tags['conversation_transcript'] }}
-"#;
+pub(crate) const BAML_CONVERSATION_HISTORY_TEMPLATE_BLOCK: &str =
+    "${if let _transcript: string = conversation_transcript { `${_transcript}` } else { \"\" }}\n";
 
 // --- Session plan `step` field guidance ---
 

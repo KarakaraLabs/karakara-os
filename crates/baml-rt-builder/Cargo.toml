@@ -27,9 +27,10 @@ baml-tools-typesafe = { path = "../tools/typesafe", optional = true }
 baml-tools-grafana-alerts = { path = "../tools/grafana-alerts", optional = true }
 baml-tools-security-eval = { path = "../tools/security-eval", optional = true }
 baml-rt-repository = { path = "../baml-rt-repository" }
-baml-runtime = { workspace = true }
-baml-types = { workspace = true }
-internal-baml-core = { workspace = true }
+baml_base = { workspace = true }
+baml_compiler2_hir = { workspace = true }
+baml_compiler_diagnostics = { workspace = true }
+baml_db = { workspace = true }
 anyhow = { workspace = true }
 serde_json = { workspace = true }
 semver = { workspace = true }

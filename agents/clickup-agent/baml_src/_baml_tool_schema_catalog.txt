@@ -70,7 +70,7 @@ type ConversationPart = {
 }
 
 type CreateTaskInput = {
-  list_id: string @description("ClickUp list ID where the task will be created \\u{2014} obtain from ListLists.")
+  list_id: string @description("ClickUp list ID where the task will be created — obtain from ListLists.")
   name: string @description("Task title / name.")
   description?: string @description("Optional long-form task description (Markdown supported).")
   priority?: int @description("ClickUp priority: 1 = urgent, 2 = high, 3 = normal, 4 = low.")
@@ -83,12 +83,12 @@ type DataPart = {
 }
 
 type DeleteTaskInput = {
-  task_id: string @description("ClickUp task ID to delete \\u{2014} obtain from ListTasks.")
+  task_id: string @description("ClickUp task ID to delete — obtain from ListTasks.")
   confirm_delete: bool @description("Must be true to proceed. Always confirm deletion with the user first.")
 }
 
 type GetTaskInput = {
-  task_id: string @description("ClickUp task ID \\u{2014} obtain from ListTasks.")
+  task_id: string @description("ClickUp task ID — obtain from ListTasks.")
 }
 
 type InternalA2aOpenInput = {
@@ -104,15 +104,15 @@ type InternalA2aTarget = {
 }
 
 type ListListsInput = {
-  space_id: string @description("ClickUp space ID \\u{2014} obtain from ListSpaces.")
+  space_id: string @description("ClickUp space ID — obtain from ListSpaces.")
 }
 
 type ListSpacesInput = {
-  team_id: string @description("ClickUp team (workspace) ID \\u{2014} obtain from ListTeams.")
+  team_id: string @description("ClickUp team (workspace) ID — obtain from ListTeams.")
 }
 
 type ListTasksInput = {
-  list_id: string @description("ClickUp list ID \\u{2014} obtain from ListLists.")
+  list_id: string @description("ClickUp list ID — obtain from ListLists.")
 }
 
 type ListTeamsInput = {
@@ -149,7 +149,7 @@ type ScoreQuestion = {
 }
 
 type StructuredReply = {
-  parts: (TextPart | DataPart)[] @description("Ordered user-visible or machine-readable parts. A reply may contain TextPart (type \"text\"), DataPart (type \"data\", media_type ApplicationJson) with a JSON string, or both. Set media_type TextMarkdown on TextPart for rich answers.")
+  parts: ReplyPart[] @description("Ordered user-visible or machine-readable parts. A reply may contain TextPart (type \"text\"), DataPart (type \"data\", media_type ApplicationJson) with a JSON string, or both. Set media_type TextMarkdown on TextPart for rich answers.")
 }
 
 type SupportClickupPageReadStep = {
@@ -165,7 +165,7 @@ type SupportClickupSearchReadStep = {
 type SupportClickupSendStep = {
   op: "Send"
   tool_name: "support/clickup" @description("Tool this Send targets")
-  input: (ListTeamsInput | ListSpacesInput | ListListsInput | ListTasksInput | GetTaskInput | CreateTaskInput | UpdateTaskInput | DeleteTaskInput) @description("Payload for this step.")
+  input: ClickUpInput @description("Payload for this step.")
 }
 
 type SystemInternalA2aAbortStep = {
@@ -200,10 +200,12 @@ type SystemInternalA2aSendStep = {
 
 type SystemOneInput = {
   state: OpaqueJson @description("Opaque JSON transport value. Direct host callers may send raw JSON; generated BAML callers should use the OpaqueJson wrapper.")
-  questions: map<string, (ChoiceQuestion | ScoreQuestion | NoulQuestion)>
+  questions: map<string, SystemOneQuestion>
   model?: string
   timeout_ms?: int
 }
+
+type SystemOneQuestion = (ChoiceQuestion | ScoreQuestion | NoulQuestion)
 
 type TextPart = {
   type: "text"
@@ -227,7 +229,7 @@ type TypesafeSystemOneSendStep = {
 }
 
 type UpdateTaskInput = {
-  task_id: string @description("ClickUp task ID to update \\u{2014} obtain from ListTasks or GetTask.")
+  task_id: string @description("ClickUp task ID to update — obtain from ListTasks or GetTask.")
   status?: string @description("New task status string (e.g. 'in progress', 'complete').")
   description?: string @description("Updated task description (Markdown supported).")
   priority?: int @description("ClickUp priority: 1 = urgent, 2 = high, 3 = normal, 4 = low.")

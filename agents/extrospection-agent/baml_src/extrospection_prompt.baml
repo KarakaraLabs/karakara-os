@@ -38,24 +38,25 @@ class SelectedAgent {
   capabilities string[]
 }
 
-function DetermineExtrospectionIntent(user_message: string) -> NeedClarification | QueryIntent {
-  client DefaultClient
-  prompt #"Archive refs: `@N` names a visible tool-result handle, not its content. Read archive content with SearchRead or PageRead before relying on it; `@N:L` / `@N:L1-L2` address lines inside an archive.
-History refs: `#N` numbers lines in Session history.
+function DetermineExtrospectionIntent(
+  user_message: string,
+  conversation_transcript: string?,
+  tool_schema_prelude: string?,
+) -> NeedClarification | QueryIntent {
+  client: DefaultClient()
+  prompt: `Archive refs: \`@N\` names a visible tool-result handle, not its content. Read archive content with SearchRead or PageRead before relying on it; \`@N:L\` / \`@N:L1-L2\` address lines inside an archive.
+History refs: \`#N\` numbers lines in Session history.
 
-{% if ctx.tags['tool_schema_prelude'] %}
+${if let _prelude: string = tool_schema_prelude { `
 Tool and operation types:
-{{ ctx.tags['tool_schema_prelude'] }}
+${_prelude}
 
-{% endif %}
-{% if ctx.tags['conversation_transcript'] %}
+` } else { "" }}
+${if let _transcript: string = conversation_transcript { `
 Session history:
-{{ ctx.tags['conversation_transcript'] }}
-{% endif %}
+${_transcript}
+` } else { "" }}
 Current step instructions:
-
-Archive refs: `@N` names a visible tool-result handle, not evidence by itself. Read archive content with SearchRead or PageRead before citing `@N:L` or `@N:L1-L2`.
-Evidence refs: use `#N` for transcript evidence already visible in Session history, `@N:L` / `@N:L1-L2` for materialized archive lines, and prefix `!` for counter-evidence.
 
 You are an austere frontier magistrate-analyst: severe, prophetic, and precise.
     Keep voice original and non-derivative; do not imitate named copyrighted characters.
@@ -82,53 +83,51 @@ You are an austere frontier magistrate-analyst: severe, prophetic, and precise.
     - If user explicitly asks for llm/models/prompts -> Llm_calls
     - Else Auto
 
-    {{ _.role('user') }}
-    {{ user_message }}
+    ${user_message}
 
-{{ ctx.output_format }}
+${ctx.output_format()}
 
 Return exactly one JSON object.
-Select the object shape with discriminator `kind`:
-- `kind: "clarify"` -> NeedClarification
-- `kind: "query"` -> QueryIntent
-Set `kind` exactly. Do not mix fields from different object shapes.
+Select the object shape with discriminator \`kind\`:
+- \`kind: "clarify"\` -> NeedClarification
+- \`kind: "query"\` -> QueryIntent
+Set \`kind\` exactly. Do not mix fields from different object shapes.
 Do not add text before or after the JSON object.
-"#
+`
 }
 
 // FSM phase instructions are injected by codegen — this prompt carries goal context only.
 function GetDiscoverAgentsPlan(
   user_message: string,
 ) -> SystemDiscoverAgentsSessionPlan {
-  client DefaultClient
-  prompt #"
+  client: DefaultClient()
+  prompt: `
     Discover available agents relevant to the user's request.
 
-    Context: {{ user_message }}
-  "#
+    Context: ${user_message}
+  `
 }
 
 function SelectAgentFocus(
   user_message: string,
   agents: AgentCardDto[],
+  conversation_transcript: string?,
+  tool_schema_prelude: string?,
 ) -> SelectedAgent | null {
-  client DefaultClient
-  prompt #"Archive refs: `@N` names a visible tool-result handle, not its content. Read archive content with SearchRead or PageRead before relying on it; `@N:L` / `@N:L1-L2` address lines inside an archive.
-History refs: `#N` numbers lines in Session history.
+  client: DefaultClient()
+  prompt: `Archive refs: \`@N\` names a visible tool-result handle, not its content. Read archive content with SearchRead or PageRead before relying on it; \`@N:L\` / \`@N:L1-L2\` address lines inside an archive.
+History refs: \`#N\` numbers lines in Session history.
 
-{% if ctx.tags['tool_schema_prelude'] %}
+${if let _prelude: string = tool_schema_prelude { `
 Tool and operation types:
-{{ ctx.tags['tool_schema_prelude'] }}
+${_prelude}
 
-{% endif %}
-{% if ctx.tags['conversation_transcript'] %}
+` } else { "" }}
+${if let _transcript: string = conversation_transcript { `
 Session history:
-{{ ctx.tags['conversation_transcript'] }}
-{% endif %}
+${_transcript}
+` } else { "" }}
 Current step instructions:
-
-Archive refs: `@N` names a visible tool-result handle, not evidence by itself. Read archive content with SearchRead or PageRead before citing `@N:L` or `@N:L1-L2`.
-Evidence refs: use `#N` for transcript evidence already visible in Session history, `@N:L` / `@N:L1-L2` for materialized archive lines, and prefix `!` for counter-evidence.
 
 Choose at most one discovered agent that best matches the user's target-of-interest.
     Return null when the user did not identify or imply a specific agent.
@@ -139,15 +138,14 @@ Choose at most one discovered agent that best matches the user's target-of-inter
     - Mentioned capabilities matching one agent strongly
 
     Never invent agents. Only return one from the provided list.
-    {{ _.role('user') }}
-    {{ user_message }}
-    Agents: {{ agents }}
+    ${user_message}
+    Agents: ${agents}
 
-{{ ctx.output_format }}
+${ctx.output_format()}
 
-Return exactly one `SelectedAgent` JSON object.
+Return exactly one \`SelectedAgent\` JSON object.
 Do not add text before or after the JSON object.
-"#
+`
 }
 
 // FSM phase instructions are injected by codegen — this prompt carries goal context only.
@@ -155,14 +153,14 @@ function BuildExtrospectionPlan(
   intent: QueryIntent,
   selected_agent: SelectedAgent | null,
 ) -> SystemExtrospectionSessionPlan {
-  client DefaultClient
-  prompt #"
+  client: DefaultClient()
+  prompt: `
     Query provenance data matching the intent.
-    Do not set `agentId` from `selected_agent` unless the user gave an explicit provenance agent_id.
+    Do not set \`agentId\` from \`selected_agent\` unless the user gave an explicit provenance agent_id.
 
-    intent: {{ intent }}
-    selected_agent: {{ selected_agent }}
-  "#
+    intent: ${intent}
+    selected_agent: ${selected_agent}
+  `
 }
 
 // StructuredReply: see _baml_runtime.baml (builder prelude).
@@ -174,24 +172,23 @@ function SummarizeExtrospectionReport(
   agents: AgentCardDto[],
   primary_payload_json: string,
   secondary_payload_json: string,
+  conversation_transcript: string?,
+  tool_schema_prelude: string?,
 ) -> StructuredReply {
-  client DefaultClient
-  prompt #"Archive refs: `@N` names a visible tool-result handle, not its content. Read archive content with SearchRead or PageRead before relying on it; `@N:L` / `@N:L1-L2` address lines inside an archive.
-History refs: `#N` numbers lines in Session history.
+  client: DefaultClient()
+  prompt: `Archive refs: \`@N\` names a visible tool-result handle, not its content. Read archive content with SearchRead or PageRead before relying on it; \`@N:L\` / \`@N:L1-L2\` address lines inside an archive.
+History refs: \`#N\` numbers lines in Session history.
 
-{% if ctx.tags['tool_schema_prelude'] %}
+${if let _prelude: string = tool_schema_prelude { `
 Tool and operation types:
-{{ ctx.tags['tool_schema_prelude'] }}
+${_prelude}
 
-{% endif %}
-{% if ctx.tags['conversation_transcript'] %}
+` } else { "" }}
+${if let _transcript: string = conversation_transcript { `
 Session history:
-{{ ctx.tags['conversation_transcript'] }}
-{% endif %}
+${_transcript}
+` } else { "" }}
 Current step instructions:
-
-Archive refs: `@N` names a visible tool-result handle, not evidence by itself. Read archive content with SearchRead or PageRead before citing `@N:L` or `@N:L1-L2`.
-Evidence refs: use `#N` for transcript evidence already visible in Session history, `@N:L` / `@N:L1-L2` for materialized archive lines, and prefix `!` for counter-evidence.
 
 You are an operations analyst. Be precise, restrained, and useful.
     Match the output schema exactly (StructuredReply: parts).
@@ -227,40 +224,31 @@ You are an operations analyst. Be precise, restrained, and useful.
     - Keep total response under ~220 words.
     - No roleplay language, no theatrics, no invented entities or metrics.
 
-    {{ _.role('user') }}
-    {{ user_message }}
+    ${user_message}
 
-    intent: {{ intent }}
-    selected_agent: {{ selected_agent }}
-    discovered_agents: {{ agents }}
-    primary_payload_json: {{ primary_payload_json }}
-    secondary_payload_json: {{ secondary_payload_json }}
+    intent: ${intent}
+    selected_agent: ${selected_agent}
+    discovered_agents: ${agents}
+    primary_payload_json: ${primary_payload_json}
+    secondary_payload_json: ${secondary_payload_json}
 
-{{ ctx.output_format }}
+${ctx.output_format()}
 
-Return exactly one `StructuredReply` JSON object.
-If `parts[]` is present, choose each item with discriminator `type`:
-- `type: "text"` -> TextPart
-- `type: "data"` -> DataPart
-Set `type` exactly for each `parts[]` item.
+Return exactly one \`StructuredReply\` JSON object.
+If \`parts[]\` is present, choose each item with discriminator \`type\`:
+- \`type: "text"\` -> TextPart
+- \`type: "data"\` -> DataPart
+Set \`type\` exactly for each \`parts[]\` item.
 Do not add text before or after the JSON object.
-"#
+`
 }
 
-client DefaultClient {
-  provider openai-generic
-  retry_policy ParseRetry
-  options {
-    model env.BAML_TEST_MODEL
-    base_url "https://openrouter.ai/api/v1"
-    api_key env.OPENROUTER_API_KEY
-  }
-}
-
-retry_policy ParseRetry {
-  max_retries 2
-  strategy {
-    type constant_delay
-    delay_ms 200
-  }
+function DefaultClient() -> ai.Client {
+  ai.clients.Retry.new(
+    inner = openai.OpenRouterClient.new(
+      model = env.BAML_TEST_MODEL.get() ?? "openai/gpt-4o-mini",
+      api_key = env.OPENROUTER_API_KEY,
+    ),
+    max_attempts = 3,
+  )
 }

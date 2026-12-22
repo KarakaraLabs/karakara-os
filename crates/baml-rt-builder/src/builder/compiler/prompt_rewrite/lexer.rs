@@ -1,16 +1,15 @@
 // SPDX-FileCopyrightText: 2026 Semiotic AI, Inc.
+// SPDX-FileCopyrightText: 2026 Karakara Labs
 //
 // SPDX-License-Identifier: Apache-2.0
 
-//! Conservative byte-level lexer that recognises BAML's "skippable" trivia (line + block
-//! comments and quoted/raw strings). Production rule: when the lexer reports a region, callers
-//! advance past it without inspecting interior bytes — this keeps brace/paren/`prompt`-keyword
-//! detection safe inside string literals, comments, and Jinja templates that look like braces.
-//!
-//! The lexer is intentionally narrow: it does **not** know BAML's full grammar. It only knows
-//! enough to step over byte ranges that must not be treated as code.
+//! Conservative byte-level lexer that recognises BAML v1's "skippable" trivia (line + block
+//! comments, double-quoted strings, and backtick template literals with nested `${...}` blocks).
+//! Production rule: when the lexer reports a region, callers advance past it without inspecting
+//! interior bytes — this keeps brace/paren/`prompt`-keyword detection safe inside string literals,
+//! comments, and template interpolations.
 
-/// One contiguous region of trivia (comment / string literal) the parser must skip over.
+/// One contiguous region of trivia (comment / string / template literal) the parser must skip over.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct TriviaSpan {
     /// Byte index just past the trivia. The caller continues scanning from here.
@@ -29,8 +28,10 @@ pub(super) fn scan_trivia(bytes: &[u8], i: usize) -> Option<TriviaSpan> {
     if let Some(end) = scan_block_comment(bytes, i) {
         return Some(TriviaSpan { end });
     }
-    if let Some(end) = scan_raw_string(bytes, i) {
-        return Some(TriviaSpan { end });
+    if let Some(span) = scan_backtick_template_inner(bytes, i) {
+        return Some(TriviaSpan {
+            end: span.end_after_close,
+        });
     }
     if let Some(end) = scan_double_quoted_string(bytes, i) {
         return Some(TriviaSpan { end });
@@ -75,53 +76,69 @@ fn scan_double_quoted_string(bytes: &[u8], i: usize) -> Option<usize> {
     Some((j + 1).min(bytes.len()))
 }
 
-/// Recognise a BAML raw string literal (`#+ "..." #+` with matching `#` count). Returns the
-/// index past the closing fence on success.
-pub(super) fn scan_raw_string(bytes: &[u8], i: usize) -> Option<usize> {
-    let inner = scan_raw_string_inner(bytes, i)?;
-    Some(inner.end_after_close_fence)
-}
-
 #[derive(Debug, Clone, Copy)]
-pub(super) struct RawStringSpan {
-    /// Byte index of the first content byte after the opening `"`.
+pub(super) struct BacktickSpan {
+    /// Byte index of the first content byte after the opening `` ` ``.
     pub inner_start: usize,
-    /// Byte index of the closing `"` (i.e. exclusive end of the inner content).
+    /// Byte index of the closing `` ` `` (exclusive end of the inner content).
     pub inner_end: usize,
-    /// Byte index just past the closing `#` fence.
-    pub end_after_close_fence: usize,
+    /// Byte index just past the closing `` ` ``.
+    pub end_after_close: usize,
 }
 
-/// Like [`scan_raw_string`] but returns the inner-content range as well. Used by the prompt
-/// literal locator to splice a rewritten body back into the source.
-pub(super) fn scan_raw_string_inner(bytes: &[u8], i: usize) -> Option<RawStringSpan> {
-    if i >= bytes.len() || bytes[i] != b'#' {
+/// Recognise a BAML v1 backtick template literal (`` `...` ``), recursively stepping over
+/// `${...}` interpolation blocks (which may themselves contain nested backtick templates,
+/// double-quoted strings, comments, and `{ ... }` blocks) and `\` escapes.
+pub(super) fn scan_backtick_template_inner(bytes: &[u8], i: usize) -> Option<BacktickSpan> {
+    if i >= bytes.len() || bytes[i] != b'`' {
         return None;
     }
-    let mut hashes = 0usize;
-    while i + hashes < bytes.len() && bytes[i + hashes] == b'#' {
-        hashes += 1;
-    }
-    if hashes == 0 || i + hashes >= bytes.len() || bytes[i + hashes] != b'"' {
-        return None;
-    }
-    let inner_start = i + hashes + 1;
+    let inner_start = i + 1;
     let mut j = inner_start;
     while j < bytes.len() {
-        if bytes[j] == b'"' {
-            let mut close = 0usize;
-            while close < hashes && j + 1 + close < bytes.len() && bytes[j + 1 + close] == b'#' {
-                close += 1;
-            }
-            if close == hashes {
-                return Some(RawStringSpan {
-                    inner_start,
-                    inner_end: j,
-                    end_after_close_fence: j + 1 + hashes,
-                });
-            }
+        if bytes[j] == b'\\' && j + 1 < bytes.len() {
+            j += 2;
+            continue;
+        }
+        if bytes[j] == b'$' && j + 1 < bytes.len() && bytes[j + 1] == b'{' {
+            j = scan_balanced_interpolation(bytes, j + 1)?;
+            continue;
+        }
+        if bytes[j] == b'`' {
+            return Some(BacktickSpan {
+                inner_start,
+                inner_end: j,
+                end_after_close: j + 1,
+            });
         }
         j += 1;
+    }
+    None
+}
+
+/// Scan from `{` of a `${...}` interpolation to the byte immediately after its matching `}`.
+fn scan_balanced_interpolation(bytes: &[u8], open_brace: usize) -> Option<usize> {
+    if bytes.get(open_brace) != Some(&b'{') {
+        return None;
+    }
+    let mut depth = 0usize;
+    let mut p = open_brace;
+    while p < bytes.len() {
+        if let Some(span) = scan_trivia(bytes, p) {
+            p = span.end;
+            continue;
+        }
+        match bytes[p] {
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(p + 1);
+                }
+            }
+            _ => {}
+        }
+        p += 1;
     }
     None
 }
@@ -169,19 +186,13 @@ mod tests {
     }
 
     #[test]
-    fn skips_raw_string_single_hash() {
-        let s = br##"#"abc"# rest"##;
-        let span = scan_trivia(s, 0).expect("trivia");
-        assert_eq!(span.end, 7);
-    }
-
-    #[test]
-    fn raw_string_inner_returns_content_range() {
-        let s = br##"#"hello"# rest"##;
-        let inner = scan_raw_string_inner(s, 0).expect("raw");
-        assert_eq!(inner.inner_start, 2);
-        assert_eq!(inner.inner_end, 7);
-        assert_eq!(inner.end_after_close_fence, 9);
+    fn skips_backtick_template_with_nested_interpolation() {
+        let s = br#"`hello ${if let x: string = y { `nested \`tick\` ${x}` } else { "" }}!` rest"#;
+        let inner = scan_backtick_template_inner(s, 0).expect("backtick");
+        assert_eq!(
+            std::str::from_utf8(&s[inner.end_after_close..]).unwrap(),
+            " rest"
+        );
     }
 
     #[test]

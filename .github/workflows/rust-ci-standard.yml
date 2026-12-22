@@ -189,8 +189,8 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Free disk space
-        # The test binaries link two BAML versions until the v0 fork is removed (#150) and do not
-        # fit next to the SDKs preinstalled on the runner.
+        # Linking the full workspace test binary suite (BAML v1, SurrealDB, QuickJS)
+        # does not fit next to the SDKs preinstalled on ubuntu-latest.
         run: |
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
           df -h /
@@ -264,7 +264,7 @@ jobs:
             --features "${{ env.CI_FEATURES_UNTRUSTED }}"
         env:
           RUSTUP_TOOLCHAIN: stable
-          # Keeps the binaries small enough for the disk. Panics still report file and line.
+          # Keeps the test binaries small enough for the ubuntu-latest disk. Panics still report file and line.
           CARGO_PROFILE_DEV_DEBUG: "0"
           CARGO_PROFILE_TEST_DEBUG: "0"
           CARGO_PROFILE_DEV_STRIP: "symbols"

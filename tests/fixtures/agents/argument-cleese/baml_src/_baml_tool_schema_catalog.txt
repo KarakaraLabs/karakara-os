@@ -77,7 +77,7 @@ type ReplyMediaType = "TextPlain" | "TextMarkdown" | "ApplicationJson" | "TextCs
 type ReplyPart = (TextPart | DataPart)
 
 type StructuredReply = {
-  parts: (TextPart | DataPart)[] @description("Ordered user-visible or machine-readable parts. A reply may contain TextPart (type \"text\"), DataPart (type \"data\", media_type ApplicationJson) with a JSON string, or both. Set media_type TextMarkdown on TextPart for rich answers.")
+  parts: ReplyPart[] @description("Ordered user-visible or machine-readable parts. A reply may contain TextPart (type \"text\"), DataPart (type \"data\", media_type ApplicationJson) with a JSON string, or both. Set media_type TextMarkdown on TextPart for rich answers.")
 }
 
 type SystemInternalA2aAbortStep = {

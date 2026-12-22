@@ -79,15 +79,17 @@ type ScoreQuestion = {
 }
 
 type StructuredReply = {
-  parts: (TextPart | DataPart)[] @description("Ordered user-visible or machine-readable parts. A reply may contain TextPart (type \"text\"), DataPart (type \"data\", media_type ApplicationJson) with a JSON string, or both. Set media_type TextMarkdown on TextPart for rich answers.")
+  parts: ReplyPart[] @description("Ordered user-visible or machine-readable parts. A reply may contain TextPart (type \"text\"), DataPart (type \"data\", media_type ApplicationJson) with a JSON string, or both. Set media_type TextMarkdown on TextPart for rich answers.")
 }
 
 type SystemOneInput = {
   state: OpaqueJson @description("Opaque JSON transport value. Direct host callers may send raw JSON; generated BAML callers should use the OpaqueJson wrapper.")
-  questions: map<string, (ChoiceQuestion | ScoreQuestion | NoulQuestion)>
+  questions: map<string, SystemOneQuestion>
   model?: string
   timeout_ms?: int
 }
+
+type SystemOneQuestion = (ChoiceQuestion | ScoreQuestion | NoulQuestion)
 
 type TextPart = {
   type: "text"
