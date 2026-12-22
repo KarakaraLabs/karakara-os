@@ -29,7 +29,6 @@ pub(crate) use baml_rt_tools::{
     ToolFunctionMetadataExport, ToolRegistry as ConcreteToolRegistry, ToolSessionId, ToolStep,
     should_host_retry_baml_error,
 };
-pub(crate) use baml_types::BamlValue;
 pub(crate) use dashmap::DashMap;
 pub(crate) use serde_json::Value;
 pub(crate) use tokio::sync::Mutex as TokioMutex;
@@ -40,10 +39,11 @@ pub(crate) use super::{
 };
 pub(crate) use crate::{
     baml_execution::{
-        BamlExecutor, BamlStreamInvocation, ConversationContextProvider, ParseRetryPolicy,
+        BamlExecutor, BamlStreamInvocation, ConversationContextProvider, InvocationInputs,
+        ParseRetryPolicy, PromptContext,
     },
     function_tool_manifest::FunctionToolManifest,
-    llm_client_registry::LlmSecretResolver,
+    llm_secrets::LlmSecretResolver,
     planning::PlanningResolver,
     tool_execution::{ToolExecutionContext, resolve_planning_step},
     tool_session_handle::ToolSessionExecutionHandle,

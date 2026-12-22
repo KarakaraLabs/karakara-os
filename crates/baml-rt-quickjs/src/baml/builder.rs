@@ -11,9 +11,7 @@ use baml_rt_llm_config::FnoxFileSecretResolver;
 use baml_rt_tools::SharedContextRefStore;
 
 use super::BamlRuntimeManager;
-use crate::{
-    llm_client_registry::LlmSecretResolver, llm_resolver_adapter::SecretResolverToLlmAdapter,
-};
+use crate::{llm_resolver_adapter::SecretResolverToLlmAdapter, llm_secrets::LlmSecretResolver};
 
 /// Linearly-typed builder for [`BamlRuntimeManager`]. Inject optional dependencies (e.g. LLM
 /// secret resolver from fnox) then call [`build`](Self::build); then

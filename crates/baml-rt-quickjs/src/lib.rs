@@ -10,17 +10,18 @@ pub mod a2a_chat_surface;
 pub mod a2a_stream;
 pub mod baml;
 pub mod baml_collector;
+pub(crate) mod baml_engine;
 pub mod baml_execution;
-pub mod baml_pre_execution;
+pub(crate) mod baml_pre_execution;
 pub mod context;
 pub mod execution_session_types;
 pub use execution_session_types::{IntentSubmissionWire, PlanSubmissionWire};
 pub mod function_tool_manifest;
 pub mod js_event_loop_probe;
 pub mod js_value_converter;
-pub mod llm_client_registry;
 pub(crate) mod llm_json_salvage;
 pub mod llm_resolver_adapter;
+pub mod llm_secrets;
 pub mod planning;
 pub(crate) mod provenance_errors;
 pub mod quickjs_bridge;
@@ -41,10 +42,8 @@ pub use a2a_stream::{
 pub use baml::{BamlRuntimeManager, SessionPlanTypeName, ToolSessionExecutionHandle};
 pub use context::{BamlContext, ContextMetadata};
 pub use js_event_loop_probe::JsEventLoopProbe;
-pub use llm_client_registry::{
-    LLM_SECRET_KEYS, LlmRegistryBuildResult, LlmSecretResolver, build_llm_client_registry,
-};
 pub use llm_resolver_adapter::SecretResolverToLlmAdapter;
+pub use llm_secrets::{LLM_SECRET_KEYS, LlmSecretResolver};
 pub use quickjs_bridge::QuickJSBridge;
 pub use runtime::{QuickJSConfig, Runtime, RuntimeBuilder, RuntimeConfig};
 pub use traits::{

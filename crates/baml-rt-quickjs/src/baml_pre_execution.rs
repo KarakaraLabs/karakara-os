@@ -4,8 +4,8 @@
 
 //! Pre-execution LLM interception
 //!
-//! This module implements pre-execution interception by using BAML's build_request
-//! to intercept LLM calls before the HTTP request is sent.
+//! BAML builds the provider request without sending it; interceptors see that request and decide
+//! whether the call may go out.
 
 use std::{
     collections::HashMap,
@@ -13,17 +13,16 @@ use std::{
 };
 
 use baml_rt_core::{
-    BamlFunctionId, BamlRtError, InvocationKind, Result,
+    BamlFunctionId, BamlRtError, Result,
     bus::{EffectEmitter, LlmEffectMetadata, ToolNameResolution},
     context,
 };
 use baml_rt_interceptor::{InterceptorDecision, InterceptorRegistry, LLMCallContext};
-use baml_runtime::{RuntimeContextManager, client_registry::ClientRegistry};
-use baml_types::{BamlMap, BamlValue};
-use serde_json::{Value, json};
+use baml_rt_llm_config::LlmClientSpec;
+use serde_json::Value;
 use tokio::sync::Mutex;
 
-use crate::baml::FunctionToolManifest;
+use crate::{baml::FunctionToolManifest, baml_engine::RequestPreview};
 
 // Helper function for ergonomic metadata construction
 fn llm_effect_metadata_from_context(
@@ -45,31 +44,18 @@ fn is_unknown_placeholder(value: &str) -> bool {
     trimmed.is_empty() || trimmed.eq_ignore_ascii_case("unknown")
 }
 
-fn find_non_unknown_string(value: &Value, keys: &[&str]) -> Option<String> {
-    match value {
-        Value::Object(map) => {
-            for key in keys {
-                if let Some(found) = map
-                    .get(*key)
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !is_unknown_placeholder(s))
-                {
-                    return Some(found.to_string());
-                }
-            }
-            for nested in map.values() {
-                if let Some(found) = find_non_unknown_string(nested, keys) {
-                    return Some(found);
-                }
-            }
-            None
+/// Provider of a client declared in BAML, whose name BAML does not expose. Several providers
+/// share the OpenAI body shape, so the ones with a fixed host are told apart by URL.
+fn infer_provider(request: &RequestPreview) -> Option<String> {
+    for (host, provider) in [
+        ("//openrouter.ai/", "openrouter"),
+        ("//bedrock-runtime.", "aws-bedrock"),
+    ] {
+        if request.url.contains(host) {
+            return Some(provider.to_string());
         }
-        Value::Array(items) => items
-            .iter()
-            .find_map(|nested| find_non_unknown_string(nested, keys)),
-        _ => None,
     }
+    infer_provider_from_prompt_shape(&request.body)
 }
 
 fn infer_provider_from_prompt_shape(prompt: &Value) -> Option<String> {
@@ -88,11 +74,14 @@ fn infer_provider_from_prompt_shape(prompt: &Value) -> Option<String> {
     None
 }
 
-fn normalized_prompt_payload(prompt: &Value) -> Value {
-    match prompt {
-        Value::String(raw) => serde_json::from_str::<Value>(raw).unwrap_or_else(|_| prompt.clone()),
-        _ => prompt.clone(),
-    }
+/// Model named in the request URL, for providers that keep it out of the body:
+/// `.../models/<model>:generateContent` (Google) and `.../model/<model>/converse` (Bedrock).
+fn model_from_url(url: &str) -> Option<String> {
+    let (_, rest) = url
+        .split_once("/models/")
+        .or_else(|| url.split_once("/model/"))?;
+    let model = rest.split([':', '/', '?']).next()?;
+    (!is_unknown_placeholder(model)).then(|| model.to_string())
 }
 
 fn prompt_payload_bytes(prompt_payload: &Value) -> usize {
@@ -149,114 +138,49 @@ fn prompt_message_count(prompt_payload: &Value) -> usize {
     }
 }
 
-/// Build a minimal LLM call context from scope and function name only.
-/// Used when request building fails (e.g. missing secrets) so interceptors can still
-/// return Substitute or Block without needing the full HTTP request.
-fn minimal_llm_context(scope: &context::RuntimeScope, function_name: &str) -> LLMCallContext {
-    let mut metadata_map = serde_json::Map::new();
-    metadata_map.insert(
-        "message_id".to_string(),
-        Value::String(scope.message_id().as_str().to_string()),
-    );
-    metadata_map.insert(
-        "agent_id".to_string(),
-        Value::String(scope.agent_id().as_str().to_string()),
-    );
-    if let Some(task_id) = scope.task_id_opt() {
-        metadata_map.insert(
-            "task_id".to_string(),
-            Value::String(task_id.as_str().to_string()),
-        );
-    }
-    LLMCallContext {
-        client: String::new(),
-        model: String::new(),
-        function_id: BamlFunctionId::parse(function_name),
-        runtime_scope: scope.clone(),
-        prompt: Value::Null,
-        metadata: Value::Object(metadata_map),
-    }
+/// What the host knows about a call before it is sent.
+pub(crate) struct PendingLlmCall<'a> {
+    pub(crate) request: &'a RequestPreview,
+    pub(crate) scope: &'a context::RuntimeScope,
+    pub(crate) function_name: &'a str,
+    /// The host-configured client, or `None` when the function's own client is used.
+    pub(crate) client: Option<&'a LlmClientSpec>,
+    pub(crate) secret_keys_accessed: &'a [String],
+    pub(crate) planning_step: Option<(&'a str, &'a str)>,
+    pub(crate) agent_package: Option<&'a str>,
 }
 
-/// Extract LLM call context from BAML's HTTPRequest
-///
-/// This extracts the client, model, and prompt information from the HTTPRequest
-/// that BAML builds before sending to the LLM. Requires an invocation scope (e.g. run inside `context::with_scope`).
-pub fn extract_context_from_http_request(
-    scope: &context::RuntimeScope,
-    http_request: &baml_types::tracing::events::HTTPRequest,
-    function_name: &str,
-    planning_step: Option<(&str, &str)>,
-    agent_package: Option<&str>,
-) -> Result<LLMCallContext> {
-    // Extract client and model from client_details
-    // HTTPRequest has fields: id, url, method, body, client_details (Arc<ClientDetails>)
-    // ClientDetails has fields: name, provider, options
-    let (raw_client, raw_model) = {
-        let client_details = &http_request.client_details;
-        (client_details.name.clone(), client_details.provider.clone())
-    };
-
-    // Extract prompt/messages from the request body
-    // body is directly an HTTPBody, not an Option
-    let prompt = {
-        // Try to serialize the body to JSON
-        // HTTPBody should implement Serialize
-        match serde_json::to_value(&http_request.body) {
-            Ok(json_body) => json_body,
-            Err(_) => {
-                // Fallback: try to convert to string representation
-                json!({"body": format!("{:?}", http_request.body)})
-            }
-        }
-    };
-    let prompt_payload = normalized_prompt_payload(&prompt);
-    let client_details_json =
-        serde_json::to_value(http_request.client_details.as_ref()).unwrap_or_else(|_| json!({}));
-
-    let client = [raw_client.as_str(), raw_model.as_str()]
-        .into_iter()
-        .map(str::trim)
-        .find(|v| !is_unknown_placeholder(v))
-        .map(ToString::to_string)
-        .or_else(|| {
-            find_non_unknown_string(
-                &client_details_json,
-                &["provider_type", "provider", "client", "name"],
-            )
-        })
-        .or_else(|| infer_provider_from_prompt_shape(&prompt_payload))
+/// Describe a pending call for interceptors and provenance.
+fn llm_call_context(call: &PendingLlmCall<'_>) -> Result<LLMCallContext> {
+    let PendingLlmCall {
+        request,
+        scope,
+        function_name,
+        ..
+    } = *call;
+    let prompt_payload = request.body.clone();
+    let client = call
+        .client
+        .map(|client| client.name.clone())
+        .or_else(|| infer_provider(request))
         .ok_or_else(|| {
-            tracing::error!(
-                raw_client = %raw_client,
-                raw_model = %raw_model,
-                client_details = %client_details_json,
-                prompt_payload = %prompt_payload,
-                "unable to resolve canonical BAML provider type from HTTPRequest client_details"
-            );
             BamlRtError::InvalidArgument(
                 "LLM call missing canonical BAML provider type (client)".to_string(),
             )
         })?;
-
-    let model = find_non_unknown_string(&prompt_payload, &["model"])
-        .or_else(|| find_non_unknown_string(&client_details_json, &["model", "model_name"]))
-        .or_else(|| {
-            Some(str::trim(raw_model.as_str()))
-                .filter(|v| !is_unknown_placeholder(v))
-                .map(ToString::to_string)
-        })
+    let model = prompt_payload
+        .get("model")
+        .and_then(Value::as_str)
+        .filter(|model| !is_unknown_placeholder(model))
+        .map(ToString::to_string)
+        .or_else(|| model_from_url(&request.url))
         .ok_or_else(|| BamlRtError::InvalidArgument("LLM call missing model".to_string()))?;
 
     let payload_bytes = prompt_payload_bytes(&prompt_payload);
     let message_count = prompt_message_count(&prompt_payload);
     let mut metadata_map = serde_json::Map::new();
-    metadata_map.insert("url".to_string(), Value::String(http_request.url.clone()));
-    metadata_map.insert(
-        "method".to_string(),
-        Value::String(http_request.method.clone()),
-    );
-    metadata_map.insert("id".to_string(), Value::String(http_request.id.to_string()));
+    metadata_map.insert("url".to_string(), Value::String(request.url.clone()));
+    metadata_map.insert("method".to_string(), Value::String(request.method.clone()));
     metadata_map.insert(
         "message_id".to_string(),
         Value::String(scope.message_id().as_str().to_string()),
@@ -267,14 +191,14 @@ pub fn extract_context_from_http_request(
     );
     metadata_map.insert("client".to_string(), Value::String(client.clone()));
     metadata_map.insert("model".to_string(), Value::String(model.clone()));
-    if !is_unknown_placeholder(&raw_client) {
+    if let Some(client) = call.client {
         metadata_map.insert(
             "client_alias".to_string(),
-            Value::String(raw_client.clone()),
+            Value::String(client.name.clone()),
         );
-    }
-    if !is_unknown_placeholder(&raw_model) {
-        metadata_map.insert("model_alias".to_string(), Value::String(raw_model.clone()));
+        if let Some(model) = client.arguments.get("model") {
+            metadata_map.insert("model_alias".to_string(), model.clone());
+        }
     }
     metadata_map.insert(
         "prompt_payload_bytes".to_string(),
@@ -290,11 +214,11 @@ pub fn extract_context_from_http_request(
             Value::String(task_id.as_str().to_string()),
         );
     }
-    if let Some((plan_id, step_id)) = planning_step {
+    if let Some((plan_id, step_id)) = call.planning_step {
         metadata_map.insert("plan_id".to_string(), Value::String(plan_id.to_string()));
         metadata_map.insert("step_id".to_string(), Value::String(step_id.to_string()));
     }
-    if let Some(pkg) = agent_package {
+    if let Some(pkg) = call.agent_package {
         metadata_map.insert("agent_package".to_string(), Value::String(pkg.to_string()));
     }
 
@@ -303,123 +227,23 @@ pub fn extract_context_from_http_request(
         model,
         function_id: BamlFunctionId::parse(function_name),
         runtime_scope: scope.clone(),
-        prompt,
+        prompt: prompt_payload,
         metadata: Value::Object(metadata_map),
     })
 }
 
-/// Intercept an LLM call before execution using build_request
+/// Record the start of an LLM call and ask the interceptors whether it may be sent.
 ///
-/// This builds the HTTP request, extracts context, runs interceptors,
-/// and returns the decision. If blocked, returns an error.
-///
-/// If a collector is provided, stores the effect token for later completion.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "pre-execution hook threads all interceptor inputs; grouping would obscure the call site"
-)]
-pub async fn intercept_llm_call_pre_execution(
-    runtime: &baml_runtime::BamlRuntime,
-    scope: &context::RuntimeScope,
-    function_name: &str,
-    params: &BamlMap<String, BamlValue>,
-    ctx_manager: &RuntimeContextManager,
+/// The effect token is stored in `collector`, which completes it whatever the decision.
+pub(crate) async fn intercept_llm_call_pre_execution(
+    call: PendingLlmCall<'_>,
     interceptor_registry: &Arc<Mutex<InterceptorRegistry>>,
-    env_vars: HashMap<String, String>,
-    client_registry: Option<&ClientRegistry>,
-    secret_keys_accessed: &[String],
-    invocation: InvocationKind,
     effect_emitter: Option<&Arc<dyn EffectEmitter>>,
-    collector: Option<&crate::baml_collector::BamlLLMCollector>,
-    planning_step: Option<(&str, &str)>,
+    collector: &crate::baml_collector::BamlLLMCollector,
     function_tool_manifest: &FunctionToolManifest,
-    agent_package: Option<&str>,
 ) -> Result<InterceptorDecision> {
-    // Build the HTTP request to get LLM call details
-    // This doesn't actually send the request, just builds it
-    let http_request_result = runtime
-        .build_request(
-            function_name.to_string(),
-            params,
-            ctx_manager,
-            None, // type_builder
-            client_registry,
-            env_vars,
-            invocation.is_stream(),
-        )
-        .await;
-
-    let http_request = match http_request_result {
-        Ok(req) => req,
-        Err(build_err) => {
-            tracing::debug!(
-                function = function_name,
-                error = %build_err,
-                "build_request failed; giving interceptors a chance to Substitute/Block"
-            );
-            // Request build failed (e.g. runtime-injected args like `session_context`
-            // that are not in the declared BAML function signature, or missing env
-            // secrets in the probe env map).  Give interceptors a chance to Substitute
-            // or Block; if they Allow, the probe failure is non-fatal and the actual
-            // call_function will proceed — it handles extra params differently.
-            let mut minimal = minimal_llm_context(scope, function_name);
-            let registry = interceptor_registry.lock().await;
-            let decision = registry.intercept_llm_call(&minimal).await?;
-            drop(registry);
-            return match decision {
-                InterceptorDecision::Substitute(value) => {
-                    // When `build_request` fails we never reach the normal `start_llm` path, but
-                    // `execute_function` still completes pending effects after Substitute. Without a
-                    // stored token that completion is a no-op — provenance never sees the call.
-                    // Emit start + pair with completion using stub client/model (minimal context has
-                    // empty provider fields; normalizer requires non-unknown client/model).
-                    if let (Some(emitter), Some(coll)) = (effect_emitter, collector) {
-                        minimal.client = "openai-generic".to_string();
-                        minimal.model = "stub".to_string();
-                        if let Value::Object(ref mut m) = minimal.metadata {
-                            m.insert("client".to_string(), json!("openai-generic"));
-                            m.insert("model".to_string(), json!("stub"));
-                        }
-                        let tool_name_resolution =
-                            match function_tool_manifest.tool_name_for_function(function_name) {
-                                Some(name) => ToolNameResolution::FromManifest(name.to_string()),
-                                None => ToolNameResolution::NotApplicable,
-                            };
-                        let effect_metadata =
-                            llm_effect_metadata_from_context(&minimal, tool_name_resolution);
-                        let context_id = minimal.runtime_scope.context_id().clone();
-                        match emitter.start_llm(context_id.clone(), effect_metadata).await {
-                            Ok(token) => coll.store_effect_token(context_id, token).await,
-                            Err(e) => {
-                                tracing::warn!(
-                                    error = ?e,
-                                    function = function_name,
-                                    "build_request-fallback Substitute: failed to start LLM effect"
-                                );
-                            }
-                        }
-                    }
-                    Ok(InterceptorDecision::Substitute(value))
-                }
-                InterceptorDecision::Block(msg) => Err(BamlRtError::BamlRuntime(format!(
-                    "LLM call blocked by interceptor: {msg}"
-                ))),
-                // Allow: interceptors are happy to let the call proceed — the probe
-                // failure is irrelevant.  call_function will make the actual LLM call.
-                InterceptorDecision::Allow => Ok(InterceptorDecision::Allow),
-                InterceptorDecision::RequireAuthorization(_) => Ok(InterceptorDecision::Allow),
-            };
-        }
-    };
-
-    // Extract LLM call context from the HTTP request
-    let context = extract_context_from_http_request(
-        scope,
-        &http_request,
-        function_name,
-        planning_step,
-        agent_package,
-    )?;
+    let context = llm_call_context(&call)?;
+    let function_name = call.function_name;
 
     // Resolve tool name from the manifest (set at schema load time, no heuristics).
     let tool_name_resolution = match function_tool_manifest.tool_name_for_function(function_name) {
@@ -429,18 +253,13 @@ pub async fn intercept_llm_call_pre_execution(
 
     // Start effect and get token (type-safe start/complete pairing)
     let mut effect_metadata = llm_effect_metadata_from_context(&context, tool_name_resolution);
-    if !secret_keys_accessed.is_empty() {
-        let mut obj = effect_metadata
-            .metadata
-            .as_object()
-            .cloned()
-            .unwrap_or_default();
-        let value = serde_json::to_value(secret_keys_accessed).unwrap_or_else(|e| {
-            tracing::warn!(error = ?e, "Failed to serialize secret_keys_accessed for metadata");
-            json!([])
-        });
-        obj.insert("secret_keys_accessed".to_string(), value);
-        effect_metadata.metadata = Value::Object(obj);
+    if !call.secret_keys_accessed.is_empty()
+        && let Value::Object(metadata) = &mut effect_metadata.metadata
+    {
+        metadata.insert(
+            "secret_keys_accessed".to_string(),
+            Value::from(call.secret_keys_accessed.to_vec()),
+        );
     }
     let context_id = context.runtime_scope.context_id().clone();
 
@@ -448,10 +267,7 @@ pub async fn intercept_llm_call_pre_execution(
         tracing::trace!(context_id = %context_id, "LlmStarted emitting (effect_emitter set)");
         match emitter.start_llm(context_id.clone(), effect_metadata).await {
             Ok(token) => {
-                // Store token in collector for later completion
-                if let Some(coll) = collector {
-                    coll.store_effect_token(context_id, token).await;
-                }
+                collector.store_effect_token(context_id, token).await;
             }
             Err(e) => {
                 tracing::warn!(error = ?e, "Failed to start LLM effect");
@@ -460,14 +276,9 @@ pub async fn intercept_llm_call_pre_execution(
     } else {
         tracing::trace!(context_id = %context_id, "effect_emitter is None, skipping LlmStarted");
     }
-    let prompt_payload = normalized_prompt_payload(&context.prompt);
-    let prompt_payload_bytes_vec = serde_json::to_vec(&prompt_payload).unwrap_or_default();
-    let prompt_payload_bytes = if prompt_payload_bytes_vec.is_empty() {
-        prompt_payload_bytes(&prompt_payload)
-    } else {
-        prompt_payload_bytes_vec.len()
-    };
-    let prompt_message_count = prompt_message_count(&prompt_payload);
+    let prompt_payload_bytes_vec = serde_json::to_vec(&context.prompt).unwrap_or_default();
+    let prompt_payload_bytes = prompt_payload_bytes_vec.len();
+    let prompt_message_count = prompt_message_count(&context.prompt);
     let (shared_prefix_bytes, previous_payload_bytes, cacheable_prefix_pct) =
         compute_and_store_prefix_cacheability(
             format!(

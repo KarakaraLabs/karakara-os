@@ -26,14 +26,16 @@ pub const RUST_LOG_FMT_ENV: &str = "RUST_LOG_FMT";
 pub const RUST_LOG_OTEL_ENV: &str = "RUST_LOG_OTEL";
 
 /// Noise-suppression directives shared by both console and OTLP filters.
-const QUICKJS_NOISE_DIRECTIVES: &[&str] = &[
+const DEPENDENCY_NOISE_DIRECTIVES: &[&str] = &[
     "quickjs_runtime::quickjsrealmadapter=warn",
     "quickjs_runtime::typescript=warn",
+    // The BAML compiler's query engine logs tens of thousands of `info` lines per agent load.
+    "salsa=warn",
 ];
 
-/// Append the shared QuickJS noise-suppression directives to a filter.
-fn with_quickjs_suppression(filter: EnvFilter) -> EnvFilter {
-    QUICKJS_NOISE_DIRECTIVES.iter().fold(filter, |f, d| {
+/// Append the shared noise-suppression directives to a filter.
+fn with_dependency_suppression(filter: EnvFilter) -> EnvFilter {
+    DEPENDENCY_NOISE_DIRECTIVES.iter().fold(filter, |f, d| {
         f.add_directive(d.parse().expect("static directive"))
     })
 }
@@ -50,7 +52,7 @@ fn console_env_filter() -> EnvFilter {
         }
     }
 
-    with_quickjs_suppression(
+    with_dependency_suppression(
         EnvFilter::from_default_env()
             .add_directive("baml_rt=info".parse().expect("static directive"))
             .add_directive("baml_rt_quickjs=debug".parse().expect("static directive"))
@@ -88,7 +90,7 @@ fn otel_trace_env_filter() -> EnvFilter {
         }
     }
 
-    with_quickjs_suppression(EnvFilter::try_new("info").expect("static RUST_LOG_OTEL default"))
+    with_dependency_suppression(EnvFilter::try_new("info").expect("static RUST_LOG_OTEL default"))
 }
 
 /// Initialize tracing/logging and optionally OTLP export (traces + metrics) from env.
@@ -102,9 +104,9 @@ fn otel_trace_env_filter() -> EnvFilter {
 ///
 /// - **Console** (`fmt`): `RUST_LOG_FMT` if set; otherwise `RUST_LOG` via [`EnvFilter::from_default_env`]
 ///   plus defaults (`baml_rt=info`, `baml_rt_quickjs=debug`, `baml_rt_interceptor=debug`,
-///   `baml_agent_runner=info`, QuickJS adapter crates `warn`).
+///   `baml_agent_runner=info`, QuickJS adapter crates and `salsa` `warn`).
 /// - **Trace export** (when OTLP tracing is installed): `RUST_LOG_OTEL` if set; otherwise `info`
-///   and the same QuickJS `warn` defaults—so local `RUST_LOG=debug` does not imply exporting every
+///   and the same dependency `warn` defaults—so local `RUST_LOG=debug` does not imply exporting every
 ///   debug span unless `RUST_LOG_OTEL` is widened.
 pub fn init_tracing() {
     init_tracing_with_resource(Resource::default());

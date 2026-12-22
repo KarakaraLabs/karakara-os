@@ -41,10 +41,6 @@ pub mod baml_collector {
     pub use baml_rt_quickjs::baml_collector::*;
 }
 #[cfg(feature = "quickjs")]
-pub mod baml_pre_execution {
-    pub use baml_rt_quickjs::baml_pre_execution::*;
-}
-#[cfg(feature = "quickjs")]
 pub mod quickjs_bridge {
     pub use baml_rt_quickjs::quickjs_bridge::*;
 }

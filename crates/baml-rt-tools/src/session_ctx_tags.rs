@@ -8,12 +8,11 @@
 //! [`SESSION_STEP_STABLE_PREFIX_BAML`]).
 //!
 //! All BAML invocations on `BamlRuntimeManager` — both plain `invoke_function` and the
-//! step-executor `invoke_function_with_intra` path — receive `ctx.tags['tool_schema_prelude']`
+//! step-executor `invoke_function_with_intra` path — receive the `tool_schema_prelude` argument
 //! when the agent package ships a rendered catalog sidecar
 //! ([`TOOL_SCHEMA_CATALOG_SIDECAR_FILE`]). The prelude is the JSON-shape catalog text built at
-//! build time by walking the compiled BAML IR for stable tool / operation vocabulary. Tag
-//! injection is centralised in
-//! `BamlRuntimeManager::enrich_with_tool_schema_prelude` so adding a new invocation surface
+//! build time by walking the compiled BAML IR for stable tool / operation vocabulary. It is
+//! resolved only in `BamlRuntimeManager::tool_schema_prelude_for`, so adding a new invocation surface
 //! cannot accidentally drop the catalog prefix.
 
 /// Place at the **start** of generated step-executor `prompt` bodies. This is the stable
@@ -30,7 +29,7 @@ Evidence refs: use `#N` for transcript evidence already visible in Session histo
 /// Alias for callers that referred to the injected-string constant by value name.
 pub const SESSION_STEP_STABLE_PREFIX_VALUE: &str = SESSION_STEP_STABLE_PREFIX_BAML;
 
-/// `ctx.tags` key for the rendered agent-wide tool schema catalog on step-executor hops.
+/// BAML parameter for the rendered agent-wide tool schema catalog on step-executor hops.
 ///
 /// The value is the IR-derived stable tool / operation vocabulary rendered at build time into
 /// `_baml_tool_schema_catalog.txt`. Stable per agent package — used as the cacheable prefix of
@@ -44,5 +43,5 @@ pub const TOOL_SCHEMA_PRELUDE_TAG: &str = "tool_schema_prelude";
 /// shared between writer and reader avoids drift.
 pub const TOOL_SCHEMA_CATALOG_SIDECAR_FILE: &str = "_baml_tool_schema_catalog.txt";
 
-/// `ctx.tags` key for the projected conversation transcript on intra-turn / step-executor hops.
+/// BAML parameter for the projected conversation transcript on intra-turn / step-executor hops.
 pub const CONVERSATION_TRANSCRIPT_TAG: &str = "conversation_transcript";

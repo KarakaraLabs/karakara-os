@@ -204,13 +204,13 @@ Why this is "iterative" but stable:
 
 ## Runtime and Client Configuration
 
-- Apply session-only model behavior (for example disabling reasoning-heavy mode) dynamically at runtime via per-call client registry overrides.
+- Apply session-only model behavior (for example disabling reasoning-heavy mode) dynamically at runtime via the per-call client the host resolves.
 - Avoid introducing separate BAML clients solely for Step Executor calls when runtime can apply scoped overrides.
 - Ensure pre-execution inspection and actual execution share the same effective client overrides.
 
 ## Conversation context projection (backend)
 
-**Normative (prompt authors):** `{{ ctx.tags['conversation_transcript'] }}` is the **only** history tag injected into BAML. It is a formatted string (`role: content` per row, blank line between rows) built by `format_conversation_history_transcript` in `baml-rt-tools/prompt_projection.rs` from the merged projected line list. QuickJS sets it in `BamlRuntimeManager::tags_from_merged_conversation_lines` (`baml_execution.rs`). There is **no** `ctx.tags['conversation_history']` array for prompts. Compaction and caps run before formatting (`project_prompt_context`, `ToolHandler::compact_result`). There is no `ctx.tags['event_log']` in this runner.
+**Normative (prompt authors):** `conversation_transcript` is the **only** history the host passes to BAML. It is a formatted string (`role: content` per row, blank line between rows) built by `format_conversation_history_transcript` in `baml-rt-tools/prompt_projection.rs` from the merged projected line list. The runtime passes it as the `conversation_transcript` argument to a function that declares it (`PromptContext` in `baml_execution.rs`). There is **no** `ctx.tags['conversation_history']` array for prompts. Compaction and caps run before formatting (`project_prompt_context`, `ToolHandler::compact_result`). There is no `ctx.tags['event_log']` in this runner.
 
 This section is primarily Rust/runtime tooling; the bullets below are for implementers.
 
@@ -219,7 +219,7 @@ This section is primarily Rust/runtime tooling; the bullets below are for implem
 - Conversation context provider in `baml-rt-a2a` reads recent store events.
 - It calls `project_prompt_context(...)` from `baml-rt-tools/prompt_projection.rs`.
 - `project_prompt_context(...)` applies per-tool compaction via `ToolHandler::compact_result(...)`.
-- **`baml-rt-quickjs`** merges provider lines with step-executor intra-turn supplements when needed (`baml/intra_turn.rs`), then emits **`conversation_transcript`** into `ctx.tags` as above.
+- **`baml-rt-quickjs`** merges provider lines with step-executor intra-turn supplements when needed (`baml/intra_turn.rs`), then passes **`conversation_transcript`** as above.
 
 ### What to implement in a Rust tool
 

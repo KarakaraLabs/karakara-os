@@ -18,6 +18,12 @@ const EMBEDDED_HOST_BAML: &[(&str, &str)] = &[
 
 #[test]
 fn load_schema_from_files_registers_embedded_host_compaction_function() {
+    // BAML turns telemetry recording on from these; the host must not let it.
+    // SAFETY: nothing else in this test binary touches these variables.
+    unsafe {
+        std::env::set_var("BOUNDARY_API_KEY", "local");
+        std::env::set_var("BAML_TELEMETRY", "1");
+    }
     let mut manager = BamlRuntimeManager::new().expect("manager");
     manager
         .load_schema_from_files("baml_src", EMBEDDED_HOST_BAML)
@@ -28,6 +34,7 @@ fn load_schema_from_files_registers_embedded_host_compaction_function() {
             .get_function_signature(HOST_COMPACTION_BAML_FUNCTION)
             .is_some()
     );
+    assert!(!manager.is_recording_telemetry());
 }
 
 #[test]

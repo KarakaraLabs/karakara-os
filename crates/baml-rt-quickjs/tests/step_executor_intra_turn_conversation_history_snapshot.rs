@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Verifies the per-hop merged projected history lines (same merge as BAML
-//! `ctx.tags['conversation_transcript']`) seen at each `intercept_llm_call` in a
+//! `conversation_transcript` argument) seen at each `intercept_llm_call` in a
 //! `run_step_executor_loop` (graph provider + loop-local supplement, mirrored for the interceptor).
 //!
 //! Merged lines must follow BAML transcript rules: no session FSM bookkeeping (`Open` /
@@ -124,7 +124,7 @@ impl LLMInterceptor for HistorySnapshotInterceptor {
         ctx: &LLMCallContext,
     ) -> baml_rt_core::Result<InterceptorDecision> {
         // Same merged lines as the current `invoke_function_with_intra` formats into BAML
-        // `ctx.tags['conversation_transcript']` (before the LLM; supplement from the loop).
+        // `conversation_transcript` argument (before the LLM; supplement from the loop).
         let lines = {
             let supplement: Vec<Value> = self
                 .step_intra_slice

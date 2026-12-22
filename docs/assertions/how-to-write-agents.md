@@ -261,7 +261,7 @@ The model never sees `_baml_runtime.baml`. The schema text it sees is the render
 
 **How it is loaded** ([`baml-rt-quickjs::baml::schema_invoke`](../../crates/baml-rt-quickjs/src/baml/schema_invoke.rs)):
 
-- On agent load, the runtime reads the sidecar text into `**ctx.tags['tool_schema_prelude']**` (constant `TOOL_SCHEMA_PRELUDE_TAG`, sidecar name `TOOL_SCHEMA_CATALOG_SIDECAR_FILE` in `baml-rt-tools`).
+- On agent load, the runtime reads the sidecar text and passes it as the **`tool_schema_prelude`** argument to functions that declare it (constant `TOOL_SCHEMA_PRELUDE_TAG`, sidecar name `TOOL_SCHEMA_CATALOG_SIDECAR_FILE` in `baml-rt-tools`).
 - Generated phase prompts wrap the value in `{% if ctx.tags['tool_schema_prelude'] %} … {% endif %}`, so agents without a catalog (pure-JS, no BAML clients) degrade silently.
 
 **Why the split:** The catalog is **stable per agent package** — its inputs are the manifest tool list, the IR class/alias dependency closure, and unified-primary roots. Putting it at the **top** of every step-executor prompt and listing only narrowed type **names** at the **bottom** maximises provider prefix-cache reuse: the variable text (phase cue, IR body, conversation transcript) sits between a long stable schema canticle and a tiny narrowed footer.

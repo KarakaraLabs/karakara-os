@@ -2,8 +2,6 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-use baml_rt_tools::TOOL_SCHEMA_PRELUDE_TAG;
-
 use super::{BamlRuntimeManager, manager_prelude::*, tool_extraction};
 
 impl BamlRuntimeManager {
@@ -39,61 +37,30 @@ impl BamlRuntimeManager {
             .unwrap_or_default()
     }
 
-    /// Build conversation context tags for the given scope.
+    /// Build the host-supplied prompt inputs for `function_name`: conversation history from the
+    /// provider, and the agent-wide tool schema catalog.
     ///
-    /// Graph / provider provenance only (the projection `ConversationContextProvider` exposes),
-    /// plus the agent-wide `ctx.tags['tool_schema_prelude']` injection when a rendered catalog
-    /// sidecar is loaded. Step-executor FSM uses
-    /// [`BamlRuntimeManager::invoke_function_with_intra`] to merge a loop-local supplement
-    /// with the same provider; both code paths share
-    /// [`Self::enrich_with_tool_schema_prelude`] so plain and step-executor invocations
-    /// produce byte-identical opening tags.
+    /// The step executor uses [`BamlRuntimeManager::invoke_function_with_intra`] to merge a
+    /// loop-local supplement with the same provider. Both paths take the catalog from
+    /// [`Self::tool_schema_prelude_for`], so they render byte-identical preludes.
     ///
     /// A function whose manifest entry opts out of conversation history skips the projection
-    /// entirely; the prompt's transcript block then renders empty.
-    pub async fn build_conversation_context_tags(
+    /// entirely; its `conversation_transcript` is null.
+    pub async fn build_prompt_context(
         &self,
         scope: &context::RuntimeScope,
         function_name: &str,
-    ) -> Result<Option<HashMap<String, BamlValue>>> {
-        let Some(ref exec) = self.state.executor else {
-            return Ok(None);
-        };
-        let requirements = self.invocation_context_requirements(function_name);
-        let mut tags = if requirements.conversation_history {
-            exec.build_conversation_context_tags(scope, function_name)
-                .await?
-        } else {
-            None
-        };
-        self.enrich_with_tool_schema_prelude(function_name, &mut tags);
-        Ok(tags)
+    ) -> Result<PromptContext> {
+        self.build_prompt_context_with_intra(scope, function_name, &[])
+            .await
     }
 
-    /// Insert `ctx.tags['tool_schema_prelude']` from the loaded catalog sidecar (when present)
-    /// into the supplied tag map, allocating the map only when the prelude is available.
-    /// Single source of truth for both plain `invoke_function` and step-executor
-    /// `invoke_function_with_intra` paths — adding either path to the catalog requires changing
-    /// nothing else.
-    pub(in crate::baml) fn enrich_with_tool_schema_prelude(
-        &self,
-        function_name: &str,
-        tags: &mut Option<HashMap<String, BamlValue>>,
-    ) {
-        if !self
-            .invocation_context_requirements(function_name)
+    /// The rendered tool catalog, when one is loaded and `function_name` has not opted out.
+    pub(in crate::baml) fn tool_schema_prelude_for(&self, function_name: &str) -> Option<Arc<str>> {
+        self.invocation_context_requirements(function_name)
             .tool_schema_prelude
-        {
-            return;
-        }
-        let Some(prelude) = self.state.tool_schema_prelude.as_ref() else {
-            return;
-        };
-        let map = tags.get_or_insert_with(HashMap::new);
-        map.insert(
-            TOOL_SCHEMA_PRELUDE_TAG.to_string(),
-            BamlValue::String(prelude.as_ref().to_string()),
-        );
+            .then(|| self.state.tool_schema_prelude.clone())
+            .flatten()
     }
 
     /// List all available BAML functions
@@ -226,16 +193,11 @@ impl BamlRuntimeManager {
 
 #[cfg(test)]
 mod tool_schema_prelude_tests {
-    //! `enrich_with_tool_schema_prelude` is the single source of truth that lifts the catalog
-    //! sidecar text into `ctx.tags['tool_schema_prelude']` for every invocation surface — plain
+    //! `tool_schema_prelude_for` is the single source of truth that lifts the catalog sidecar
+    //! text into the `tool_schema_prelude` argument for every invocation surface — plain
     //! `invoke_function`, step-executor `invoke_function_with_intra`, and the streaming bridge.
-    //! These unit tests exercise the helper in isolation so a regression in either invocation
-    //! path is caught at the seam where the tag is produced.
 
-    use std::{collections::HashMap, sync::Arc};
-
-    use baml_rt_tools::TOOL_SCHEMA_PRELUDE_TAG;
-    use baml_types::BamlValue;
+    use std::sync::Arc;
 
     use super::super::BamlRuntimeManager;
 
@@ -246,74 +208,19 @@ mod tool_schema_prelude_tests {
     }
 
     #[test]
-    fn enrich_inserts_prelude_when_sidecar_loaded() {
-        let prelude_text: Arc<str> = Arc::from("RENDERED CATALOG TEXT");
-        let manager = manager_with_prelude(Some(prelude_text.clone()));
-
-        let mut tags: Option<HashMap<String, BamlValue>> = None;
-        manager.enrich_with_tool_schema_prelude("AnyFunction", &mut tags);
-
-        let tags = tags.expect("enrichment must allocate a tag map when prelude is present");
-        match tags.get(TOOL_SCHEMA_PRELUDE_TAG) {
-            Some(BamlValue::String(s)) => {
-                assert_eq!(
-                    s.as_str(),
-                    prelude_text.as_ref(),
-                    "tag value must match catalog sidecar text byte-for-byte"
-                );
-            }
-            other => panic!("expected string tag, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn enrich_preserves_existing_tags_when_sidecar_loaded() {
-        let manager = manager_with_prelude(Some(Arc::from("CATALOG")));
-
-        let mut tags: Option<HashMap<String, BamlValue>> = Some({
-            let mut m = HashMap::new();
-            m.insert(
-                "conversation_transcript".to_string(),
-                BamlValue::String("user: hi".into()),
-            );
-            m
-        });
-        manager.enrich_with_tool_schema_prelude("AnyFunction", &mut tags);
-
-        let tags = tags.expect("tag map must remain Some when prelude is present");
+    fn prelude_is_the_sidecar_text_when_loaded() {
+        let manager = manager_with_prelude(Some(Arc::from("RENDERED CATALOG TEXT")));
         assert_eq!(
-            tags.len(),
-            2,
-            "transcript tag must be preserved alongside prelude: {tags:?}"
+            manager.tool_schema_prelude_for("AnyFunction").as_deref(),
+            Some("RENDERED CATALOG TEXT"),
+            "value must match catalog sidecar text byte-for-byte"
         );
-        assert!(tags.contains_key("conversation_transcript"));
-        assert!(tags.contains_key(TOOL_SCHEMA_PRELUDE_TAG));
     }
 
     #[test]
-    fn enrich_is_noop_when_no_sidecar_loaded() {
+    fn prelude_is_absent_when_no_sidecar_loaded() {
         let manager = manager_with_prelude(None);
-
-        let mut tags: Option<HashMap<String, BamlValue>> = None;
-        manager.enrich_with_tool_schema_prelude("AnyFunction", &mut tags);
-        assert!(
-            tags.is_none(),
-            "no-prelude path must not allocate a tag map (cache discipline)"
-        );
-
-        let mut tags: Option<HashMap<String, BamlValue>> = Some({
-            let mut m = HashMap::new();
-            m.insert("k".to_string(), BamlValue::String("v".into()));
-            m
-        });
-        manager.enrich_with_tool_schema_prelude("AnyFunction", &mut tags);
-        let tags = tags.expect("pre-existing map must remain");
-        assert_eq!(
-            tags.len(),
-            1,
-            "no-prelude path must not insert any tag: {tags:?}"
-        );
-        assert!(!tags.contains_key(TOOL_SCHEMA_PRELUDE_TAG));
+        assert_eq!(manager.tool_schema_prelude_for("AnyFunction"), None);
     }
 }
 
@@ -322,8 +229,6 @@ mod function_context_tests {
     use std::sync::Arc;
 
     use baml_rt_core::InvocationContextRequirements;
-    use baml_rt_tools::TOOL_SCHEMA_PRELUDE_TAG;
-    use baml_types::BamlValue;
 
     use super::super::BamlRuntimeManager;
 
@@ -353,17 +258,15 @@ mod function_context_tests {
         );
         manager.set_function_context_requirements(map);
 
-        let mut pure_tags: Option<std::collections::HashMap<String, BamlValue>> = None;
-        manager.enrich_with_tool_schema_prelude("PureFormatter", &mut pure_tags);
-        assert!(
-            pure_tags.is_none(),
-            "opted-out function must not allocate a tag map"
+        assert_eq!(
+            manager.tool_schema_prelude_for("PureFormatter"),
+            None,
+            "opted-out function must not get the prelude"
         );
-
-        let mut other_tags: Option<std::collections::HashMap<String, BamlValue>> = None;
-        manager.enrich_with_tool_schema_prelude("SomeFunction", &mut other_tags);
-        let other_tags = other_tags.expect("non-opted-out function keeps the prelude");
-        assert!(other_tags.contains_key(TOOL_SCHEMA_PRELUDE_TAG));
+        assert!(
+            manager.tool_schema_prelude_for("SomeFunction").is_some(),
+            "non-opted-out function keeps the prelude"
+        );
     }
 
     #[test]

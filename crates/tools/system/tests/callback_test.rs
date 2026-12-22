@@ -196,34 +196,20 @@ impl Drop for TempSchemaDir {
     }
 }
 
-const CALLBACK_RUNTIME_BAML: &str =
-    include_str!("../../../../tests/fixtures/agents/dispatch-echo/baml_src/_baml_runtime.baml");
-
 const CALLBACK_PLAN_PROMPT_BAML: &str = r##"
+class SystemCallbackSessionPlan {
+  step map<string, json>
+}
+
 function PlanCallbackSchedule(token: string) -> SystemCallbackSessionPlan {
-  client DefaultClient
-  prompt #"
-    Schedule a callback for {{ token }}.
-    {{ ctx.output_format }}
-  "#
-}
-
-retry_policy ParseRetry {
-  max_retries 1
-  strategy {
-    type constant_delay
-    delay_ms 1
-  }
-}
-
-client DefaultClient {
-  provider openai-generic
-  retry_policy ParseRetry
-  options {
-    model env.BAML_TEST_MODEL
-    base_url "https://openrouter.ai/api/v1"
-    api_key env.OPENROUTER_API_KEY
-  }
+  client: openai.OpenRouterClient.new(
+    model = env.BAML_TEST_MODEL.get() ?? "openai/gpt-4o-mini",
+    api_key = env.OPENROUTER_API_KEY,
+  )
+  prompt: `
+    Schedule a callback for ${token}.
+    ${ctx.output_format()}
+  `
 }
 "##;
 
@@ -231,11 +217,6 @@ fn write_callback_plan_schema_fixture() -> TempSchemaDir {
     let temp_dir = TempSchemaDir::new("plan");
     let baml_src_dir = temp_dir.path.join("baml_src");
     fs::create_dir_all(&baml_src_dir).expect("create temp baml_src dir");
-    fs::write(
-        baml_src_dir.join("_baml_runtime.baml"),
-        CALLBACK_RUNTIME_BAML,
-    )
-    .expect("write generated runtime BAML");
     fs::write(
         baml_src_dir.join("callback_plan_prompt.baml"),
         CALLBACK_PLAN_PROMPT_BAML,

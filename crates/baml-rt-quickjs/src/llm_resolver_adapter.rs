@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use baml_rt_llm_config::SecretResolver;
 
-use crate::llm_client_registry::LlmSecretResolver;
+use crate::llm_secrets::LlmSecretResolver;
 
 /// Wraps a config crate `SecretResolver` (e.g. FnoxFileSecretResolver) so the QuickJS
 /// bridge can resolve LLM API keys from fnox.toml or other backends.

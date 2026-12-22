@@ -7,7 +7,7 @@
 # Uses stable Rust (matching CI) with lld linker for fast linking.
 # Node.js 22 + TypeScript 6.x are required because agent packages
 # contain TypeScript sources compiled during the build pipeline.
-FROM rust:1.86-bookworm AS builder
+FROM rust:1.100-bookworm AS builder
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential pkg-config libssl-dev libdbus-1-dev libcap-ng-dev \

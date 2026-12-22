@@ -27,7 +27,7 @@ use super::SessionPlanFunctionsMap;
 use crate::{
     baml_execution::{BamlExecutor, ConversationContextProvider, ParseRetryPolicy},
     function_tool_manifest::FunctionToolManifest,
-    llm_client_registry::LlmSecretResolver,
+    llm_secrets::LlmSecretResolver,
     planning::{DefaultPlanningResolver, PlanningResolver},
     tool_session_handle::{ToolCallSessionState, ToolSessionScope},
 };
@@ -56,7 +56,6 @@ pub(in crate::baml) struct BamlRuntimeState {
     pub(in crate::baml) pending_parse_retry_policy: Option<ParseRetryPolicy>,
     pub(in crate::baml) llm_secret_resolver: Option<Arc<dyn LlmSecretResolver>>,
     pub(in crate::baml) llm_client_resolver: Option<Arc<dyn LlmClientResolver>>,
-    pub(in crate::baml) llm_fallback_client_resolver: Option<Arc<dyn LlmClientResolver>>,
     pub(in crate::baml) planning_resolver: Arc<dyn PlanningResolver>,
     pub(in crate::baml) execution_sessions:
         Arc<DashMap<String, crate::quickjs_bridge::ExecutionSession>>,
@@ -64,10 +63,9 @@ pub(in crate::baml) struct BamlRuntimeState {
     pub(in crate::baml) suspended_step_runs:
         Arc<DashMap<String, crate::step_executor_loop::SuspendedStepRun>>,
     /// Rendered tool / session-step JSON schema catalog (loaded from
-    /// `baml_src/_baml_tool_schema_catalog.txt` at runtime startup) injected as
-    /// `ctx.tags['tool_schema_prelude']` for every BAML invocation — both plain
-    /// `invoke_function` and step-executor `invoke_function_with_intra` paths.
-    /// Single source of truth lives in `BamlRuntimeManager::enrich_with_tool_schema_prelude`.
+    /// `baml_src/_baml_tool_schema_catalog.txt` at runtime startup) passed
+    /// as the `tool_schema_prelude` argument of every BAML function that declares it.
+    /// Single source of truth lives in `BamlRuntimeManager::tool_schema_prelude_for`.
     pub(in crate::baml) tool_schema_prelude: Option<Arc<str>>,
     /// Deployed agent package name for per-agent config resolution (karakara gate, etc.).
     pub(in crate::baml) agent_package: Option<Arc<str>>,
@@ -100,7 +98,6 @@ impl Default for BamlRuntimeState {
             pending_parse_retry_policy: None,
             llm_secret_resolver: None,
             llm_client_resolver: None,
-            llm_fallback_client_resolver: None,
             planning_resolver: Arc::new(DefaultPlanningResolver),
             execution_sessions: Arc::new(DashMap::new()),
             tool_schema_prelude: None,

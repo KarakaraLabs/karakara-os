@@ -2,13 +2,13 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-//! Conversation context tags are resolved once, for the BAML function that actually
+//! Conversation context is resolved once, for the BAML function that actually
 //! runs, and only when that function's `InvocationContextRequirements` allow it.
 //!
 //! Guards two regressions:
 //! 1. `start_stream_session` projected history eagerly for the JavaScript entrypoint
 //!    (`onChatMessage`), before any agent code ran.
-//! 2. `BamlExecutor::execute_function` treated "no tags supplied" as "build them
+//! 2. `BamlExecutor::execute_function` treated "no context supplied" as "build them
 //!    yourself", so a manifest opt-out (`conversation_history: false`) projected anyway.
 
 #![recursion_limit = "256"]
@@ -55,15 +55,15 @@ impl ConversationContextProvider for RecordingProvider {
     }
 }
 
-struct StubChooseCalcToolStreamInterceptor;
+struct StubGreetingInterceptor;
 
 #[async_trait::async_trait]
-impl LLMInterceptor for StubChooseCalcToolStreamInterceptor {
+impl LLMInterceptor for StubGreetingInterceptor {
     async fn intercept_llm_call(
         &self,
         context: &LLMCallContext,
     ) -> baml_rt_core::Result<InterceptorDecision> {
-        if context.function_id.prompt_name().as_str() == "ChooseCalcToolStream" {
+        if context.function_id.prompt_name().as_str() == "SimpleGreeting" {
             Ok(InterceptorDecision::Substitute(Value::String("5".into())))
         } else {
             Ok(InterceptorDecision::Allow)
@@ -79,23 +79,22 @@ impl LLMInterceptor for StubChooseCalcToolStreamInterceptor {
     }
 }
 
-/// Manager loaded from the `stream-baml-tool` fixture (so an executor exists) with a
+/// Manager loaded from the shared `baml_src` fixture (so an executor exists) with a
 /// recording provider and the stubbed LLM call.
-async fn fixture_manager(provider: Arc<RecordingProvider>) -> Option<BamlRuntimeManager> {
-    test_support::common::ensure_fixture_runtime_types();
-    let agent_dir = test_support::common::agent_fixture("stream-baml-tool");
-    if !agent_dir.join("baml_src").exists() {
-        eprintln!("Skipping test: stream-baml-tool fixture not found");
-        return None;
-    }
-
+async fn fixture_manager(provider: Arc<RecordingProvider>) -> BamlRuntimeManager {
     let mut manager = BamlRuntimeManager::builder().build().unwrap();
-    manager.load_schema(agent_dir.to_str().unwrap()).unwrap();
     manager
-        .register_llm_interceptor(StubChooseCalcToolStreamInterceptor)
+        .load_schema(
+            test_support::common::fixture_path("baml_src")
+                .to_str()
+                .unwrap(),
+        )
+        .unwrap();
+    manager
+        .register_llm_interceptor(StubGreetingInterceptor)
         .await;
     manager.set_conversation_context_provider(provider);
-    Some(manager)
+    manager
 }
 
 fn synthetic_scope(seed: u8) -> context::InvocationScope {
@@ -109,23 +108,17 @@ fn synthetic_scope(seed: u8) -> context::InvocationScope {
 #[tokio::test]
 async fn baml_function_projects_for_its_own_name() {
     let provider = Arc::new(RecordingProvider::default());
-    let Some(manager) = fixture_manager(provider.clone()).await else {
-        return;
-    };
+    let manager = fixture_manager(provider.clone()).await;
 
     let scope = synthetic_scope(0xc4);
     let out = manager
-        .invoke_function(
-            &scope,
-            "ChooseCalcToolStream",
-            json!({ "user_message": "add 2 and 3" }),
-        )
+        .invoke_function(&scope, "SimpleGreeting", json!({ "name": "Ada" }))
         .await;
     assert!(out.is_ok(), "stubbed call should succeed: {out:?}");
 
     assert_eq!(
         provider.recorded(),
-        vec!["ChooseCalcToolStream".to_string()],
+        vec!["SimpleGreeting".to_string()],
         "exactly one projection, for the invoked function"
     );
 }
@@ -135,13 +128,11 @@ async fn baml_function_projects_for_its_own_name() {
 #[tokio::test]
 async fn opted_out_function_is_never_projected() {
     let provider = Arc::new(RecordingProvider::default());
-    let Some(mut manager) = fixture_manager(provider.clone()).await else {
-        return;
-    };
+    let mut manager = fixture_manager(provider.clone()).await;
 
     let mut requirements = std::collections::BTreeMap::new();
     requirements.insert(
-        "ChooseCalcToolStream".to_string(),
+        "SimpleGreeting".to_string(),
         InvocationContextRequirements {
             conversation_history: false,
             tool_schema_prelude: false,
@@ -151,11 +142,7 @@ async fn opted_out_function_is_never_projected() {
 
     let scope = synthetic_scope(0xc5);
     let out = manager
-        .invoke_function(
-            &scope,
-            "ChooseCalcToolStream",
-            json!({ "user_message": "add 2 and 3" }),
-        )
+        .invoke_function(&scope, "SimpleGreeting", json!({ "name": "Ada" }))
         .await;
     assert!(out.is_ok(), "stubbed call should succeed: {out:?}");
 
@@ -171,9 +158,7 @@ async fn opted_out_function_is_never_projected() {
 #[tokio::test]
 async fn entrypoint_stream_start_does_not_project() {
     let provider = Arc::new(RecordingProvider::default());
-    let Some(manager) = fixture_manager(provider.clone()).await else {
-        return;
-    };
+    let manager = fixture_manager(provider.clone()).await;
     let manager = Arc::new(RwLock::new(manager));
     let agent_id =
         AgentId::from_uuid(UuidId::parse_str("00000000-0000-0000-0000-0000000000c6").unwrap());

@@ -14,4 +14,5 @@ tracing = { workspace = true }
 [dev-dependencies]
 test-support = { path = "../test-support" }
 baml-rt = { path = "../baml-rt" }
+baml-rt-llm-config = { path = "../baml-rt-llm-config" }
 tokio = { workspace = true }
