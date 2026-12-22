@@ -1,11 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Semiotic AI, Inc.
+// SPDX-FileCopyrightText: 2026 Karakara Labs
 //
 // SPDX-License-Identifier: Apache-2.0
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use baml_types::ir_type::{LiteralValue, TypeNonStreaming, UnionTypeViewGeneric};
-use internal_baml_core::ir::ir_hasher::IRSignature;
+use crate::builder::baml_ir::{BamlIr, BamlLiteral, BamlType, BamlUnionView};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ReturnShape {
@@ -67,11 +67,11 @@ struct ObjectVariantSurface {
     field_names: BTreeSet<String>,
 }
 
-pub(crate) fn analyze_return_shape(ty: &TypeNonStreaming, ir: &IRSignature) -> ReturnShape {
+pub(crate) fn analyze_return_shape(ty: &BamlType, ir: &BamlIr) -> ReturnShape {
     analyze_type(ty, ir, &mut HashSet::new(), None)
 }
 
-pub(crate) fn analyze_named_union_shape(type_names: &[String], ir: &IRSignature) -> ReturnShape {
+pub(crate) fn analyze_named_union_shape(type_names: &[String], ir: &BamlIr) -> ReturnShape {
     let mut variants = Vec::new();
     for name in type_names {
         let Some(surface) = resolve_named_object_variant(name, ir, &mut HashSet::new()) else {
@@ -83,49 +83,49 @@ pub(crate) fn analyze_named_union_shape(type_names: &[String], ir: &IRSignature)
 }
 
 fn analyze_type(
-    ty: &TypeNonStreaming,
-    ir: &IRSignature,
+    ty: &BamlType,
+    ir: &BamlIr,
     seen_aliases: &mut HashSet<String>,
     display_name: Option<&str>,
 ) -> ReturnShape {
     match ty {
-        TypeNonStreaming::Class { name, .. } => analyze_named_object(name, display_name, ir),
-        TypeNonStreaming::RecursiveTypeAlias { name, .. } => {
+        BamlType::Class(name) => analyze_named_object(name, display_name, ir),
+        BamlType::TypeAlias(name) => {
             if !seen_aliases.insert(name.clone()) {
                 return ReturnShape::Scalar;
             }
             let out = ir
                 .type_aliases
                 .get(name)
-                .map(|alias| analyze_type(alias.field_type.as_ref(), ir, seen_aliases, Some(name)))
+                .map(|alias| analyze_type(&alias.ty, ir, seen_aliases, Some(name)))
                 .unwrap_or(ReturnShape::Scalar);
             seen_aliases.remove(name);
             out
         }
-        TypeNonStreaming::Union(union, _) => {
-            let variants = match union.view() {
-                UnionTypeViewGeneric::Null => return ReturnShape::Scalar,
-                UnionTypeViewGeneric::Optional(inner) => vec![inner],
-                UnionTypeViewGeneric::OneOf(variants)
-                | UnionTypeViewGeneric::OneOfOptional(variants) => variants.to_vec(),
+        BamlType::Optional(_) | BamlType::Union(_) => {
+            let variants = match ty.union_view() {
+                Some(BamlUnionView::Null) | None => return ReturnShape::Scalar,
+                Some(BamlUnionView::Optional(inner)) => vec![inner],
+                Some(BamlUnionView::OneOf(variants) | BamlUnionView::OneOfOptional(variants)) => {
+                    variants
+                }
             };
             analyze_union_variants(variants, ir, seen_aliases)
         }
-        TypeNonStreaming::Primitive(..)
-        | TypeNonStreaming::Enum { .. }
-        | TypeNonStreaming::Literal(..)
-        | TypeNonStreaming::List(..)
-        | TypeNonStreaming::Map(..)
-        | TypeNonStreaming::Tuple(..)
-        | TypeNonStreaming::Arrow(..)
-        | TypeNonStreaming::Top(..) => ReturnShape::Scalar,
+        BamlType::Primitive(_)
+        | BamlType::Enum(_)
+        | BamlType::Literal(_)
+        | BamlType::List(_)
+        | BamlType::Map(..)
+        | BamlType::Tuple(_)
+        | BamlType::Json => ReturnShape::Scalar,
     }
 }
 
-fn analyze_named_object(name: &str, display_name: Option<&str>, ir: &IRSignature) -> ReturnShape {
-    let Some(_) = ir.classes.get(name) else {
+fn analyze_named_object(name: &str, display_name: Option<&str>, ir: &BamlIr) -> ReturnShape {
+    if !ir.classes.contains_key(name) {
         return ReturnShape::Scalar;
-    };
+    }
     ReturnShape::SingleObject(SingleObjectShape {
         type_name: display_name.unwrap_or(name).to_string(),
         nested_tagged_unions: collect_nested_tagged_unions_for_class(
@@ -139,8 +139,8 @@ fn analyze_named_object(name: &str, display_name: Option<&str>, ir: &IRSignature
 }
 
 fn analyze_union_variants(
-    variants: Vec<&TypeNonStreaming>,
-    ir: &IRSignature,
+    variants: Vec<&BamlType>,
+    ir: &BamlIr,
     seen_aliases: &mut HashSet<String>,
 ) -> ReturnShape {
     if variants.len() == 1 {
@@ -256,16 +256,16 @@ fn choose_discriminator(variants: &[ObjectVariantSurface]) -> Option<String> {
 
 fn resolve_named_object_variant(
     name: &str,
-    ir: &IRSignature,
+    ir: &BamlIr,
     seen_aliases: &mut HashSet<String>,
 ) -> Option<ObjectVariantSurface> {
-    if let Some((_, class_details)) = ir.classes.get(name) {
+    if let Some(class_def) = ir.classes.get(name) {
         let mut literal_fields = BTreeMap::new();
         let mut field_names = BTreeSet::new();
-        for (field_name, field_ty) in class_details.fields.iter() {
-            field_names.insert(field_name.clone());
-            if let Some(literal) = literal_string(field_ty.as_ref()) {
-                literal_fields.insert(field_name.clone(), literal);
+        for field in &class_def.fields {
+            field_names.insert(field.name.clone());
+            if let Some(literal) = literal_string(&field.ty) {
+                literal_fields.insert(field.name.clone(), literal);
             }
         }
         return Some(ObjectVariantSurface {
@@ -278,34 +278,36 @@ fn resolve_named_object_variant(
     if !seen_aliases.insert(name.to_string()) {
         return None;
     }
-    let out = ir.type_aliases.get(name).and_then(|alias| {
-        resolve_object_variant(alias.field_type.as_ref(), ir, seen_aliases, Some(name))
-    });
+    let out = ir
+        .type_aliases
+        .get(name)
+        .and_then(|alias| resolve_object_variant(&alias.ty, ir, seen_aliases, Some(name)));
     seen_aliases.remove(name);
     out
 }
 
 fn resolve_object_variant(
-    ty: &TypeNonStreaming,
-    ir: &IRSignature,
+    ty: &BamlType,
+    ir: &BamlIr,
     seen_aliases: &mut HashSet<String>,
     display_name: Option<&str>,
 ) -> Option<ObjectVariantSurface> {
     match ty {
-        TypeNonStreaming::Class { name, .. } => {
+        BamlType::Class(name) => {
             let mut surface = resolve_named_object_variant(name, ir, seen_aliases)?;
             if let Some(display_name) = display_name {
                 surface.type_name = display_name.to_string();
             }
             Some(surface)
         }
-        TypeNonStreaming::RecursiveTypeAlias { name, .. } => {
+        BamlType::TypeAlias(name) => {
             if !seen_aliases.insert(name.clone()) {
                 return None;
             }
-            let out = ir.type_aliases.get(name).and_then(|alias| {
-                resolve_object_variant(alias.field_type.as_ref(), ir, seen_aliases, Some(name))
-            });
+            let out = ir
+                .type_aliases
+                .get(name)
+                .and_then(|alias| resolve_object_variant(&alias.ty, ir, seen_aliases, Some(name)));
             seen_aliases.remove(name);
             out
         }
@@ -315,7 +317,7 @@ fn resolve_object_variant(
 
 fn collect_nested_tagged_unions_for_class(
     class_name: &str,
-    ir: &IRSignature,
+    ir: &BamlIr,
     seen_classes: &mut HashSet<String>,
     seen_aliases: &mut HashSet<String>,
     prefix: &str,
@@ -324,11 +326,11 @@ fn collect_nested_tagged_unions_for_class(
         return Vec::new();
     }
     let mut out = Vec::new();
-    if let Some((_, class_details)) = ir.classes.get(class_name) {
-        for (field_name, field_ty) in class_details.fields.iter() {
-            let path = join_path(prefix, field_name);
+    if let Some(class_def) = ir.classes.get(class_name) {
+        for field in &class_def.fields {
+            let path = join_path(prefix, &field.name);
             out.extend(collect_nested_tagged_unions_for_type(
-                field_ty.as_ref(),
+                &field.ty,
                 ir,
                 seen_classes,
                 seen_aliases,
@@ -341,19 +343,20 @@ fn collect_nested_tagged_unions_for_class(
 }
 
 fn collect_nested_tagged_unions_for_type(
-    ty: &TypeNonStreaming,
-    ir: &IRSignature,
+    ty: &BamlType,
+    ir: &BamlIr,
     seen_classes: &mut HashSet<String>,
     seen_aliases: &mut HashSet<String>,
     path: &str,
 ) -> Vec<NestedTaggedUnionShape> {
     match ty {
-        TypeNonStreaming::Union(union, _) => {
-            let variant_types: Vec<&TypeNonStreaming> = match union.view() {
-                UnionTypeViewGeneric::Null => return Vec::new(),
-                UnionTypeViewGeneric::Optional(inner) => vec![inner],
-                UnionTypeViewGeneric::OneOf(variants)
-                | UnionTypeViewGeneric::OneOfOptional(variants) => variants.to_vec(),
+        BamlType::Optional(_) | BamlType::Union(_) => {
+            let variant_types: Vec<&BamlType> = match ty.union_view() {
+                Some(BamlUnionView::Null) | None => return Vec::new(),
+                Some(BamlUnionView::Optional(inner)) => vec![inner],
+                Some(BamlUnionView::OneOf(variants) | BamlUnionView::OneOfOptional(variants)) => {
+                    variants
+                }
             };
 
             if variant_types.len() > 1 {
@@ -408,10 +411,10 @@ fn collect_nested_tagged_unions_for_type(
                 })
                 .collect()
         }
-        TypeNonStreaming::Class { name, .. } => {
+        BamlType::Class(name) => {
             collect_nested_tagged_unions_for_class(name, ir, seen_classes, seen_aliases, path)
         }
-        TypeNonStreaming::RecursiveTypeAlias { name, .. } => {
+        BamlType::TypeAlias(name) => {
             if !seen_aliases.insert(name.clone()) {
                 return Vec::new();
             }
@@ -420,7 +423,7 @@ fn collect_nested_tagged_unions_for_type(
                 .get(name)
                 .map(|alias| {
                     collect_nested_tagged_unions_for_type(
-                        alias.field_type.as_ref(),
+                        &alias.ty,
                         ir,
                         seen_classes,
                         seen_aliases,
@@ -431,26 +434,25 @@ fn collect_nested_tagged_unions_for_type(
             seen_aliases.remove(name);
             out
         }
-        TypeNonStreaming::List(inner, _) => collect_nested_tagged_unions_for_type(
+        BamlType::List(inner) => collect_nested_tagged_unions_for_type(
             inner,
             ir,
             seen_classes,
             seen_aliases,
             &format!("{path}[]"),
         ),
-        TypeNonStreaming::Map(_, value, _) => collect_nested_tagged_unions_for_type(
+        BamlType::Map(_, value) => collect_nested_tagged_unions_for_type(
             value,
             ir,
             seen_classes,
             seen_aliases,
             &format!("{path}{{}}"),
         ),
-        TypeNonStreaming::Primitive(..)
-        | TypeNonStreaming::Enum { .. }
-        | TypeNonStreaming::Literal(..)
-        | TypeNonStreaming::Tuple(..)
-        | TypeNonStreaming::Arrow(..)
-        | TypeNonStreaming::Top(..) => Vec::new(),
+        BamlType::Primitive(_)
+        | BamlType::Enum(_)
+        | BamlType::Literal(_)
+        | BamlType::Tuple(_)
+        | BamlType::Json => Vec::new(),
     }
 }
 
@@ -462,12 +464,12 @@ fn join_path(prefix: &str, field_name: &str) -> String {
     }
 }
 
-fn literal_string(ty: &TypeNonStreaming) -> Option<String> {
+fn literal_string(ty: &BamlType) -> Option<String> {
     match ty {
-        TypeNonStreaming::Literal(literal, _) => Some(match literal {
-            LiteralValue::String(value) => value.clone(),
-            LiteralValue::Int(value) => value.to_string(),
-            LiteralValue::Bool(value) => value.to_string(),
+        BamlType::Literal(literal) => Some(match literal {
+            BamlLiteral::String(value) => value.clone(),
+            BamlLiteral::Int(value) => value.to_string(),
+            BamlLiteral::Bool(value) => value.to_string(),
         }),
         _ => None,
     }
@@ -476,7 +478,7 @@ fn literal_string(ty: &TypeNonStreaming) -> Option<String> {
 /// Collect per-`SendStep` enum scalar reminders from the phase return union and compiled IR.
 pub(crate) fn collect_send_enum_scalar_hints(
     variants: &[TaggedVariantShape],
-    ir: &IRSignature,
+    ir: &BamlIr,
 ) -> Vec<SendEnumScalarHint> {
     let mut out = Vec::new();
     let mut seen = HashSet::<(String, String)>::new();
@@ -496,18 +498,18 @@ pub(crate) fn collect_send_enum_scalar_hints(
 
 fn collect_send_enum_hints_for_send_step(
     send_step_type: &str,
-    ir: &IRSignature,
+    ir: &BamlIr,
     out: &mut Vec<SendEnumScalarHint>,
     seen: &mut HashSet<(String, String)>,
 ) {
-    let Some((_, class_details)) = ir.classes.get(send_step_type) else {
+    let Some(class_def) = ir.classes.get(send_step_type) else {
         return;
     };
-    let Some(input_ty) = class_details
+    let Some(input_ty) = class_def
         .fields
         .iter()
-        .find(|(name, _)| name == "input")
-        .map(|(_, ty)| ty.as_ref())
+        .find(|f| f.name == "input")
+        .map(|f| &f.ty)
     else {
         return;
     };
@@ -526,7 +528,7 @@ fn collect_send_enum_hints_for_send_step(
 }
 
 struct SendEnumWalkCtx<'a> {
-    ir: &'a IRSignature,
+    ir: &'a BamlIr,
     send_step_type: &'a str,
     path: String,
     seen_classes: &'a mut HashSet<String>,
@@ -535,68 +537,65 @@ struct SendEnumWalkCtx<'a> {
     seen: &'a mut HashSet<(String, String)>,
 }
 
-fn collect_enum_scalar_hints_for_type(ty: &TypeNonStreaming, ctx: &mut SendEnumWalkCtx<'_>) {
+fn collect_enum_scalar_hints_for_type(ty: &BamlType, ctx: &mut SendEnumWalkCtx<'_>) {
     match ty {
-        TypeNonStreaming::Enum { name, .. } => {
-            let Some((_, enum_details)) = ctx.ir.enums.get(name) else {
+        BamlType::Enum(name) => {
+            let Some(enum_def) = ctx.ir.enums.get(name) else {
                 return;
             };
-            let values: Vec<String> = enum_details
+            let values: Vec<String> = enum_def
                 .values
                 .iter()
                 .map(|value| format!("{value:?}"))
                 .collect();
             push_send_enum_scalar_hint(ctx, Some(name.clone()), values);
         }
-        TypeNonStreaming::Class { name, .. } => {
+        BamlType::Class(name) => {
             if !ctx.seen_classes.insert(name.clone()) {
                 return;
             }
-            if let Some((_, class_details)) = ctx.ir.classes.get(name) {
-                for (field_name, field_ty) in class_details.fields.iter() {
-                    let field_path = join_path(&ctx.path, field_name);
+            if let Some(class_def) = ctx.ir.classes.get(name) {
+                for field in &class_def.fields {
+                    let field_path = join_path(&ctx.path, &field.name);
                     let prev_path = std::mem::replace(&mut ctx.path, field_path);
-                    collect_enum_scalar_hints_for_type(field_ty.as_ref(), ctx);
+                    collect_enum_scalar_hints_for_type(&field.ty, ctx);
                     ctx.path = prev_path;
                 }
             }
             ctx.seen_classes.remove(name);
         }
-        TypeNonStreaming::RecursiveTypeAlias { name, .. } => {
+        BamlType::TypeAlias(name) => {
             if !ctx.seen_aliases.insert(name.clone()) {
                 return;
             }
             if let Some(alias) = ctx.ir.type_aliases.get(name) {
-                collect_enum_scalar_hints_for_type(alias.field_type.as_ref(), ctx);
+                collect_enum_scalar_hints_for_type(&alias.ty, ctx);
             }
             ctx.seen_aliases.remove(name);
         }
-        TypeNonStreaming::Union(union, _) => {
+        BamlType::Optional(_) | BamlType::Union(_) => {
             if let Some(values) = string_literal_union_values(ty) {
                 push_send_enum_scalar_hint(ctx, None, values);
                 return;
             }
-            let variant_types: Vec<&TypeNonStreaming> = match union.view() {
-                UnionTypeViewGeneric::Null => return,
-                UnionTypeViewGeneric::Optional(inner) => vec![inner],
-                UnionTypeViewGeneric::OneOf(variants)
-                | UnionTypeViewGeneric::OneOfOptional(variants) => variants.to_vec(),
+            let variant_types: Vec<&BamlType> = match ty.union_view() {
+                Some(BamlUnionView::Null) | None => return,
+                Some(BamlUnionView::Optional(inner)) => vec![inner],
+                Some(BamlUnionView::OneOf(variants) | BamlUnionView::OneOfOptional(variants)) => {
+                    variants
+                }
             };
             for inner in variant_types {
                 collect_enum_scalar_hints_for_type(inner, ctx);
             }
         }
-        TypeNonStreaming::List(inner, _) => {
+        BamlType::List(inner) => {
             collect_enum_scalar_hints_for_type(inner, ctx);
         }
-        TypeNonStreaming::Map(_, value, _) => {
+        BamlType::Map(_, value) => {
             collect_enum_scalar_hints_for_type(value, ctx);
         }
-        TypeNonStreaming::Primitive(..)
-        | TypeNonStreaming::Literal(..)
-        | TypeNonStreaming::Tuple(..)
-        | TypeNonStreaming::Arrow(..)
-        | TypeNonStreaming::Top(..) => {}
+        BamlType::Primitive(_) | BamlType::Literal(_) | BamlType::Tuple(_) | BamlType::Json => {}
     }
 }
 
@@ -623,22 +622,17 @@ fn push_send_enum_scalar_hint(
 
 /// Extract quoted JSON string literal tokens when `ty` is a homogeneous multi-variant
 /// string-literal union (e.g. `"+" | "-" | "*" | "/"` or `("latest_first" | "oldest_first")?`).
-fn string_literal_union_values(ty: &TypeNonStreaming) -> Option<Vec<String>> {
-    let TypeNonStreaming::Union(union, _) = ty else {
-        return None;
-    };
-    let variants = match union.view() {
-        UnionTypeViewGeneric::OneOf(variants) | UnionTypeViewGeneric::OneOfOptional(variants) => {
-            variants
-        }
-        UnionTypeViewGeneric::Null | UnionTypeViewGeneric::Optional(_) => return None,
+fn string_literal_union_values(ty: &BamlType) -> Option<Vec<String>> {
+    let variants = match ty.union_view()? {
+        BamlUnionView::OneOf(variants) | BamlUnionView::OneOfOptional(variants) => variants,
+        BamlUnionView::Null | BamlUnionView::Optional(_) => return None,
     };
     if variants.len() < 2 {
         return None;
     }
     let mut values = Vec::with_capacity(variants.len());
     for variant in variants {
-        let TypeNonStreaming::Literal(LiteralValue::String(value), _) = variant else {
+        let BamlType::Literal(BamlLiteral::String(value)) = variant else {
             return None;
         };
         values.push(format!("{value:?}"));
@@ -647,7 +641,7 @@ fn string_literal_union_values(ty: &TypeNonStreaming) -> Option<Vec<String>> {
 }
 
 #[cfg(test)]
-async fn shape_test_build_agent(prompt_body: &str) -> IRSignature {
+async fn shape_test_build_agent(prompt_body: &str) -> BamlIr {
     use std::fs;
 
     use tempfile::TempDir;
@@ -669,36 +663,30 @@ async fn shape_test_build_agent(prompt_body: &str) -> IRSignature {
              class SupportCalculateSendStep {{\n  op \"Send\"\n  input CalculatorInput\n}}\n\
              class SupportCalculateFinishStep {{\n  op \"Finish\"\n}}\n\
              {prompt_body}\n\
-             client DefaultClient {{\n  provider openai-generic\n  options {{\n    model \"gpt-4o-mini\"\n    base_url \"https://api.openai.com/v1\"\n    api_key env.OPENAI_API_KEY\n  }}\n}}\n"
+             function DefaultClient() -> ai.Client {{\n  openai.ChatClient.new(\n    model = \"gpt-4o-mini\",\n    api_key = env.OPENAI_API_KEY,\n  )\n}}\n"
     );
     fs::write(&prompt_path, source).expect("write prompt");
-    let runtime = baml_runtime::BamlRuntime::from_directory(
-        &baml_src,
-        std::collections::HashMap::<String, String>::new(),
-        internal_baml_core::feature_flags::FeatureFlags::default(),
-    )
-    .expect("runtime");
-    IRSignature::new_from_ir(runtime.ir.as_ref()).expect("signature")
+    BamlIr::from_directory(&baml_src).expect("baml ir")
 }
 
 #[cfg(test)]
-pub(crate) async fn build_minimal_test_ir() -> IRSignature {
+pub(crate) async fn build_minimal_test_ir() -> BamlIr {
     shape_test_build_agent(
-        r##"function F(x: string) -> string {
-  client DefaultClient
-  prompt #"x"#
-}"##,
+        r#"function F(x: string) -> string {
+  client: DefaultClient()
+  prompt: `x`
+}"#,
     )
     .await
 }
 
 #[cfg(test)]
-pub(crate) async fn build_calculator_test_ir() -> IRSignature {
+pub(crate) async fn build_calculator_test_ir() -> BamlIr {
     shape_test_build_agent(
-        r##"function CalcStep(input: string) -> SupportCalculateSendStep | SupportCalculateFinishStep {
-  client DefaultClient
-  prompt #"Step."#
-}"##,
+        r#"function CalcStep(input: string) -> SupportCalculateSendStep | SupportCalculateFinishStep {
+  client: DefaultClient()
+  prompt: `Step.`
+}"#,
     )
     .await
 }
@@ -710,13 +698,13 @@ mod tests {
     #[tokio::test]
     async fn detects_root_tagged_union() {
         let ir = shape_test_build_agent(
-            r##"function ShapeAgent(input: string) -> Ready | Clarify | Meta {
-  client DefaultClient
-  prompt #"Classify."#
-}"##,
+            r#"function ShapeAgent(input: string) -> Ready | Clarify | Meta {
+  client: DefaultClient()
+  prompt: `Classify.`
+}"#,
         )
         .await;
-        let shape = analyze_return_shape(ir.functions["ShapeAgent"].output.as_ref(), &ir);
+        let shape = analyze_return_shape(&ir.functions["ShapeAgent"].output, &ir);
         assert!(matches!(
             shape,
             ReturnShape::TaggedUnion(TaggedUnionShape {
@@ -752,13 +740,13 @@ mod tests {
     #[tokio::test]
     async fn detects_nested_tagged_union_inside_single_object() {
         let ir = shape_test_build_agent(
-            r##"function ShapeAgent(input: string) -> StructuredReply {
-  client DefaultClient
-  prompt #"Reply."#
-}"##,
+            r#"function ShapeAgent(input: string) -> StructuredReply {
+  client: DefaultClient()
+  prompt: `Reply.`
+}"#,
         )
         .await;
-        let shape = analyze_return_shape(ir.functions["ShapeAgent"].output.as_ref(), &ir);
+        let shape = analyze_return_shape(&ir.functions["ShapeAgent"].output, &ir);
         match shape {
             ReturnShape::SingleObject(single) => {
                 assert_eq!(single.type_name, "StructuredReply");

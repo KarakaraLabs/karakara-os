@@ -1,5 +1,6 @@
 ---
 source: crates/baml-rt-builder/tests/bootstrap_test.rs
+assertion_line: 93
 expression: artifacts
 ---
 === manifest.json ===
@@ -17,37 +18,36 @@ expression: artifacts
 
 === baml_src/explorer_agent_prompt.baml ===
 // Agent prompt
-function Exploreragent(input: string) -> string {
-  client DefaultClient
-  prompt #"Archive refs: `@N` names a visible tool-result handle, not its content. Read archive content with SearchRead or PageRead before relying on it; `@N:L` / `@N:L1-L2` address lines inside an archive.
-History refs: `#N` numbers lines in Session history.
+function Exploreragent(input: string, conversation_transcript: string?, tool_schema_prelude: string?) -> string {
+  client: DefaultClient()
+  prompt: `Archive refs: \`@N\` names a visible tool-result handle, not its content. Read archive content with SearchRead or PageRead before relying on it; \`@N:L\` / \`@N:L1-L2\` address lines inside an archive.
+History refs: \`#N\` numbers lines in Session history.
 
-{% if ctx.tags['tool_schema_prelude'] %}
+${if let _prelude: string = tool_schema_prelude { `
 Tool and operation types:
-{{ ctx.tags['tool_schema_prelude'] }}
+${_prelude}
 
-{% endif %}
-{% if ctx.tags['conversation_transcript'] %}
+` } else { "" }}
+${if let _transcript: string = conversation_transcript { `
 Session history:
-{{ ctx.tags['conversation_transcript'] }}
-{% endif %}
+${_transcript}
+` } else { "" }}
 Current step instructions:
 
-You are a helpful agent. The user said: { input }
+You are a helpful agent. The user said: ${input}
     Reply briefly.
 
-{{ ctx.output_format }}
+${ctx.output_format()}
 
 Return exactly one output matching the schema below. Do not add extra text before or after it.
-"#
+`
 }
 
-client DefaultClient {
-  provider openai
-  options {
-    model "gpt-4o-mini"
-    api_key env.OPENAI_API_KEY
-  }
+function DefaultClient() -> ai.Client {
+  openai.ChatClient.new(
+    model = "gpt-4o-mini",
+    api_key = env.OPENAI_API_KEY,
+  )
 }
 
 

@@ -13,7 +13,7 @@ use std::{collections::HashMap, path::PathBuf};
 use baml_rt_builder::builder::{
     a2a_shim_gen::render_a2a_shim,
     baml_gen::render_baml_tool_interfaces,
-    baml_signature_gen::{extract_baml_signatures, session_plan_functions_map},
+    baml_signature_gen::{extract_baml_signatures_from_dir, session_plan_functions_map},
     schema_to_baml::generate_baml_types_from_schemas,
     tool_schema_graph::ToolSchemaGraph,
     ts_gen::{load_manifest_tools, render_ts_declarations},
@@ -24,8 +24,6 @@ use baml_rt_core::{
     ids::{AgentId, ContextId, ExternalId, MessageId, TaskId, UuidId},
 };
 use baml_rt_tools::tool_catalog::resolve_manifest_tools;
-use baml_runtime::BamlRuntime;
-use internal_baml_core::feature_flags::FeatureFlags;
 use serde_json::Value;
 use test_support::common::make_capturing_bridge;
 
@@ -239,10 +237,7 @@ async fn test_typescript_declaration_generation() {
         );
         return;
     }
-    let env_vars: HashMap<String, String> = HashMap::new();
-    let runtime = BamlRuntime::from_directory(&baml_src, env_vars, FeatureFlags::default())
-        .expect("load BAML runtime from fixture");
-    let ir_signature = extract_baml_signatures(&runtime).expect("extract IR signatures");
+    let ir_signature = extract_baml_signatures_from_dir(&baml_src).expect("extract IR signatures");
     let tool_names = load_manifest_tools(&baml_src).expect("load manifest tools");
     let tool_metadata = resolve_manifest_tools(&tool_names).expect("resolve fixture tools");
     let tool_schema_graph =

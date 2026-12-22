@@ -20,7 +20,7 @@ Agent packages live under `tests/fixtures/agents/<name>/` (fixtures) or `agents/
 | `src/index.ts`                                      | Agent entrypoint: `__chat_register`, BAML calls, formatting.                                                                                                     |
 | `dist/`                                             | Compiled JS (after builder).                                                                                                                                     |
 | `baml_src/_baml_runtime.baml`                       | Generated shared types and tool/session shapes — **build artefact only**, never sent to the LLM (commit or regenerate).                                          |
-| `baml_src/_baml_tool_schema_catalog.txt`            | Generated **agent-wide tool schema catalog** rendered through BAML's `ctx.output_format` over a synthetic union; loaded once at runtime into `ctx.tags['tool_schema_prelude']` so every step-executor prompt prefix-caches the same JSON-shape schema. Commit or regenerate. |
+| `baml_src/_baml_tool_schema_catalog.txt`            | Generated **agent-wide tool schema catalog** rendered through BAML's `${ctx.output_format()}` over a synthetic union; loaded once at runtime and passed as the host-injected `tool_schema_prelude` parameter so every step-executor prompt prefix-caches the same JSON-shape schema. Commit or regenerate. |
 | `src/baml-runtime.d.ts` or `dist/baml-runtime.d.ts` | Typed BAML + A2A DSL (generated).                                                                                                                                |
 | `session_plan_functions.json` (package root)        | Emitted when you **package** the agent: maps **BAML function name → session plan type(s)** so the host binds tool sessions without `__type` in the model output. |
 | `unified_step_executor_functions.json` (optional)   | Emitted when `baml_src/unified_step_executors.json` lists roots: enables unified structured `runGeneratedStepExecutor` mode for those base function names (plan/synthesis/archive/AskUser-style hops). |
@@ -59,7 +59,7 @@ Agents can also register `onDispatch(ctx)` in `__chat_register` (the runtime map
 
 At publish the host records poll metadata as host `operational_event` rows (visible in operator transcript with `profile=full`). For each `withTask({ unitKey, records })`, the host formats that **record slice** into the unit’s task-scoped ingress prelude before your callback runs. You pass structured `records[]` only; never build duplicate transcript prose for BAML.
 
-For example, `clickup-agent` runs `InferClickUpIntent({})` against `ctx.tags['conversation_transcript']` on a full batch. `slack-agent` groups records into conversation units and uses `withTask` per unit; thread expansion and interpretation belong in BAML/tool steps inside that unit, not in host code before `withTask`.
+For example, `clickup-agent` runs `InferClickUpIntent({})` against the host-injected `conversation_transcript` on a full batch. `slack-agent` groups records into conversation units and uses `withTask` per unit; thread expansion and interpretation belong in BAML/tool steps inside that unit, not in host code before `withTask`.
 
 ### Subscribing to events other agents emit
 
@@ -123,9 +123,13 @@ After `regen_fixtures`, `**_baml_runtime.baml**` contains generated session type
 **Planning function** — the model synthesises a structured plan (not a tool session; note the return type is a plain class, not a `*SessionPlan`):
 
 ```baml
-function PlanReportingWork(user_message: string) -> ReportingPlan {
-  client DefaultClient
-  prompt #"
+function PlanReportingWork(
+  user_message: string,
+  conversation_transcript: string?,
+  tool_schema_prelude: string?,
+) -> ReportingPlan {
+  client: DefaultClient()
+  prompt: `
     You are a business operations planner. Given the user's request,
     produce a structured reporting plan.
 
@@ -138,10 +142,10 @@ function PlanReportingWork(user_message: string) -> ReportingPlan {
     - Keep it to 2-4 steps. Do not include email steps unless the user
       explicitly asks for delivery by email.
 
-    User request: {{ user_message }}
+    User request: ${user_message}
 
-    {{ ctx.output_format }}
-  "#
+    ${ctx.output_format()}
+  `
 }
 
 class ReportingPlanStep {
@@ -165,16 +169,16 @@ function ExecuteStep(
   step_description: string,
   session_context: SessionContext?,
 ) -> CrmStepResult | SupportCrmSessionPlan | SupportEmailSessionPlan {
-  client DefaultClient
-  prompt #"
+  client: DefaultClient()
+  prompt: `
     You are a diligent business operations assistant executing one step
     of a reporting workflow.
 
-    Objective: {{ objective }}
-    Current step: {{ step_description }}
+    Objective: ${objective}
+    Current step: ${step_description}
 
-    Session open (host FSM): {{ session_context.session_open }}
-  "#
+    ${if let sc: SessionContext = session_context { `Session open (host FSM): ${sc.session_open}` } else { "" }}
+  `
 }
 ```
 
@@ -221,7 +225,7 @@ class ExecuteStepSessionPlan {
 }
 ```
 
-**What happens at runtime:** On the **entry** hop, the generated `ExecuteStep__entry` function narrows the return type to the ops legal **before** the host pins a session to one tool — here that includes `**CrmStepResult**`, polymorphic `**SupportCrmOpenStep | SupportEmailOpenStep**`, archive reuse steps when codegen adds them, and `**ReadOnlyFinishStep**` when the plan needs no new Open (the exact union follows your umbrella return type in IR). The **narrowed return type** is what the BAML parser enforces; the **generated** prompt layers, in order: embedded archive-policy preamble from [`SESSION_STEP_STABLE_PREFIX_BAML`](../../crates/baml-rt-tools/src/session_ctx_tags.rs), the **`ctx.tags['tool_schema_prelude']`** block (rendered agent-wide JSON-shape catalog from `_baml_tool_schema_catalog.txt` — §3.3.2), an explicit **phase cue** (`Phase: ENTRY …`), a short **supplement** when helpful, the parent `prompt_template` **after** [`strip_phase_executor_ir_template`](../../crates/baml-rt-builder/src/builder/baml_gen/session_from_ir/phase_prompt.rs) (see **§3.3.1**), the **canonical** session-history Jinja (`Session history:` + `conversation_transcript`), then for **unified-primary** hops only **`{{ ctx.output_format }}`**, then a `---` **narrowed-union footer** listing those variants by name plus a one-line **emit instruction** pointing back at the catalog, then a **phase constraint** suffix. Tool-session phases (`__entry` / `__active__*`) **do not** render a per-hop `{{ ctx.output_format }}` — every JSON shape they would dump already lives in the cacheable catalog at the top. Multi-turn history uses **`{{ ctx.tags['conversation_transcript'] }}` only** — no other `ctx.tags` keys are injected on step-executor hops. Authors put **task and domain lines only** in the parent session-plan `prompt_template`. The model picks a tool by emitting, for example:
+**What happens at runtime:** On the **entry** hop, the generated `ExecuteStep__entry` function narrows the return type to the ops legal **before** the host pins a session to one tool — here that includes `**CrmStepResult**`, polymorphic `**SupportCrmOpenStep | SupportEmailOpenStep**`, archive reuse steps when codegen adds them, and `**ReadOnlyFinishStep**` when the plan needs no new Open (the exact union follows your umbrella return type in IR). The **narrowed return type** is what the BAML parser enforces; the **generated** prompt layers, in order: embedded archive-policy preamble from [`SESSION_STEP_STABLE_PREFIX_BAML`](../../crates/baml-rt-tools/src/session_ctx_tags.rs), the **`tool_schema_prelude`** block (rendered agent-wide JSON-shape catalog from `_baml_tool_schema_catalog.txt` — §3.3.2), an explicit **phase cue** (`Phase: ENTRY …`), a short **supplement** when helpful, the parent `prompt_template` **after** [`strip_phase_executor_ir_template`](../../crates/baml-rt-builder/src/builder/baml_gen/session_from_ir/phase_prompt.rs) (see **§3.3.1**), the **canonical** session-history block (`Session history:` + `conversation_transcript`), then for **unified-primary** hops only **`${ctx.output_format()}`**, then a `---` **narrowed-union footer** listing those variants by name plus a one-line **emit instruction** pointing back at the catalog, then a **phase constraint** suffix. Tool-session phases (`__entry` / `__active__*`) **do not** render a per-hop `${ctx.output_format()}` — every JSON shape they would dump already lives in the cacheable catalog at the top. Multi-turn history uses the host-injected **`conversation_transcript`** parameter only. Authors put **task and domain lines only** in the parent session-plan `prompt_template`. The model picks a tool by emitting, for example:
 
 ```json
 { "op": "Open", "tool_name": "support/crm" }
@@ -241,12 +245,12 @@ If you paste any of the following, the builder **removes** it when emitting `__e
 
 | Removed from inlined IR (per generated hop) | Why |
 | --- | --- |
-| Standalone lines that are only `{{ ctx.output_format }}` | Phase hop ends with the correct `output_format` or JSON-closure binding for that union. |
-| `{% if … conversation_transcript … %}` … `{% endif %}` blocks (bracket or dot tag forms) | Canonical `Session history:` + `ctx.tags['conversation_transcript']` is injected once after the IR body. |
+| Standalone lines that are only `${ctx.output_format()}` | Phase hop ends with the correct `output_format()` or JSON-closure binding for that union. |
+| `${if let … = conversation_transcript { … } else { "" }}` blocks | Canonical `Session history:` + `conversation_transcript` is injected once after the IR body. |
 | Whole lines whose trimmed text starts with `[OPEN]`, `[ACT]`, or `[CONTINUE]` | Legacy preambles; cues and supplements are generated. |
 | Whole lines starting with `Phase: SELECT`, `Phase: ACT`, or `Phase: CONTINUE` (case-insensitive) | Duplicate / wrong hop names; generated text uses **ENTRY** / **ACTIVE** / **STRUCTURED**. |
 
-**Non-phase BAML** (planners, classifiers, plain `invoke`) is **not** passed through this stripper; keep the usual **task → optional `{{ ctx.tags['conversation_transcript'] }}` → `{{ ctx.output_format }}`** order there (`BAML_CONVERSATION_HISTORY_JINJA_BLOCK` in `prompt_copy.rs`).
+**Non-phase BAML** (planners, classifiers, plain `invoke`) is rewritten by the builder to inject `tool_schema_prelude` and `conversation_transcript` automatically (`BAML_CONVERSATION_HISTORY_TEMPLATE_BLOCK` in `prompt_copy.rs`); keep task instructions clean and end with `${ctx.output_format()}`.
 
 ### 3.3.2 Agent-wide tool schema catalog (`tool_schema_prelude`)
 
@@ -255,14 +259,13 @@ The model never sees `_baml_runtime.baml`. The schema text it sees is the render
 **How it is generated** ([`session_from_ir/catalog.rs`](../../crates/baml-rt-builder/src/builder/baml_gen/session_from_ir/catalog.rs)):
 
 1. After the IR-driven phase functions are emitted, the builder collects every step type the agent can use across every tool — `*OpenStep`, `*SendStep`, `*FinishStep`, `*AbortStep` per allowlisted tool, plus shared `ArchiveSearchReadStep` / `ArchivePageReadStep` / `ReadOnlyFinishStep`, plus any non-archive members of unified-primary roots (planner outputs, structured AskUser variants, etc.).
-2. It appends a **synthetic BAML function** `**AgentToolSchemaCatalog__bamlrt() -> <union>**` whose prompt body is a single `{{ ctx.output_format }}` directive.
-3. After a final compile pass, the builder calls `**BamlRuntime::render_prompt**` for that function with `set_modular_api(true)` and stub env vars — pure template work, **no LLM call**, no HTTP. The output is BAML's own JSON-shape schema text (the same formatter that expands `{{ ctx.output_format }}` in real prompts).
-4. The rendered text is written atomically to `**_baml_tool_schema_catalog.txt**` and committed alongside `_baml_runtime.baml`.
+2. It renders the JSON-shape schema directly from the compiled BAML v1 `BamlIr` type graph (pure in-memory formatting, **no LLM call**, no HTTP).
+3. The rendered text is written atomically to `**_baml_tool_schema_catalog.txt**` and committed alongside `_baml_runtime.baml`.
 
 **How it is loaded** ([`baml-rt-quickjs::baml::schema_invoke`](../../crates/baml-rt-quickjs/src/baml/schema_invoke.rs)):
 
 - On agent load, the runtime reads the sidecar text and passes it as the **`tool_schema_prelude`** argument to functions that declare it (constant `TOOL_SCHEMA_PRELUDE_TAG`, sidecar name `TOOL_SCHEMA_CATALOG_SIDECAR_FILE` in `baml-rt-tools`).
-- Generated phase prompts wrap the value in `{% if ctx.tags['tool_schema_prelude'] %} … {% endif %}`, so agents without a catalog (pure-JS, no BAML clients) degrade silently.
+- Generated phase prompts declare `tool_schema_prelude: string?` and wrap the value in `${if let _prelude: string = tool_schema_prelude { ... } else { "" }}`, so agents without a catalog (pure-JS, no BAML clients) degrade silently.
 
 **Why the split:** The catalog is **stable per agent package** — its inputs are the manifest tool list, the IR class/alias dependency closure, and unified-primary roots. Putting it at the **top** of every step-executor prompt and listing only narrowed type **names** at the **bottom** maximises provider prefix-cache reuse: the variable text (phase cue, IR body, conversation transcript) sits between a long stable schema canticle and a tiny narrowed footer.
 
@@ -284,7 +287,7 @@ The model never sees `_baml_runtime.baml`. The schema text it sees is the render
 | Active (email session open)          | `ExecuteStep__active__support_email` | `SupportEmailSendStep | … | SupportEmailFinishStep | SupportEmailAbortStep`                              | Same pattern for email payloads.                                                                                                                                |
 
 
-Each generated phase prompt assembles, in order: the **embedded archive policy preamble** (`SESSION_STEP_STABLE_PREFIX_BAML`), the **`tool_schema_prelude`** Jinja block (rendered catalog from §3.3.2), a **phase cue** (`Phase: ENTRY`, `Phase: ACTIVE`, or `Phase: STRUCTURED`), optional **supplement** prose, the parent task template (**IR stripper** applied — §3.3.1), the **canonical session-history Jinja**, then for **unified-primary** hops only `{{ ctx.output_format }}`, then a **`---` narrowed-union footer** naming **only** the legal variant types on this hop plus a one-line **emit instruction** pointing back at the catalog, then a **phase constraint** suffix. **Tool-session phases (`__entry` / `__active__*`) deliberately omit any per-hop `{{ ctx.output_format }}` dump** — those JSON shapes already live in the cacheable catalog at the top, so the bottom stays small enough to keep the prefix above it cacheable across every hop. The model cannot emit an op that is not a member of the narrowed union for that hop.
+Each generated phase prompt assembles, in order: the **embedded archive policy preamble** (`SESSION_STEP_STABLE_PREFIX_BAML`), the **`tool_schema_prelude`** template block (rendered catalog from §3.3.2), a **phase cue** (`Phase: ENTRY`, `Phase: ACTIVE`, or `Phase: STRUCTURED`), optional **supplement** prose, the parent task template (**IR stripper** applied — §3.3.1), the **canonical session-history template**, then for **unified-primary** hops only `${ctx.output_format()}`, then a **`---` narrowed-union footer** naming **only** the legal variant types on this hop plus a one-line **emit instruction** pointing back at the catalog, then a **phase constraint** suffix. **Tool-session phases (`__entry` / `__active__*`) deliberately omit any per-hop `${ctx.output_format()}` dump** — those JSON shapes already live in the cacheable catalog at the top, so the bottom stays small enough to keep the prefix above it cacheable across every hop. The model cannot emit an op that is not a member of the narrowed union for that hop.
 
 **Example JSON at each phase** (what the model actually emits):
 
@@ -325,7 +328,7 @@ The runtime accepts **flat** `{ "op": … }` (from per-phase functions) and **wr
 
 **Strictness:** If the package is stale and a phase function (e.g. `ExecuteStep__entry` or `ExecuteStep__active__support_crm`) is **missing**, the executor **fails fast** with an explicit rebuild message.
 
-**Tool corpus, transcript order, and spare prose (session and step-executor BAML).** The merged `baml_src/_baml_runtime.baml` holds **all** tool cards, `*OpenInput`, `*SendInput`, `ArchiveSearchReadInput` / `ArchivePageReadInput`, and step classes — **for the BAML compiler and for IR-driven codegen**, not as model input. The model-facing schema is the rendered catalog `_baml_tool_schema_catalog.txt` (§3.3.2). Field names and semantics live in those BAML types and in `@@description` — not in a second, hand-copied “JSON with `query` / `limit` / …” block in the `prompt` text. **Codegen** ([`session_from_ir/mod.rs`](../../crates/baml-rt-builder/src/builder/baml_gen/session_from_ir/mod.rs), [`phase_prompt.rs`](../../crates/baml-rt-builder/src/builder/baml_gen/session_from_ir/phase_prompt.rs)) builds **generated** tool-session per-phase functions (`**__entry**` / `**__active__\***`) with the **same** compositor as unified-primary roots: **`SESSION_STEP_STABLE_PREFIX_BAML`** → **`tool_schema_prelude`** Jinja (rendered catalog) → **Phase: ENTRY | ACTIVE | STRUCTURED** cue → optional **supplement** → **stripped** parent IR task text ([`strip_phase_executor_ir_template`](../../crates/baml-rt-builder/src/builder/baml_gen/session_from_ir/phase_prompt.rs) — **§3.3.1**) → **canonical session-history Jinja** → (unified-primary only) **`{{ ctx.output_format }}`** → `---` **Narrowed return union for this hop only:** + emit instruction → **phase constraint** suffix. **Tool-session phases never re-emit `{{ ctx.output_format }}`** — that would defeat the prefix-cache discipline the catalog establishes. Authors put **task + domain-only** lines in the parent session-plan template; **do not** rely on the stripper — omit transcript/`output_format`/legacy lines in source. Plain plan/synthesis functions (non-session) still use **task** → optional **`{{ ctx.tags['conversation_transcript'] }}`** → **`{{ ctx.output_format }}`** last. Do not add a parallel FSM story in prose that could disagree with the generated union.
+**Tool corpus, transcript order, and spare prose (session and step-executor BAML).** The merged `baml_src/_baml_runtime.baml` holds **all** tool cards, `*OpenInput`, `*SendInput`, `ArchiveSearchReadInput` / `ArchivePageReadInput`, and step classes — **for the BAML compiler and for IR-driven codegen**, not as model input. The model-facing schema is the rendered catalog `_baml_tool_schema_catalog.txt` (§3.3.2). Field names and semantics live in those BAML types and in `@description` — not in a second, hand-copied “JSON with `query` / `limit` / …” block in the `prompt` text. **Codegen** ([`session_from_ir/mod.rs`](../../crates/baml-rt-builder/src/builder/baml_gen/session_from_ir/mod.rs), [`phase_prompt.rs`](../../crates/baml-rt-builder/src/builder/baml_gen/session_from_ir/phase_prompt.rs)) builds **generated** tool-session per-phase functions (`**__entry**` / `**__active__\***`) with the **same** compositor as unified-primary roots: **`SESSION_STEP_STABLE_PREFIX_BAML`** → **`tool_schema_prelude`** block (rendered catalog) → **Phase: ENTRY | ACTIVE | STRUCTURED** cue → optional **supplement** → **stripped** parent IR task text ([`strip_phase_executor_ir_template`](../../crates/baml-rt-builder/src/builder/baml_gen/session_from_ir/phase_prompt.rs) — **§3.3.1**) → **canonical session-history block** → (unified-primary only) **`${ctx.output_format()}`** → `---` **Narrowed return union for this hop only:** + emit instruction → **phase constraint** suffix. **Tool-session phases never re-emit `${ctx.output_format()}`** — that would defeat the prefix-cache discipline the catalog establishes. Authors put **task + domain-only** lines in the parent session-plan template; **do not** rely on the stripper — omit transcript/`output_format()`/legacy lines in source. Plain plan/synthesis functions (non-session) use **task** → host-injected **`conversation_transcript`** → **`${ctx.output_format()}`** last. Do not add a parallel FSM story in prose that could disagree with the generated union.
 
 ### 3.4a Entry-hop Send: runtime-owned Open/Finish for one-shot tools
 
@@ -439,7 +442,7 @@ __chat_register({
 
 Tool-session `__entry` / `__active__*` prompts and unified-primary roots listed in `unified_step_executors.json` share one compositor (`compose_phase_prompt_core` plus stable prefix and phase suffix); only the cue text (`Phase: ENTRY` vs `ACTIVE` vs `STRUCTURED`), supplements, legal unions, and constraint paragraphs differ.
 
-Some roots are **not** `*SessionPlan` tool umbrellas but still need the same **step-executor harness**: stable archive-policy prefix, transcript-only `ctx.tags`, per-hop narrowed unions, and `invoke_function_with_intra` history growth. Examples: coordinator **discovery** (`GetDiscoverAgentsPlan` → `system/discover_agents`) and **delegation** (`DecideDelegationAction` → `system/internal_a2a`).
+Some roots are **not** `*SessionPlan` tool umbrellas but still need the same **step-executor harness**: stable archive-policy prefix, host-injected `conversation_transcript` and `tool_schema_prelude`, per-hop narrowed unions, and `invoke_function_with_intra` history growth. Examples: coordinator **discovery** (`GetDiscoverAgentsPlan` → `system/discover_agents`) and **delegation** (`DecideDelegationAction` → `system/internal_a2a`).
 
 Opt in by adding `baml_src/unified_step_executors.json` with a `roots` object mapping **base BAML function names** to options (for example `include_archive_reads`, defaulting true). Packaging emits `unified_step_executor_functions.json`; the QuickJS host routes `runGeneratedStepExecutor("<BaseName>", …)` through [`run_step_executor_loop`](../../crates/baml-rt-quickjs/src/step_executor_loop.rs) **unified mode** when that map lists the base name.
 
@@ -550,7 +553,7 @@ Understanding **ref-addressed history** is necessary to write agents that read a
 
 ### 6.1 Ref-table vocabulary (canonical)
 
-The stack builds a **ref table** when projecting context; the model sees rendered lines (including `**#N**` / `**@N**`) in **`ctx.tags['conversation_transcript']`** only. Allocation is **1-based** for both namespaces: first citable history line is `**#1`**, first archive slot is `**@1**` (see `RefTable` / `insert_history` in `crates/baml-rt-tools/src/archive_refs.rs` and rendering in `prompt_projection.rs`).
+The stack builds a **ref table** when projecting context; the model sees rendered lines (including `**#N**` / `**@N**`) in the host-injected **`conversation_transcript`** parameter only. Allocation is **1-based** for both namespaces: first citable history line is `**#1`**, first archive slot is `**@1**` (see `RefTable` / `insert_history` in `crates/baml-rt-tools/src/archive_refs.rs` and rendering in `prompt_projection.rs`).
 
 
 | Form                                 | Canonical meaning                                                                                                                                                                                                                       |
@@ -567,25 +570,25 @@ The builder centralizes long `@description` text for `**ArchiveSearchReadInput` 
 
 When a tool result is **windowed** in the projected transcript, the host injects an imperative line (next `offset=`, **SearchRead** / **PageRead**) next to the synthetic `cat -n` block — that is the primary nudge to read more; the rendered catalog and the field `@description`s carry the static read-tactic prose, never duplicated in agent prompts. Policy for partial archives and FSM ordering is also on the session-plan `**step`** field and SearchRead/PageRead step descriptions in `prompt_copy.rs`.
 
-**SearchRead `grep` tokens:** Archive bodies render as grep-friendly lines (`fieldName:` …). Host tools publish `**grep_anchors`** on `[ToolProjectionSemantics](../../crates/baml-rt-tools/src/tools.rs)` (or the host derives them from the output JSON Schema). `**ctx.tags['tool_archive_grep_anchors']**` maps qualified tool names to anchor strings for the manifest allowlist — use these when picking `**grep**` before guessing free text. See [Host tool guide §11.1](../reference/host-tool-guide.md).
+**SearchRead `grep` tokens:** Archive bodies render as grep-friendly lines (`fieldName:` …). Host tools publish `**grep_anchors`** on `[ToolProjectionSemantics](../../crates/baml-rt-tools/src/tools.rs)` (or the host derives them from the output JSON Schema). See [Host tool guide §11.1](../reference/host-tool-guide.md).
 
 Why model-produced citations were removed from session steps and replies: [citable-history-and-checked-citations.md](citable-history-and-checked-citations.md).
 
-#### 6.1.1 Jinja: `conversation_transcript`
+#### 6.1.1 BAML v1 template: `conversation_transcript`
 
-BAML does not type-check `ctx.tags` at compile time. Inject history with **`{{ ctx.tags['conversation_transcript'] }}`** (optionally wrapped in `{% if ctx.tags['conversation_transcript'] %}…{% endif %}`). The string is produced by `format_conversation_history_transcript` from the same projected rows the ref table uses internally — see [intent-based-planning-and-session-prompting.md](intent-based-planning-and-session-prompting.md).
+BAML v1 functions declare `conversation_transcript: string?` as a parameter and interpolate it with `${if let _t: string = conversation_transcript { ... } else { "" }}`. The host fills it automatically at call time and omits it from generated TypeScript caller signatures. The string is produced by `format_conversation_history_transcript` from the same projected rows the ref table uses internally — see [intent-based-planning-and-session-prompting.md](intent-based-planning-and-session-prompting.md).
 
 - **Session-plan parents** (`Choose*` / `ExecuteStep`-style roots consumed by `runGeneratedStepExecutor`): **omit** hand-authored transcript blocks — generated `__entry` / `__active__*` (and unified-primary `__entry` where applicable) inject canonical session history after the stripped IR body (**§3.3.1**).
 
-- **Authoring default (non-phase BAML):** use the constant `BAML_CONVERSATION_HISTORY_JINJA_BLOCK` in `[crates/baml-rt-builder/src/builder/baml_gen/prompt_copy.rs](../../crates/baml-rt-builder/src/builder/baml_gen/prompt_copy.rs)` (`{{ ctx.tags['conversation_transcript'] }}`).
+- **Authoring default (non-phase BAML):** the builder rewrites non-phase prompts using `BAML_CONVERSATION_HISTORY_TEMPLATE_BLOCK` in `[crates/baml-rt-builder/src/builder/baml_gen/prompt_copy.rs](../../crates/baml-rt-builder/src/builder/baml_gen/prompt_copy.rs)` and adds `conversation_transcript: string?` / `tool_schema_prelude: string?` to the signature automatically.
 
-- **Wire row shape** (for HTTP/API and Rust tests, not BAML tags): each projected row has `role`, `content`; historic message rows may still carry optional `citations` — see [baml-rt-conversation-spec.md](baml-rt-conversation-spec.md).
+- **Wire row shape** (for HTTP/API and Rust tests, not BAML prompts): each projected row has `role`, `content`; historic message rows may still carry optional `citations` — see [baml-rt-conversation-spec.md](baml-rt-conversation-spec.md).
 
-- **Enforcement:** `[scripts/check-baml-conversation-history.sh](../../scripts/check-baml-conversation-history.sh)` rejects any `ctx.tags` reference to `conversation_history` in agent/fixture BAML.
+- **Enforcement:** `[scripts/check-baml-conversation-history.sh](../../scripts/check-baml-conversation-history.sh)` rejects any `ctx.tags` or `conversation_history` reference in agent/fixture BAML.
 
 ### 6.2 Worked example: projected history for the reporting agent
 
-Continuing from §3. The user asked *"Get Q3 revenue data by region."* The agent planned two steps: (1) query CRM, (2) summarise for the user. During step 1, `runGeneratedStepExecutor("ExecuteStep", …)` ran through **entry → active** hops until **Finish**. By the time step 2 (or the final `PresentReportingToUser`) fires, the model sees this in `**ctx.tags['conversation_transcript']`** (one formatted string; shown here as plain text):
+Continuing from §3. The user asked *"Get Q3 revenue data by region."* The agent planned two steps: (1) query CRM, (2) summarise for the user. During step 1, `runGeneratedStepExecutor("ExecuteStep", …)` ran through **entry → active** hops until **Finish**. By the time step 2 (or the final `PresentReportingToUser`) fires, the model sees this in **`conversation_transcript`** (one formatted string; shown here as plain text):
 
 ```text
 user: #1 Get Q3 revenue data by region.

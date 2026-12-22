@@ -5,48 +5,6 @@
 # committed; refresh with `just regen-fixtures`. Pre-commit runs regen when
 # relevant paths are staged (see `.pre-commit-config.yaml`).
 
-# BAML v1 migration (#150): these load agent fixtures that are still BAML v0, which the runtime no
-# longer accepts. PR 4 ports the fixtures and must delete this filter. Other profiles inherit it;
-# run one anyway with `--ignore-default-filter`.
-[profile.default]
-default-filter = '''
-not (
-  binary_id(baml-agent-runner::runner_callback_test)
-  | binary_id(baml-agent-runner::runner_choreography_test)
-  | (binary_id(baml-agent-runner::runner_cluster_test) & (test(=deploy_by_hash_returns_success)
-      | test(=deploy_idempotent_returns_already_deployed)
-      | test(=deploy_requires_auth_when_token_configured)
-      | test(=draining_agent_rejects_new_requests)
-      | test(=get_deployments_lists_active)
-      | test(=migrate_rejects_ssrf_targets)
-      | test(=undeploy_drains_in_flight_request)
-      | test(=undeploy_emits_agent_stopped_event)
-      | test(=undeploy_removes_agent)))
-  | (binary_id(baml-agent-runner::runner_test) & (test(=test_e2e_agent_runner_load_package)))
-  | binary_id(baml-rt::contracts_test)
-  | (binary_id(baml-rt::tool_calling_test) & (test(=test_e2e_voidship_baml_tool_calling)
-      | test(=test_e2e_voidship_baml_tool_calling_concurrent)))
-  | binary_id(baml-rt-a2a::dispatch_test)
-  | binary_id(baml-rt-a2a::event_producer_test)
-  | (binary_id(baml-rt-a2a::http_a2a_stream_quickjs_test) & (test(=test_a2a_stream_effects_and_messages_real_time_ordered_quickjs)
-      | test(=test_a2a_stream_tool_working_quickjs)
-      | test(=test_a2a_stream_tool_working_quickjs_no_context_id)))
-  | (binary_id(baml-rt-a2a::run_handle_a2a_property_test) & (test(=prop_input_required_resume_positive_and_no_auto_final)
-      | test(=prop_interleaved_a2a_tool_llm_multi_context_isolation)
-      | test(=test_input_required_resume_single_context)))
-  | binary_id(baml-rt-quickjs::baml_invoke_test)
-  | (binary_id(baml-rt-quickjs::bridge_test) & (test(=test_blocked_send_produces_no_effect_and_surfaces_block)
-      | test(=test_entry_send_projection_hides_lifecycle_shows_single_send)
-      | test(=test_explicit_finish_after_auto_finish_is_noop)
-      | test(=test_step_executor_loop_drives_full_session_with_interceptor)
-      | test(=test_step_executor_loop_entry_send_hands_off_to_consume)
-      | test(=test_step_executor_loop_pauses_and_resumes_on_suspended_session)
-      | test(=test_step_executor_loop_rejects_finish_before_send_done)
-      | test(=test_unified_step_executor_ask_user_then_plan_with_interceptor)))
-  | binary_id(baml-rt-quickjs::step_executor_intra_turn_conversation_history_snapshot)
-)
-'''
-
 [profile.ci]
 fail-fast = false
 status-level = "fail"

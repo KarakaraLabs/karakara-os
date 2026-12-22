@@ -212,13 +212,6 @@ sys_types = { git = "https://github.com/BoundaryML/baml", rev = "abb87f253a9a2ee
 salsa = { version = "=0.28.5", default-features = false }
 salsa-macro-rules = "=0.28.5"
 salsa-macros = "=0.28.5"
-# BAML v0 (fork with minimal-runtime; branch for softer semver). Only the builder still uses it.
-baml-runtime = { git = "https://github.com/ryan-s-roberts/baml", branch = "canary", default-features = false, features = [
-    "minimal-runtime",
-    "internal",
-] }
-baml-types = { git = "https://github.com/ryan-s-roberts/baml", branch = "canary" }
-internal-baml-core = { git = "https://github.com/ryan-s-roberts/baml", branch = "canary" }
 
 [profile.release]
 opt-level = 3

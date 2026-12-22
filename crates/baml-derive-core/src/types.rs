@@ -47,8 +47,6 @@ pub struct BamlClassDef {
     pub doc: Option<&'static str>,
     /// The fields of the class.
     pub fields: Vec<BamlFieldDef>,
-    /// Whether `@@dynamic` is set on this class.
-    pub dynamic: bool,
 }
 
 /// A single field within a BAML class.

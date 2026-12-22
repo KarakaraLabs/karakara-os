@@ -87,8 +87,10 @@ tool_name: "support/calculate";
 input: CalculatorInput;
  }
 
-export interface SupportCalculateSessionPlan { step: SupportCalculateOpenStep | SupportCalculateSendStep | SupportCalculateSearchReadStep | SupportCalculatePageReadStep | SupportCalculateFinishStep | SupportCalculateAbortStep;
+export interface SupportCalculateSessionPlan { step: SupportCalculateSessionStep;
  }
+
+export type SupportCalculateSessionStep = SupportCalculateOpenStep | SupportCalculateSendStep | SupportCalculateSearchReadStep | SupportCalculatePageReadStep | SupportCalculateFinishStep | SupportCalculateAbortStep;
 
 export interface UnifiedHarnessAsk { action: string;
 question: string;

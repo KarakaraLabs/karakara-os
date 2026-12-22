@@ -101,7 +101,7 @@ impl TypeGenerator for RuntimeTypeGenerator {
         .map_err(|e| BamlBuilderError::BlockingTaskJoin { source: e })??;
 
         // Async tail: persist the IR-derived stable tool / operation vocabulary sidecar that the
-        // runtime loads into `ctx.tags['tool_schema_prelude']` at agent load time.
+        // runtime passes as the `tool_schema_prelude` prompt argument at agent load time.
         if let Some(inputs) = catalog_render_inputs {
             inputs.render_sidecar().await?;
         }

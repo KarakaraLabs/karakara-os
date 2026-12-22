@@ -7,14 +7,17 @@
 //! One authoritative test covers the runtime inventory, the conflict matrix, IR dependency
 //! retention, and the Notion regression that graph DTOs are emitted exactly once.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashSet},
+    path::{Path, PathBuf},
+};
 
 #[cfg(feature = "notion")]
 use baml_rt_builder::builder::tool_schema_graph::{
     ToolSchemaGraph, typescript::render_tool_typescript_surface,
 };
 use baml_rt_builder::builder::{
-    baml_signature_gen::extract_baml_signatures,
+    baml_ir::BamlIr,
     ir_to_ts::collect_ir_type_declarations,
     tool_schema_graph::{SchemaLocation, SchemaOwner, ToolSchemaRole},
     ts_declarations::{TsDeclaration, TsDeclarationOrigin, TsDeclarationRegistry},
@@ -29,7 +32,6 @@ use baml_rt_tools::{
 };
 #[cfg(feature = "notion")]
 use baml_tools_notion as _;
-use internal_baml_core::feature_flags::FeatureFlags;
 
 #[test]
 fn ts_declaration_registry_ownership_and_conflicts() {
@@ -287,16 +289,9 @@ fn graph_origin(symbol: &str) -> TsDeclarationOrigin {
     }
 }
 
-fn compile_ir(baml: &str) -> internal_baml_core::ir::ir_hasher::IRSignature {
-    let files = HashMap::from([("declarations.baml".to_string(), baml.to_string())]);
-    let runtime = baml_runtime::BamlRuntime::from_file_content(
-        "test",
-        &files,
-        HashMap::<String, String>::new(),
-        FeatureFlags::default(),
-    )
-    .expect("compile BAML declarations");
-    extract_baml_signatures(&runtime).expect("extract IR signatures")
+fn compile_ir(baml: &str) -> BamlIr {
+    let files = BTreeMap::from([(PathBuf::from("declarations.baml"), baml.to_string())]);
+    BamlIr::from_files(Path::new("test"), &files).expect("compile BAML declarations")
 }
 
 fn declaration_count(rendered: &str, symbol: &str) -> usize {

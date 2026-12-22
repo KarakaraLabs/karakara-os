@@ -74,28 +74,26 @@ pub fn generate_baml_prompt(prompt_name: &str, tool_ids: &[String]) -> String {
 
     if tool_ids.is_empty() {
         return format!(
-            r##"function Respond{pascal_name}(user_message: string) -> StructuredReply {{
-  client DefaultClient
-  prompt #"
+            r#"function Respond{pascal_name}(user_message: string) -> StructuredReply {{
+  client: DefaultClient()
+  prompt: `
     You are a concise assistant. Answer the user clearly and directly.
     Return StructuredReply JSON exactly.
 
-    {{{{ ctx.output_format }}}}
+    ${{ctx.output_format()}}
 
-    {{{{ _.role('user') }}}}
-    {{{{ user_message }}}}
-  "#
+    ${{role("user")}}
+    ${{user_message}}
+  `
 }}
 
-client DefaultClient {{
-  provider openai-generic
-  options {{
-    model "openai/gpt-4o-mini"
-    base_url "https://openrouter.ai/api/v1"
-    api_key env.OPENROUTER_API_KEY
-  }}
+function DefaultClient() -> ai.Client {{
+  openai.OpenRouterClient.new(
+    model = "openai/gpt-4o-mini",
+    api_key = env.OPENROUTER_API_KEY,
+  )
 }}
-"##,
+"#,
             pascal_name = pascal_name
         );
     }
@@ -107,49 +105,49 @@ client DefaultClient {{
         .join(" | ");
 
     format!(
-        r##"function Choose{pascal_name}Action(user_message: string) -> {session_union} {{
-  client DefaultClient
-  prompt #"
+        r#"function Choose{pascal_name}Action(
+  user_message: string,
+  conversation_transcript: string?,
+) -> {session_union} {{
+  client: DefaultClient()
+  prompt: `
     You are a tool-using assistant. Execute the user's request via the allowed tools.
     Return one valid tool session step according to the schema.
 
-    {{{{ ctx.output_format }}}}
+    ${{ctx.output_format()}}
 
-    {{% if ctx.tags.conversation_transcript %}}
-    {{{{ ctx.tags.conversation_transcript }}}}
-    {{% endif %}}
+    ${{if let t: string = conversation_transcript {{ `${{t}}` }} else {{ "" }}}}
 
-    {{{{ _.role('user') }}}}
-    {{{{ user_message }}}}
-  "#
+    ${{role("user")}}
+    ${{user_message}}
+  `
 }}
 
-function Present{pascal_name}Reply(user_message: string) -> StructuredReply {{
-  client DefaultClient
-  prompt #"
+function Present{pascal_name}Reply(
+  user_message: string,
+  conversation_transcript: string?,
+) -> StructuredReply {{
+  client: DefaultClient()
+  prompt: `
     Synthesize a final user-facing answer from conversation history.
     Return StructuredReply JSON exactly.
 
-    {{{{ ctx.output_format }}}}
+    ${{ctx.output_format()}}
 
-    {{% if ctx.tags.conversation_transcript %}}
-    {{{{ ctx.tags.conversation_transcript }}}}
-    {{% endif %}}
+    ${{if let t: string = conversation_transcript {{ `${{t}}` }} else {{ "" }}}}
 
-    {{{{ _.role('user') }}}}
-    {{{{ user_message }}}}
-  "#
+    ${{role("user")}}
+    ${{user_message}}
+  `
 }}
 
-client DefaultClient {{
-  provider openai-generic
-  options {{
-    model "openai/gpt-4o-mini"
-    base_url "https://openrouter.ai/api/v1"
-    api_key env.OPENROUTER_API_KEY
-  }}
+function DefaultClient() -> ai.Client {{
+  openai.OpenRouterClient.new(
+    model = "openai/gpt-4o-mini",
+    api_key = env.OPENROUTER_API_KEY,
+  )
 }}
-"##,
+"#,
         pascal_name = pascal_name,
         session_union = session_union
     )

@@ -4,7 +4,7 @@
 
 ## Ref vocabulary (still in force)
 
-Prompt projection builds a **ref table** and renders it into `ctx.tags['conversation_transcript']`:
+Prompt projection builds a **ref table** and renders it into the host-injected `conversation_transcript` parameter:
 
 - `#N` addresses a **history** line (user, assistant, tool-call summary, session step).
 - `@N`, `@N:L`, `@N:L1-L2` address an **archived tool result** and lines inside it.

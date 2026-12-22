@@ -4,7 +4,7 @@
 
 //! Boundary and parity evidence for the canonical tool schema graph.
 
-use std::{collections::HashMap, ops::Deref};
+use std::collections::HashMap;
 
 use baml_rt_builder::builder::{
     baml_gen::render_baml_tool_interfaces_from_metadata,
@@ -270,15 +270,11 @@ fn tool_schema_graph_dual_render_normalized_ir_matrix() {
 // Helpers
 // ---------------------------------------------------------------------------
 
-fn compile_dto(name: &str, baml: &str) -> baml_runtime::BamlRuntime {
-    let files = HashMap::from([(name.to_string(), baml.to_string())]);
-    baml_runtime::BamlRuntime::from_file_content(
-        "test",
-        &files,
-        HashMap::<String, String>::new(),
-        internal_baml_core::feature_flags::FeatureFlags::default(),
-    )
-    .expect("compile DTO declarations")
+fn compile_dto(name: &str, baml: &str) -> baml_rt_builder::builder::baml_ir::BamlIr {
+    let files =
+        std::collections::BTreeMap::from([(std::path::PathBuf::from(name), baml.to_string())]);
+    baml_rt_builder::builder::baml_ir::BamlIr::from_files(std::path::Path::new("test"), &files)
+        .expect("compile DTO declarations")
 }
 
 fn format_wire_literal_union(mut literals: Vec<String>) -> String {
@@ -289,42 +285,86 @@ fn format_wire_literal_union(mut literals: Vec<String>) -> String {
     }
 }
 
-fn type_str(ty: &baml_types::TypeIR, enum_literals: &HashMap<String, Vec<String>>) -> String {
-    use baml_types::ir_type::{TypeGeneric, UnionTypeViewGeneric};
+fn type_str(
+    ty: &baml_rt_builder::builder::baml_ir::BamlType,
+    enum_literals: &HashMap<String, Vec<String>>,
+    type_aliases: &HashMap<String, baml_rt_builder::builder::baml_ir::BamlType>,
+    visiting_aliases: &mut std::collections::HashSet<String>,
+) -> String {
+    use baml_rt_builder::builder::baml_ir::{BamlLiteral, BamlType, BamlUnionView};
     match ty {
-        TypeGeneric::Top(_) => "any".to_string(),
-        TypeGeneric::Primitive(tv, _) => tv.basename().to_string(),
-        TypeGeneric::Class { name, .. } | TypeGeneric::RecursiveTypeAlias { name, .. } => {
+        BamlType::Json => "json".to_string(),
+        BamlType::Primitive(tv) => tv.baml_name().to_string(),
+        BamlType::Class(name) => name.clone(),
+        BamlType::TypeAlias(name) => {
+            if let Some(target) = type_aliases.get(name)
+                && visiting_aliases.insert(name.clone())
+            {
+                let rendered = type_str(target, enum_literals, type_aliases, visiting_aliases);
+                visiting_aliases.remove(name);
+                return rendered;
+            }
             name.clone()
         }
-        TypeGeneric::Enum { name, .. } => enum_literals
+        BamlType::Enum(name) => enum_literals
             .get(name)
             .map(|lits| format_wire_literal_union(lits.clone()))
             .unwrap_or_else(|| name.clone()),
-        TypeGeneric::Union(union, _) => {
-            let (mut parts, optional) = match union.view() {
-                UnionTypeViewGeneric::Null => return "null".to_string(),
-                UnionTypeViewGeneric::Optional(inner) => {
-                    if let TypeGeneric::Enum { name, .. } = inner
+        BamlType::Optional(_) | BamlType::Union(_) => {
+            let (mut parts, optional) = match ty.union_view() {
+                Some(BamlUnionView::Null) | None => return "null".to_string(),
+                Some(BamlUnionView::Optional(inner)) => {
+                    if let BamlType::Enum(name) = inner
                         && let Some(lits) = enum_literals.get(name)
                     {
                         let mut parts = lits.clone();
                         parts.push("null".to_string());
                         return format_wire_literal_union(parts);
                     }
-                    return format!("{}?", type_str(inner, enum_literals));
+                    if let BamlType::TypeAlias(name) = inner
+                        && let Some(target) = type_aliases.get(name)
+                        && visiting_aliases.insert(name.clone())
+                    {
+                        let rendered = if let Some(BamlUnionView::OneOf(variants)) =
+                            target.union_view()
+                        {
+                            let mut parts: Vec<String> = variants
+                                .into_iter()
+                                .map(|variant| {
+                                    type_str(variant, enum_literals, type_aliases, visiting_aliases)
+                                })
+                                .collect();
+                            parts.push("null".to_string());
+                            format_wire_literal_union(parts)
+                        } else {
+                            format!(
+                                "{}?",
+                                type_str(target, enum_literals, type_aliases, visiting_aliases)
+                            )
+                        };
+                        visiting_aliases.remove(name);
+                        return rendered;
+                    }
+                    return format!(
+                        "{}?",
+                        type_str(inner, enum_literals, type_aliases, visiting_aliases)
+                    );
                 }
-                UnionTypeViewGeneric::OneOf(variants) => (
+                Some(BamlUnionView::OneOf(variants)) => (
                     variants
-                        .iter()
-                        .map(|variant| type_str(variant, enum_literals))
+                        .into_iter()
+                        .map(|variant| {
+                            type_str(variant, enum_literals, type_aliases, visiting_aliases)
+                        })
                         .collect::<Vec<_>>(),
                     false,
                 ),
-                UnionTypeViewGeneric::OneOfOptional(variants) => (
+                Some(BamlUnionView::OneOfOptional(variants)) => (
                     variants
-                        .iter()
-                        .map(|variant| type_str(variant, enum_literals))
+                        .into_iter()
+                        .map(|variant| {
+                            type_str(variant, enum_literals, type_aliases, visiting_aliases)
+                        })
                         .collect::<Vec<_>>(),
                     true,
                 ),
@@ -335,91 +375,86 @@ fn type_str(ty: &baml_types::TypeIR, enum_literals: &HashMap<String, Vec<String>
             parts.sort();
             format!("({})", parts.join(" | "))
         }
-        TypeGeneric::List(item, _) => format!("{}[]", type_str(item, enum_literals)),
-        TypeGeneric::Map(key, value, _) => {
+        BamlType::List(item) => format!(
+            "{}[]",
+            type_str(item, enum_literals, type_aliases, visiting_aliases)
+        ),
+        BamlType::Map(key, value) => {
             format!(
                 "map<{}, {}>",
-                type_str(key, enum_literals),
-                type_str(value, enum_literals)
+                type_str(key, enum_literals, type_aliases, visiting_aliases),
+                type_str(value, enum_literals, type_aliases, visiting_aliases)
             )
         }
-        TypeGeneric::Tuple(items, _) => format!(
+        BamlType::Tuple(items) => format!(
             "({})",
             items
                 .iter()
-                .map(|item| type_str(item, enum_literals))
+                .map(|item| type_str(item, enum_literals, type_aliases, visiting_aliases))
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
-        TypeGeneric::Literal(lv, _) => {
-            use baml_types::LiteralValue;
-            match lv {
-                LiteralValue::String(s) => format!("\"{s}\""),
-                LiteralValue::Int(i) => i.to_string(),
-                LiteralValue::Bool(b) => b.to_string(),
-            }
-        }
-        TypeGeneric::Arrow(_, _) => "<function>".to_string(),
+        BamlType::Literal(lv) => match lv {
+            BamlLiteral::String(s) => format!("\"{s}\""),
+            BamlLiteral::Int(i) => i.to_string(),
+            BamlLiteral::Bool(b) => b.to_string(),
+        },
     }
 }
 
 /// Normalized projection of compiled BAML DTO IR. Field and enum identifiers are resolved to
 /// wire spellings, enum declarations and literal-union aliases normalize to the same wire union,
 /// union members are sorted, and every representable IR type keeps its shape.
-fn normalized_dto_ir(runtime: &baml_runtime::BamlRuntime) -> Vec<String> {
-    let ir = runtime.ir.deref();
+fn normalized_dto_ir(ir: &baml_rt_builder::builder::baml_ir::BamlIr) -> Vec<String> {
     let mut lines = Vec::new();
     let mut enum_literals = HashMap::new();
+    let type_aliases: HashMap<String, baml_rt_builder::builder::baml_ir::BamlType> = ir
+        .type_aliases
+        .values()
+        .map(|alias| (alias.name.clone(), alias.ty.clone()))
+        .collect();
 
-    for en in &ir.enums {
+    for en in ir.enums.values() {
         let mut values: Vec<String> = en
-            .elem
             .values
             .iter()
-            .map(|(v, _)| {
-                let wire = v
-                    .attributes
-                    .alias()
-                    .map(|a| a.to_string())
-                    .unwrap_or_else(|| v.elem.0.clone());
+            .map(|v| {
+                let wire = en.variant_aliases.get(v).unwrap_or(v);
                 format!("\"{wire}\"")
             })
             .collect();
         values.sort();
         lines.push(format!(
             "alias {}={}",
-            en.elem.name,
+            en.name,
             format_wire_literal_union(values.clone())
         ));
-        enum_literals.insert(en.elem.name.clone(), values);
+        enum_literals.insert(en.name.clone(), values);
     }
 
-    for class in &ir.classes {
+    for class in ir.classes.values() {
         let mut fields: Vec<String> = class
-            .elem
-            .static_fields
+            .fields
             .iter()
             .map(|f| {
-                let wire_name = f
-                    .attributes
-                    .alias()
-                    .map(|a| a.to_string())
-                    .unwrap_or_else(|| f.elem.name.clone());
+                let wire_name = f.alias.as_deref().unwrap_or(&f.name);
+                let mut visiting = std::collections::HashSet::new();
                 format!(
                     "{wire_name}:{}",
-                    type_str(&f.elem.r#type.elem, &enum_literals)
+                    type_str(&f.ty, &enum_literals, &type_aliases, &mut visiting)
                 )
             })
             .collect();
         fields.sort();
-        lines.push(format!("class {}[{}]", class.elem.name, fields.join(";")));
+        lines.push(format!("class {}[{}]", class.name, fields.join(";")));
     }
 
-    for alias in &ir.type_aliases {
+    for alias in ir.type_aliases.values() {
+        let mut visiting = std::collections::HashSet::from([alias.name.clone()]);
         lines.push(format!(
             "alias {}={}",
-            alias.elem.name,
-            type_str(&alias.elem.r#type.elem, &enum_literals)
+            alias.name,
+            type_str(&alias.ty, &enum_literals, &type_aliases, &mut visiting)
         ));
     }
 

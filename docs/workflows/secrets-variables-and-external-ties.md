@@ -43,17 +43,11 @@ Configured under **Settings → Secrets and variables → Actions → Variables*
 
 ## 4. External Infrastructure & Code Dependencies Outside GitHub Actions
 
-### 1. External BAML Git Dependencies (`BoundaryML/baml`, `ryan-s-roberts/baml`)
-The runtime uses BAML v1 from `https://github.com/BoundaryML/baml`, pinned by commit in `Cargo.toml`. `baml-rt-builder` still uses the v0 fork:
+### 1. External BAML Git Dependency (`BoundaryML/baml`)
+The workspace (both runtime and builder) uses BAML v1 from `https://github.com/BoundaryML/baml`, pinned by commit rev in [`Cargo.toml`](../../Cargo.toml) (`[workspace.dependencies]`) and locked in `Cargo.lock`.
 
-- **Location:** [`Cargo.toml`](../../Cargo.toml) (`[workspace.dependencies]`):
-  ```toml
-  baml-runtime = { git = "https://github.com/ryan-s-roberts/baml", branch = "canary", default-features = false, features = ["minimal-runtime", "internal"] }
-  baml-types = { git = "https://github.com/ryan-s-roberts/baml", branch = "canary" }
-  internal-baml-core = { git = "https://github.com/ryan-s-roberts/baml", branch = "canary" }
-  ```
-- **Risk:** Depends on a personal GitHub repository outside `KarakaraLabs` (`pinned` in `Cargo.lock` to commit `bf2d0c33facfc46d7a4c8a3ae96369cf8395eb91`).
-- **Recommendation:** Fork `https://github.com/ryan-s-roberts/baml` (preserving the `canary` branch and commit `bf2d0c33facfc46d7a4c8a3ae96369cf8395eb91`) into **`https://github.com/KarakaraLabs/baml`** and update `Cargo.toml` so `KarakaraLabs` controls the upstream source.
+- **Allowlist:** [`deny.toml`](../../deny.toml) permits `https://github.com/BoundaryML/baml` under `allow-git`.
+- **Recommendation:** Keep the pinned rev updated intentionally against upstream releases, or mirror into `KarakaraLabs` if self-hosted availability is needed.
 
 ### 2. Container Registry Placeholders (`ghcr.io/KarakaraLabs/*`)
 - **Guidance:** Remote GHCR publishing and Argo CD deploy-ref tracking were deferred/pruned under Issue `#44`. When remote container deployments are revived, GHCR hosting is free for public packages under `KarakaraLabs` using `GITHUB_TOKEN` (`packages: write`).

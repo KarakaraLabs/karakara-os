@@ -277,11 +277,13 @@ input: ArchiveSearchReadInput;
 
 export interface SupportClickupSendStep { op: "Send";
 tool_name: "support/clickup";
-input: ListTeamsInput | ListSpacesInput | ListListsInput | ListTasksInput | GetTaskInput | CreateTaskInput | UpdateTaskInput | DeleteTaskInput;
+input: ClickUpInput;
  }
 
-export interface SupportClickupSessionPlan { step: SupportClickupOpenStep | SupportClickupSendStep | SupportClickupSearchReadStep | SupportClickupPageReadStep | SupportClickupFinishStep | SupportClickupAbortStep;
+export interface SupportClickupSessionPlan { step: SupportClickupSessionStep;
  }
+
+export type SupportClickupSessionStep = SupportClickupOpenStep | SupportClickupSendStep | SupportClickupSearchReadStep | SupportClickupPageReadStep | SupportClickupFinishStep | SupportClickupAbortStep;
 
 export type SystemOneAnswer = ChoiceAnswer | ScoreAnswer | NoulAnswer;
 

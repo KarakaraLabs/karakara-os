@@ -136,13 +136,11 @@ class ConversationPart {
   url (string | null)? @description("Remote URL for this part when the content points to a web or attachment resource.")
   filename (string | null)? @description("Attachment filename when this part refers to a file.")
   mediaType (string | null)? @description("MIME type for this part, for example text/plain or image/png.")
-  @@dynamic
 }
 
 class ConversationMessage {
   role (string | null)?
   parts ConversationPart[]
-  @@dynamic
 }
 
 class ConversationChunk {
@@ -150,7 +148,6 @@ class ConversationChunk {
   task (string | null)?
   statusUpdate (string | null)?
   artifactUpdate (string | null)?
-  @@dynamic
 }
 
 type InternalA2aCompletion = "DONE" | "COMPLETED" | "FAILED" | "CANCELED" | "REJECTED" | "INPUT_REQUIRED" | "AUTH_REQUIRED"
@@ -166,29 +163,24 @@ class HistoryContextV1 {
   truncated bool?
   cursor (string | null)?
   payload (map<string, OpaqueJson> | null)?
-  @@dynamic
 }
 
 class InternalA2aNextOutput {
   chunks ConversationChunk[]
   completion (InternalA2aCompletion | null)?
   historyContext (HistoryContextV1 | null)?
-  @@dynamic
 }
 
 class InternalA2aTarget {
   agent_package string
-  @@dynamic
 }
 
 class InternalA2aOpenInput {
   target InternalA2aTarget
-  @@dynamic
 }
 
 class InternalA2aSendInput {
   parts ConversationPart[]
-  @@dynamic
 }
 
 /// Tool card for system/internal_a2a: metadata for polymorphic Open selection.
@@ -248,224 +240,227 @@ class SystemInternalA2aSessionPlan {
 /// Entry step executor: stable prefix, transcript, task body, compact contract, and phase policy.
 function CleeseSendToChapman__entry(
   first_line: string,
-  session_context: SessionContext
+  session_context: SessionContext?,
+  conversation_transcript: string?,
+  tool_schema_prelude: string?
 ) -> ArchivePageReadStep | ArchiveSearchReadStep | ReadOnlyFinishStep | SystemInternalA2aOpenStep {
 
-  client DefaultClient
-  prompt #"Archive refs: `@N` names a visible tool-result handle, not its content. Read archive content with SearchRead or PageRead before relying on it; `@N:L` / `@N:L1-L2` address lines inside an archive.
-History refs: `#N` numbers lines in Session history.
+  client: DefaultClient()
+  prompt: `Archive refs: \`@N\` names a visible tool-result handle, not its content. Read archive content with SearchRead or PageRead before relying on it; \`@N:L\` / \`@N:L1-L2\` address lines inside an archive.
+History refs: \`#N\` numbers lines in Session history.
 
-{% if ctx.tags['tool_schema_prelude'] %}
+${if let _prelude: string = tool_schema_prelude { `
 Tool and operation types:
-{{ ctx.tags['tool_schema_prelude'] }}
+${_prelude}
 
-{% endif %}
-{% if ctx.tags['conversation_transcript'] %}
+` } else { "" }}
+${if let _transcript: string = conversation_transcript { `
 Session history:
-{{ ctx.tags['conversation_transcript'] }}
-{% endif %}
-{% if session_context.last_receipt %}
+${_transcript}
+` } else { "" }}
+${if let _sc: SessionContext = session_context { `${if let _receipt: ArchiveReceipt = _sc.last_receipt { `
 Completed tool result:
-{{ session_context.last_receipt.archive_ref }} · {{ session_context.last_receipt.tool_name }}:{{ session_context.last_receipt.action_identity }} · {{ session_context.last_receipt.line_count }}L · {{ session_context.last_receipt.size_display }} · {{ session_context.last_receipt.completion }}
+${_receipt.archive_ref} · ${_receipt.tool_name}:${_receipt.action_identity} · ${_receipt.line_count}L · ${_receipt.size_display} · ${_receipt.completion}
 Result body is archived and is not visible yet.
-{% if session_context.last_receipt.search_hints %}Search hints: {{ session_context.last_receipt.search_hints | join(', ') }}
-{% endif %}Next: SearchRead using this archive ref with a concrete filter, PageRead using this archive ref with a small limit, or finish. Do not repeat the completed Send.
-{% endif %}
-{% if session_context.archives %}Recent archives:
-{% for archive in session_context.archives %}{{ archive.archive_ref }} · {{ archive.header }}
-{% endfor %}{% endif %}
+${if let _hints: string[] = _receipt.search_hints { if (_hints.length() > 0) { `Search hints: ${_hints.join(", ")}
+` } else { "" } } else { "" }}Next: SearchRead using this archive ref with a concrete filter, PageRead using this archive ref with a small limit, or finish. Do not repeat the completed Send.
+` } else { "" }}${if let _archives: ArchiveLedgerEntry[] = _sc.archives { if (_archives.length() > 0) { `Recent archives:
+${for (let _archive in _archives)}${_archive.archive_ref} · ${_archive.header}
+${endfor}` } else { "" } } else { "" }}` } else { "" }}
 Current step instructions:
 
 Argue in the style of a Monty Python sketch.
 
-For Open: set initial_input.target to { agent_package: "argument-chapman" }.
+    For Open: set initial_input.target to { agent_package: "argument-chapman" }.
 
-Cleese line — this is the only text you may send to Chapman on Send (copy it exactly; do not invent substitute sketch lines or alternate wording):
-{{ first_line }}
+    Cleese line — this is the only text you may send to Chapman on Send (copy it exactly; do not invent substitute sketch lines or alternate wording):
+    ${first_line}
 
-On Send, the message body must be exactly the Cleese line above, character for character. Do not improvise dialogue.
+    On Send, the message body must be exactly the Cleese line above, character for character. Do not improvise dialogue.
 
-One round trip only: send Cleese’s line once; when Chapman’s reply appears in session history (or after paging the delegated archive if needed), Finish — do not Send again to Chapman in the same planner turn.
+    One round trip only: send Cleese’s line once; when Chapman’s reply appears in session history (or after paging the delegated archive if needed), Finish — do not Send again to Chapman in the same planner turn.
 
-Current FSM state from the host:
-- status: {{ session_context.status }}
-- session_open: {{ session_context.session_open }}
-- last_step_op: {{ session_context.last_step_op }}
-- last_step_status: {{ session_context.last_step_status }}
-- last_archive_ref: {{ session_context.last_archive_ref }}
-- last_output_header: {{ session_context.last_output_header }}
-- last_completion: {{ session_context.last_completion }}
+    ${if let sc: SessionContext = session_context { `Current FSM state from the host:
+    - status: ${sc.status}
+    - session_open: ${sc.session_open}
+    - last_step_op: ${sc.last_step_op ?? "none"}
+    - last_step_status: ${sc.last_step_status ?? "none"}
+    - last_archive_ref: ${sc.last_archive_ref ?? "none"}
+    - last_output_header: ${sc.last_output_header ?? "none"}
+    - last_completion: ${sc.last_completion ?? "none"}` } else { "" }}
 
-Deterministic overrides:
-- If status == "just_opened" and last_step_op == "open":
-  emit Send. input/message body must be exactly "{{ first_line }}".
-  Never emit Finish in this state.
-- If status == "done" and last_step_op == "send":
-  emit Finish. The delegated reply has already been returned by Send chunks.
-  Do not Send again.
-- If status == "done" and last_step_op == "read":
-  emit Finish.
-- If last_completion == "INTERRUPTED":
-  emit Abort if Abort is legal.
+    Deterministic overrides:
+    - If status == "just_opened" and last_step_op == "open":
+      emit Send. input/message body must be exactly "${first_line}".
+      Never emit Finish in this state.
+    - If status == "done" and last_step_op == "send":
+      emit Finish. The delegated reply has already been returned by Send chunks.
+      Do not Send again.
+    - If status == "done" and last_step_op == "read":
+      emit Finish.
+    - If last_completion == "INTERRUPTED":
+      emit Abort if Abort is legal.
 
-Return exactly one JSON object of type `ArchivePageReadStep | ArchiveSearchReadStep | ReadOnlyFinishStep | SystemInternalA2aOpenStep`.
+Return exactly one JSON object of type \`ArchivePageReadStep | ArchiveSearchReadStep | ReadOnlyFinishStep | SystemInternalA2aOpenStep\`.
 
-Use `op` as the discriminator: "Open" | "PageRead" | "ReadOnlyFinish" | "SearchRead".
+Use \`op\` as the discriminator: "Open" | "PageRead" | "ReadOnlyFinish" | "SearchRead".
 Do not add text before or after the JSON object.
 
 Phase policy:
-- Derived state rule: this entry return union excludes `Send`, `Finish`, and `Abort`.
-"#
+- Derived state rule: this entry return union excludes \`Send\`, \`Finish\`, and \`Abort\`.
+`
 
 }
 
 /// Active step executor: stable prefix, transcript, task body, compact contract, and phase policy.
 function CleeseSendToChapman__active__system_internal_a2a(
   first_line: string,
-  session_context: SessionContext
+  session_context: SessionContext?,
+  conversation_transcript: string?,
+  tool_schema_prelude: string?
 ) -> SystemInternalA2aSendStep | SystemInternalA2aSearchReadStep | SystemInternalA2aPageReadStep | SystemInternalA2aFinishStep | SystemInternalA2aAbortStep {
 
-  client DefaultClient
-  prompt #"Archive refs: `@N` names a visible tool-result handle, not its content. Read archive content with SearchRead or PageRead before relying on it; `@N:L` / `@N:L1-L2` address lines inside an archive.
-History refs: `#N` numbers lines in Session history.
+  client: DefaultClient()
+  prompt: `Archive refs: \`@N\` names a visible tool-result handle, not its content. Read archive content with SearchRead or PageRead before relying on it; \`@N:L\` / \`@N:L1-L2\` address lines inside an archive.
+History refs: \`#N\` numbers lines in Session history.
 
-{% if ctx.tags['tool_schema_prelude'] %}
+${if let _prelude: string = tool_schema_prelude { `
 Tool and operation types:
-{{ ctx.tags['tool_schema_prelude'] }}
+${_prelude}
 
-{% endif %}
-{% if ctx.tags['conversation_transcript'] %}
+` } else { "" }}
+${if let _transcript: string = conversation_transcript { `
 Session history:
-{{ ctx.tags['conversation_transcript'] }}
-{% endif %}
-{% if session_context.last_receipt %}
+${_transcript}
+` } else { "" }}
+${if let _sc: SessionContext = session_context { `${if let _receipt: ArchiveReceipt = _sc.last_receipt { `
 Completed tool result:
-{{ session_context.last_receipt.archive_ref }} · {{ session_context.last_receipt.tool_name }}:{{ session_context.last_receipt.action_identity }} · {{ session_context.last_receipt.line_count }}L · {{ session_context.last_receipt.size_display }} · {{ session_context.last_receipt.completion }}
+${_receipt.archive_ref} · ${_receipt.tool_name}:${_receipt.action_identity} · ${_receipt.line_count}L · ${_receipt.size_display} · ${_receipt.completion}
 Result body is archived and is not visible yet.
-{% if session_context.last_receipt.search_hints %}Search hints: {{ session_context.last_receipt.search_hints | join(', ') }}
-{% endif %}Next: SearchRead using this archive ref with a concrete filter, PageRead using this archive ref with a small limit, or finish. Do not repeat the completed Send.
-{% endif %}
-{% if session_context.archives %}Recent archives:
-{% for archive in session_context.archives %}{{ archive.archive_ref }} · {{ archive.header }}
-{% endfor %}{% endif %}
+${if let _hints: string[] = _receipt.search_hints { if (_hints.length() > 0) { `Search hints: ${_hints.join(", ")}
+` } else { "" } } else { "" }}Next: SearchRead using this archive ref with a concrete filter, PageRead using this archive ref with a small limit, or finish. Do not repeat the completed Send.
+` } else { "" }}${if let _archives: ArchiveLedgerEntry[] = _sc.archives { if (_archives.length() > 0) { `Recent archives:
+${for (let _archive in _archives)}${_archive.archive_ref} · ${_archive.header}
+${endfor}` } else { "" } } else { "" }}` } else { "" }}
 Current step instructions:
 
 Argue in the style of a Monty Python sketch.
 
-For Open: set initial_input.target to { agent_package: "argument-chapman" }.
+    For Open: set initial_input.target to { agent_package: "argument-chapman" }.
 
-Cleese line — this is the only text you may send to Chapman on Send (copy it exactly; do not invent substitute sketch lines or alternate wording):
-{{ first_line }}
+    Cleese line — this is the only text you may send to Chapman on Send (copy it exactly; do not invent substitute sketch lines or alternate wording):
+    ${first_line}
 
-On Send, the message body must be exactly the Cleese line above, character for character. Do not improvise dialogue.
+    On Send, the message body must be exactly the Cleese line above, character for character. Do not improvise dialogue.
 
-One round trip only: send Cleese’s line once; when Chapman’s reply appears in session history (or after paging the delegated archive if needed), Finish — do not Send again to Chapman in the same planner turn.
+    One round trip only: send Cleese’s line once; when Chapman’s reply appears in session history (or after paging the delegated archive if needed), Finish — do not Send again to Chapman in the same planner turn.
 
-Current FSM state from the host:
-- status: {{ session_context.status }}
-- session_open: {{ session_context.session_open }}
-- last_step_op: {{ session_context.last_step_op }}
-- last_step_status: {{ session_context.last_step_status }}
-- last_archive_ref: {{ session_context.last_archive_ref }}
-- last_output_header: {{ session_context.last_output_header }}
-- last_completion: {{ session_context.last_completion }}
+    ${if let sc: SessionContext = session_context { `Current FSM state from the host:
+    - status: ${sc.status}
+    - session_open: ${sc.session_open}
+    - last_step_op: ${sc.last_step_op ?? "none"}
+    - last_step_status: ${sc.last_step_status ?? "none"}
+    - last_archive_ref: ${sc.last_archive_ref ?? "none"}
+    - last_output_header: ${sc.last_output_header ?? "none"}
+    - last_completion: ${sc.last_completion ?? "none"}` } else { "" }}
 
-Deterministic overrides:
-- If status == "just_opened" and last_step_op == "open":
-  emit Send. input/message body must be exactly "{{ first_line }}".
-  Never emit Finish in this state.
-- If status == "done" and last_step_op == "send":
-  emit Finish. The delegated reply has already been returned by Send chunks.
-  Do not Send again.
-- If status == "done" and last_step_op == "read":
-  emit Finish.
-- If last_completion == "INTERRUPTED":
-  emit Abort if Abort is legal.
+    Deterministic overrides:
+    - If status == "just_opened" and last_step_op == "open":
+      emit Send. input/message body must be exactly "${first_line}".
+      Never emit Finish in this state.
+    - If status == "done" and last_step_op == "send":
+      emit Finish. The delegated reply has already been returned by Send chunks.
+      Do not Send again.
+    - If status == "done" and last_step_op == "read":
+      emit Finish.
+    - If last_completion == "INTERRUPTED":
+      emit Abort if Abort is legal.
 
-Return exactly one JSON object of type `SystemInternalA2aAbortStep | SystemInternalA2aFinishStep | SystemInternalA2aPageReadStep | SystemInternalA2aSearchReadStep | SystemInternalA2aSendStep`.
+Return exactly one JSON object of type \`SystemInternalA2aAbortStep | SystemInternalA2aFinishStep | SystemInternalA2aPageReadStep | SystemInternalA2aSearchReadStep | SystemInternalA2aSendStep\`.
 
-Use `op` as the discriminator: "Abort" | "Finish" | "PageRead" | "SearchRead" | "Send".
+Use \`op\` as the discriminator: "Abort" | "Finish" | "PageRead" | "SearchRead" | "Send".
 Do not add text before or after the JSON object.
 
 Phase policy:
-- Derived state rule: this active return union has no `Open` variant.
+- Derived state rule: this active return union has no \`Open\` variant.
 - After Send completes with status done, the next hop is a consume phase.
-"#
+`
 
 }
 
 /// Result-consumption executor: archive reads or terminal synthesis after Send.
 function CleeseSendToChapman__consume__system_internal_a2a(
   first_line: string,
-  session_context: SessionContext
+  session_context: SessionContext?,
+  conversation_transcript: string?,
+  tool_schema_prelude: string?
 ) -> ReadOnlyFinishStep | SystemInternalA2aAbortStep | SystemInternalA2aFinishStep | SystemInternalA2aPageReadStep | SystemInternalA2aSearchReadStep {
 
-  client DefaultClient
-  prompt #"Archive refs: `@N` names a visible tool-result handle, not its content. Read archive content with SearchRead or PageRead before relying on it; `@N:L` / `@N:L1-L2` address lines inside an archive.
-History refs: `#N` numbers lines in Session history.
+  client: DefaultClient()
+  prompt: `Archive refs: \`@N\` names a visible tool-result handle, not its content. Read archive content with SearchRead or PageRead before relying on it; \`@N:L\` / \`@N:L1-L2\` address lines inside an archive.
+History refs: \`#N\` numbers lines in Session history.
 
-{% if ctx.tags['tool_schema_prelude'] %}
+${if let _prelude: string = tool_schema_prelude { `
 Tool and operation types:
-{{ ctx.tags['tool_schema_prelude'] }}
+${_prelude}
 
-{% endif %}
-{% if ctx.tags['conversation_transcript'] %}
+` } else { "" }}
+${if let _transcript: string = conversation_transcript { `
 Session history:
-{{ ctx.tags['conversation_transcript'] }}
-{% endif %}
-{% if session_context.last_receipt %}
+${_transcript}
+` } else { "" }}
+${if let _sc: SessionContext = session_context { `${if let _receipt: ArchiveReceipt = _sc.last_receipt { `
 Completed tool result:
-{{ session_context.last_receipt.archive_ref }} · {{ session_context.last_receipt.tool_name }}:{{ session_context.last_receipt.action_identity }} · {{ session_context.last_receipt.line_count }}L · {{ session_context.last_receipt.size_display }} · {{ session_context.last_receipt.completion }}
+${_receipt.archive_ref} · ${_receipt.tool_name}:${_receipt.action_identity} · ${_receipt.line_count}L · ${_receipt.size_display} · ${_receipt.completion}
 Result body is archived and is not visible yet.
-{% if session_context.last_receipt.search_hints %}Search hints: {{ session_context.last_receipt.search_hints | join(', ') }}
-{% endif %}Next: SearchRead using this archive ref with a concrete filter, PageRead using this archive ref with a small limit, or finish. Do not repeat the completed Send.
-{% endif %}
-{% if session_context.archives %}Recent archives:
-{% for archive in session_context.archives %}{{ archive.archive_ref }} · {{ archive.header }}
-{% endfor %}{% endif %}
+${if let _hints: string[] = _receipt.search_hints { if (_hints.length() > 0) { `Search hints: ${_hints.join(", ")}
+` } else { "" } } else { "" }}Next: SearchRead using this archive ref with a concrete filter, PageRead using this archive ref with a small limit, or finish. Do not repeat the completed Send.
+` } else { "" }}${if let _archives: ArchiveLedgerEntry[] = _sc.archives { if (_archives.length() > 0) { `Recent archives:
+${for (let _archive in _archives)}${_archive.archive_ref} · ${_archive.header}
+${endfor}` } else { "" } } else { "" }}` } else { "" }}
 Current step instructions:
 
 Argue in the style of a Monty Python sketch.
 
-For Open: set initial_input.target to { agent_package: "argument-chapman" }.
+    For Open: set initial_input.target to { agent_package: "argument-chapman" }.
 
-Cleese line — this is the only text you may send to Chapman on Send (copy it exactly; do not invent substitute sketch lines or alternate wording):
-{{ first_line }}
+    Cleese line — this is the only text you may send to Chapman on Send (copy it exactly; do not invent substitute sketch lines or alternate wording):
+    ${first_line}
 
-On Send, the message body must be exactly the Cleese line above, character for character. Do not improvise dialogue.
+    On Send, the message body must be exactly the Cleese line above, character for character. Do not improvise dialogue.
 
-One round trip only: send Cleese’s line once; when Chapman’s reply appears in session history (or after paging the delegated archive if needed), Finish — do not Send again to Chapman in the same planner turn.
+    One round trip only: send Cleese’s line once; when Chapman’s reply appears in session history (or after paging the delegated archive if needed), Finish — do not Send again to Chapman in the same planner turn.
 
-Current FSM state from the host:
-- status: {{ session_context.status }}
-- session_open: {{ session_context.session_open }}
-- last_step_op: {{ session_context.last_step_op }}
-- last_step_status: {{ session_context.last_step_status }}
-- last_archive_ref: {{ session_context.last_archive_ref }}
-- last_output_header: {{ session_context.last_output_header }}
-- last_completion: {{ session_context.last_completion }}
+    ${if let sc: SessionContext = session_context { `Current FSM state from the host:
+    - status: ${sc.status}
+    - session_open: ${sc.session_open}
+    - last_step_op: ${sc.last_step_op ?? "none"}
+    - last_step_status: ${sc.last_step_status ?? "none"}
+    - last_archive_ref: ${sc.last_archive_ref ?? "none"}
+    - last_output_header: ${sc.last_output_header ?? "none"}
+    - last_completion: ${sc.last_completion ?? "none"}` } else { "" }}
 
-Deterministic overrides:
-- If status == "just_opened" and last_step_op == "open":
-  emit Send. input/message body must be exactly "{{ first_line }}".
-  Never emit Finish in this state.
-- If status == "done" and last_step_op == "send":
-  emit Finish. The delegated reply has already been returned by Send chunks.
-  Do not Send again.
-- If status == "done" and last_step_op == "read":
-  emit Finish.
-- If last_completion == "INTERRUPTED":
-  emit Abort if Abort is legal.
+    Deterministic overrides:
+    - If status == "just_opened" and last_step_op == "open":
+      emit Send. input/message body must be exactly "${first_line}".
+      Never emit Finish in this state.
+    - If status == "done" and last_step_op == "send":
+      emit Finish. The delegated reply has already been returned by Send chunks.
+      Do not Send again.
+    - If status == "done" and last_step_op == "read":
+      emit Finish.
+    - If last_completion == "INTERRUPTED":
+      emit Abort if Abort is legal.
 
-Return exactly one JSON object of type `ReadOnlyFinishStep | SystemInternalA2aAbortStep | SystemInternalA2aFinishStep | SystemInternalA2aPageReadStep | SystemInternalA2aSearchReadStep`.
+Return exactly one JSON object of type \`ReadOnlyFinishStep | SystemInternalA2aAbortStep | SystemInternalA2aFinishStep | SystemInternalA2aPageReadStep | SystemInternalA2aSearchReadStep\`.
 
-Use `op` as the discriminator: "Abort" | "Finish" | "PageRead" | "ReadOnlyFinish" | "SearchRead".
+Use \`op\` as the discriminator: "Abort" | "Finish" | "PageRead" | "ReadOnlyFinish" | "SearchRead".
 Do not add text before or after the JSON object.
 
 Phase policy:
-- Derived state rule: this is a result-consumption phase and excludes `Send` and `Open`.
+- Derived state rule: this is a result-consumption phase and excludes \`Send\` and \`Open\`.
 - Use PageRead or SearchRead with the completed archive receipt when result lines are needed.
 - Otherwise emit a terminal response to explicitly consume the receipt.
-"#
+`
 
 }

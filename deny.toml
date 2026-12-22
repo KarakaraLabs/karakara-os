@@ -54,10 +54,9 @@ expression = "Apache-2.0"
 license-files = []
 
 [sources]
-# BAML from git: v1 (BoundaryML) for the runtime, the v0 fork for the builder until it is ported.
+# BAML v1 from git (upstream publishes no crates).
 allow-git = [
     "https://github.com/BoundaryML/baml",
-    "https://github.com/ryan-s-roberts/baml",
 ]
 
 [advisories]

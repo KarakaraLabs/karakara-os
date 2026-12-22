@@ -188,13 +188,6 @@ jobs:
       - name: Checkout source code
         uses: actions/checkout@v7
 
-      - name: Free disk space
-        # The test binaries link two BAML versions until the v0 fork is removed (#150) and do not
-        # fit next to the SDKs preinstalled on the runner.
-        run: |
-          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
-          df -h /
-
       - name: Update APT package repositories (with retries)
         # Mitigates transient mirror synchronization races on archive.ubuntu.com
         run: bash scripts/ci/apt-update-retry.sh
@@ -264,21 +257,12 @@ jobs:
             --features "${{ env.CI_FEATURES_UNTRUSTED }}"
         env:
           RUSTUP_TOOLCHAIN: stable
-          # Keeps the binaries small enough for the disk. Panics still report file and line.
-          CARGO_PROFILE_DEV_DEBUG: "0"
-          CARGO_PROFILE_TEST_DEBUG: "0"
-          CARGO_PROFILE_DEV_STRIP: "symbols"
-          CARGO_PROFILE_TEST_STRIP: "symbols"
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C link-arg=-fuse-ld=mold -C split-debuginfo=unpacked"
           OTEL_SDK_DISABLED: "true"
           OTEL_TRACES_EXPORTER: "none"
           OTEL_METRICS_EXPORTER: "none"
           OTEL_LOGS_EXPORTER: "none"
           OTEL_EXPORTER_OTLP_ENDPOINT: ""
-
-      - name: Log disk usage
-        if: always()
-        run: df -h /
 
       - name: Publish JUnit test results report
         id: junit

@@ -88,7 +88,6 @@ impl BamlType for OpaqueJson {
                 description: Some("Serialized JSON payload."),
                 skip: false,
             }],
-            dynamic: false,
         })
     }
 }

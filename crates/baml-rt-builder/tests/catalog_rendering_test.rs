@@ -200,8 +200,8 @@ async fn generated_prompts_share_stable_prefix_before_history() {
     });
     let active_body = function_body(&generated, active_idx);
 
-    let entry_prompt_start = entry_body.find("prompt #\"").expect("entry prompt body");
-    let active_prompt_start = active_body.find("prompt #\"").expect("active prompt body");
+    let entry_prompt_start = entry_body.find("prompt: `").expect("entry prompt body");
+    let active_prompt_start = active_body.find("prompt: `").expect("active prompt body");
     let entry_prefix_end = entry_body
         .find("Session history:")
         .expect("entry history marker");
@@ -223,16 +223,16 @@ async fn phase_function_prompts_place_contract_after_history_and_task_body() {
     let entry_body = entry_function_body(&generated);
 
     let prelude_pos = entry_body
-        .find("{% if ctx.tags['tool_schema_prelude'] %}")
-        .expect("entry prompt must inject catalog via tool_schema_prelude tag");
+        .find("= tool_schema_prelude {")
+        .expect("entry prompt must inject catalog via tool_schema_prelude parameter");
     let history_pos = entry_body
         .find("Session history:")
         .expect("entry prompt must include history");
     let task_pos = entry_body
-        .find("The user said: { user_message }")
+        .find("The user said: ${user_message}")
         .expect("entry prompt must include the stripped task body");
     let contract_pos = entry_body
-        .find("Return exactly one JSON object of type `ArchivePageReadStep | ArchiveSearchReadStep | ReadOnlyFinishStep | SupportCalculateSendStep`.")
+        .find(r"Return exactly one JSON object of type \`ArchivePageReadStep | ArchiveSearchReadStep | ReadOnlyFinishStep | SupportCalculateSendStep\`.")
         .expect("entry prompt must bind the compact contract after history");
 
     assert!(
@@ -272,7 +272,7 @@ async fn phase_function_prompts_omit_per_hop_output_format() {
     });
     let active_body = function_body(&generated, active_idx);
 
-    let direct_output_format_count = active_body.matches("{{ ctx.output_format }}").count();
+    let direct_output_format_count = active_body.matches("${ctx.output_format()}").count();
     assert_eq!(
         direct_output_format_count, 0,
         "tool-session phase prompts must not render per-hop ctx.output_format: {active_body}"
@@ -285,7 +285,7 @@ async fn phase_function_prompts_omit_per_hop_output_format() {
     );
     assert!(
         active_body.contains(
-            "Return exactly one JSON object of type `SupportCalculateAbortStep | SupportCalculateFinishStep | SupportCalculatePageReadStep | SupportCalculateSearchReadStep | SupportCalculateSendStep`."
+            r"Return exactly one JSON object of type \`SupportCalculateAbortStep | SupportCalculateFinishStep | SupportCalculatePageReadStep | SupportCalculateSearchReadStep | SupportCalculateSendStep\`."
         ),
         "active prompt must use the compact type-reference contract: {active_body}"
     );
@@ -297,16 +297,16 @@ async fn authored_non_fsm_function_gets_canonical_prefix_after_rewrite() {
     let authored = read_authored_prompt(root.path(), "plain_agent_prompt.baml");
 
     assert!(
-        authored.contains("Archive refs: `@N`"),
+        authored.contains(r"Archive refs: \`@N\`"),
         "authored prompt must open with the canonical archive prefix after the rewriter runs:\n{authored}"
     );
     assert!(
-        authored.contains("{% if ctx.tags['tool_schema_prelude'] %}"),
-        "authored prompt must include the catalog if-block:\n{authored}"
+        authored.contains("= tool_schema_prelude {"),
+        "authored prompt must include the catalog if-let block:\n{authored}"
     );
     assert!(
-        authored.contains("{% if ctx.tags['conversation_transcript'] %}"),
-        "authored prompt must include the canonical transcript if-block:\n{authored}"
+        authored.contains("= conversation_transcript {"),
+        "authored prompt must include the canonical transcript if-let block:\n{authored}"
     );
     assert!(
         authored.contains("You are a helpful agent."),
@@ -314,10 +314,10 @@ async fn authored_non_fsm_function_gets_canonical_prefix_after_rewrite() {
     );
 
     let prefix_pos = authored
-        .find("Archive refs: `@N`")
+        .find(r"Archive refs: \`@N\`")
         .expect("canonical prefix");
     let history_pos = authored
-        .find("{% if ctx.tags['conversation_transcript'] %}")
+        .find("= conversation_transcript {")
         .expect("history block");
     let author_pos = authored
         .find("You are a helpful agent.")
@@ -333,17 +333,17 @@ async fn authored_non_fsm_function_has_one_canonical_output_format() {
     let root = build_no_tools_agent().await;
     let authored = read_authored_prompt(root.path(), "plain_agent_prompt.baml");
 
-    let count = authored.matches("{{ ctx.output_format }}").count();
+    let count = authored.matches("${ctx.output_format()}").count();
     assert_eq!(
         count, 1,
         "exactly one canonical output_format binding must remain in the authored prompt:\n{authored}"
     );
 
     let of_pos = authored
-        .find("{{ ctx.output_format }}")
+        .find("${ctx.output_format()}")
         .expect("output_format binding");
     let transcript_pos = authored
-        .find("{% if ctx.tags['conversation_transcript'] %}")
+        .find("= conversation_transcript {")
         .expect("transcript block");
     let author_pos = authored
         .find("You are a helpful agent.")
@@ -357,20 +357,17 @@ async fn authored_non_fsm_function_has_one_canonical_output_format() {
 #[tokio::test]
 #[cfg(feature = "dev-tools")]
 async fn session_plan_parent_function_is_not_rewritten() {
-    // Session-plan parents must keep their original `prompt #"..."#` body because their text
+    // Session-plan parents must keep their original `prompt: \`...\`` body because their text
     // is inlined into the generated `__entry` / `__active__*` phase executors which already
     // prepend the canonical prefix. Re-prefixing the parent would duplicate the catalog block.
     let root = build_calculator_agent().await;
     let authored = read_authored_prompt(root.path(), "calc_agent_prompt.baml");
 
-    // The bootstrap template places exactly one `{{ ctx.output_format }}` reference inside the
-    // parent function. The rewriter must NOT have moved it to the canonical bottom (which would
-    // duplicate it) and must NOT have inserted the canonical archive prefix into the parent.
     assert!(
-        !authored.contains("{% if ctx.tags['tool_schema_prelude'] %}"),
-        "session-plan parent must not have the catalog if-block injected (it is inlined into __entry which already prepends the prefix):\n{authored}"
+        !authored.contains("= tool_schema_prelude {"),
+        "session-plan parent must not have the catalog if-let block injected (it is inlined into __entry which already prepends the prefix):\n{authored}"
     );
-    let archive_count = authored.matches("Archive: a `tool: @N`").count();
+    let archive_count = authored.matches(r#"Archive: a \`tool: @N\`"#).count();
     assert_eq!(
         archive_count, 0,
         "session-plan parent must not have the canonical archive prefix injected:\n{authored}"
@@ -409,7 +406,7 @@ async fn entry_prompt_discriminator_includes_send() {
 
     assert!(
         entry_body.contains(
-            r#"Use `op` as the discriminator: "PageRead" | "ReadOnlyFinish" | "SearchRead" | "Send"."#
+            r#"Use \`op\` as the discriminator: "PageRead" | "ReadOnlyFinish" | "SearchRead" | "Send"."#
         ),
         "one-shot entry compact contract must expose only legal Send/read discriminators: {entry_body}"
     );
