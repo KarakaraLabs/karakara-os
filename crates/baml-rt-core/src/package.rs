@@ -10,6 +10,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::{EventSchemaVersion, EventSubscription};
 
+/// Path of the precompiled BAML program inside an Agent Artifact.
+///
+/// Build output, like the rest of `dist/`: it is derived from `baml_src/` by one BAML toolchain, so
+/// it is not part of the Agent's identity.
+pub const BAML_BYTECODE_FILE: &str = "dist/baml_program.bamlc";
+
 fn default_entry_point() -> String {
     "dist/index.js".to_string()
 }

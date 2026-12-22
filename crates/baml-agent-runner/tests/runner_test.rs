@@ -126,6 +126,10 @@ async fn test_slack_smoke_fixture_builds_with_generated_tools() {
         "Expected compiled dist/index.js for slack-smoke-tool fixture"
     );
     assert!(
+        built.join(baml_rt_core::BAML_BYTECODE_FILE).is_file(),
+        "Expected precompiled BAML bytecode in packaged fixture"
+    );
+    assert!(
         built.join("baml_src").join("_baml_runtime.baml").exists(),
         "Expected _baml_runtime.baml in packaged fixture baml_src"
     );

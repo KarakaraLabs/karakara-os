@@ -706,8 +706,9 @@ working directory. It covers:
 - `baml_src/_baml_tool_schema_catalog.txt`;
 - `session_plan_functions.json`.
 
-It does not cover repository version, `dist/**`, source maps, MCP or external
-tool snapshots, or the gzip framing of the artifact. A toolchain upgrade or a
+It does not cover repository version, `dist/**` (compiled JS and the precompiled
+BAML bytecode `dist/baml_program.bamlc`), source maps, MCP or external tool
+snapshots, or the gzip framing of the artifact. A toolchain upgrade or a
 republish therefore keeps the same `AgentId`, while editing a prompt or a tool
 list creates a new one.
 
