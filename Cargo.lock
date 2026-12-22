@@ -97,6 +97,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "aes-gcm-siv"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4c32325128cb24de2a2d14d92da7569dae7073f9e47334521d494747fa94d902"
+dependencies = [
+ "aead 0.6.1",
+ "aes 0.9.4",
+ "cipher 0.5.1",
+ "ctr 0.10.0",
+ "ctutils",
+ "polyval 0.7.3",
+ "zeroize",
+]
+
+[[package]]
 name = "affinitypool"
 version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -124,7 +139,7 @@ dependencies = [
  "bcrypt-pbkdf",
  "bech32",
  "cbc 0.1.2",
- "chacha20poly1305",
+ "chacha20poly1305 0.10.1",
  "cipher 0.4.4",
  "console 0.16.3",
  "cookie-factory",
@@ -165,7 +180,7 @@ checksum = "01d4375964d1501e5f1b32aef2ead573913893ff238448d4e9fdf1522d828656"
 dependencies = [
  "base64 0.22.1",
  "bech32",
- "chacha20poly1305",
+ "chacha20poly1305 0.10.1",
  "cookie-factory",
  "hkdf 0.12.4",
  "hpke",
@@ -374,6 +389,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cab112f0a86d568ea0e627cc1d6be74a1e9cd55214684db5561995f6dad897c6"
 dependencies = [
  "num-traits",
+]
+
+[[package]]
+name = "arbitrary"
+version = "1.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3bc62ac97cc33321f50863d514c3bc38a453947a8f9e781137e47c7401020aed"
+dependencies = [
+ "derive_arbitrary",
 ]
 
 [[package]]
@@ -1552,6 +1576,7 @@ dependencies = [
  "async-trait",
  "baml-rt",
  "baml-rt-core",
+ "baml-rt-llm-config",
  "serde_json",
  "test-support",
  "tokio",
@@ -1585,10 +1610,7 @@ dependencies = [
  "async-trait",
  "baml-rt-core",
  "baml-rt-tools",
- "baml-runtime",
- "baml-types",
  "fnox-core",
- "internal-llm-client",
  "reqwest 0.12.26",
  "serde",
  "serde_json",
@@ -1692,18 +1714,28 @@ dependencies = [
  "baml-rt-observability",
  "baml-rt-provenance",
  "baml-rt-tools",
- "baml-runtime",
- "baml-types",
+ "baml_base",
+ "baml_compiler2_emit",
+ "baml_compiler2_hir",
+ "baml_compiler_diagnostics",
+ "baml_db",
+ "bex_engine",
+ "bex_heap",
+ "bex_project",
  "dashmap 6.1.0",
  "futures-util",
  "insta",
- "internal-baml-core",
- "internal-llm-client",
  "proptest",
  "quickjs_runtime",
  "regex",
+ "salsa",
+ "salsa-macro-rules",
+ "salsa-macros",
  "serde",
  "serde_json",
+ "sys_native",
+ "sys_ops",
+ "sys_types",
  "test-support",
  "thiserror 2.0.18",
  "tokio",
@@ -2292,6 +2324,398 @@ dependencies = [
 ]
 
 [[package]]
+name = "baml_artifact"
+version = "0.0.0-beta"
+source = "git+https://github.com/BoundaryML/baml?rev=abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c#abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c"
+dependencies = [
+ "baml_version",
+ "base64 0.22.1",
+ "borsh",
+ "log",
+ "lz4_flex 0.13.2",
+ "sha2 0.10.9",
+ "thiserror 2.0.18",
+]
+
+[[package]]
+name = "baml_base"
+version = "0.0.0-beta"
+source = "git+https://github.com/BoundaryML/baml?rev=abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c#abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c"
+dependencies = [
+ "baml_project_root",
+ "borsh",
+ "num-bigint 0.4.6",
+ "salsa",
+ "smol_str",
+ "text-size",
+]
+
+[[package]]
+name = "baml_bcu"
+version = "0.0.0-beta"
+source = "git+https://github.com/BoundaryML/baml?rev=abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c#abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c"
+dependencies = [
+ "baml_artifact",
+ "baml_base",
+ "baml_type",
+ "baml_version",
+ "borsh",
+ "indexmap 2.13.0",
+ "num-bigint 0.4.6",
+ "sha2 0.10.9",
+ "thiserror 2.0.18",
+]
+
+[[package]]
+name = "baml_builtins2"
+version = "0.0.0-beta"
+source = "git+https://github.com/BoundaryML/baml?rev=abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c#abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c"
+dependencies = [
+ "baml_base",
+ "baml_type",
+ "serde",
+ "yaml_serde",
+]
+
+[[package]]
+name = "baml_builtins2_codegen"
+version = "0.0.0-beta"
+source = "git+https://github.com/BoundaryML/baml?rev=abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c#abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c"
+dependencies = [
+ "baml_base",
+ "baml_builtins2",
+ "baml_compiler2_ast",
+ "baml_compiler_diagnostics",
+ "baml_parser",
+ "prettyplease",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.117",
+]
+
+[[package]]
+name = "baml_compiler2_ast"
+version = "0.1.0"
+source = "git+https://github.com/BoundaryML/baml?rev=abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c#abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c"
+dependencies = [
+ "baml_base",
+ "baml_compiler_diagnostics",
+ "baml_syntax",
+ "baml_type",
+ "borsh",
+ "la-arena",
+ "num-bigint 0.4.6",
+ "smol_str",
+ "text-size",
+]
+
+[[package]]
+name = "baml_compiler2_emit"
+version = "0.0.0-beta"
+source = "git+https://github.com/BoundaryML/baml?rev=abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c#abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c"
+dependencies = [
+ "baml_artifact",
+ "baml_base",
+ "baml_bcu",
+ "baml_builtins2",
+ "baml_compiler2_ast",
+ "baml_compiler2_hir",
+ "baml_compiler2_hir_ty",
+ "baml_compiler2_mir",
+ "baml_linker_types",
+ "baml_mir_linker",
+ "baml_type",
+ "baml_type_runtime",
+ "bex_vm_types",
+ "borsh",
+ "indexmap 2.13.0",
+ "log",
+ "rayon",
+ "rustc-hash 2.1.1",
+ "salsa",
+ "text-size",
+]
+
+[[package]]
+name = "baml_compiler2_hir"
+version = "0.1.0"
+source = "git+https://github.com/BoundaryML/baml?rev=abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c#abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c"
+dependencies = [
+ "baml_base",
+ "baml_compiler2_ast",
+ "baml_compiler_diagnostics",
+ "baml_parser",
+ "baml_type",
+ "indexmap 2.13.0",
+ "la-arena",
+ "rustc-hash 2.1.1",
+ "salsa",
+ "text-size",
+]
+
+[[package]]
+name = "baml_compiler2_hir_ty"
+version = "0.1.0"
+source = "git+https://github.com/BoundaryML/baml?rev=abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c#abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c"
+dependencies = [
+ "baml_artifact",
+ "baml_base",
+ "baml_bcu",
+ "baml_builtins2",
+ "baml_compiler2_ast",
+ "baml_compiler2_hir",
+ "baml_compiler_diagnostics",
+ "baml_type",
+ "baml_type_runtime",
+ "borsh",
+ "ena",
+ "indexmap 2.13.0",
+ "num-bigint 0.4.6",
+ "nunny",
+ "rustc-hash 2.1.1",
+ "salsa",
+ "sha2 0.10.9",
+ "smol_str",
+ "strsim",
+ "sys_regex",
+ "text-size",
+]
+
+[[package]]
+name = "baml_compiler2_mir"
+version = "0.0.0-beta"
+source = "git+https://github.com/BoundaryML/baml?rev=abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c#abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c"
+dependencies = [
+ "baml_base",
+ "baml_bcu",
+ "baml_builtins2_codegen",
+ "baml_compiler2_ast",
+ "baml_compiler2_hir",
+ "baml_compiler2_hir_ty",
+ "baml_env",
+ "baml_type",
+ "baml_type_runtime",
+ "indexmap 2.13.0",
+ "num-bigint 0.4.6",
+ "rayon",
+ "rustc-hash 2.1.1",
+ "salsa",
+ "smol_str",
+ "subenum",
+ "text-size",
+]
+
+[[package]]
+name = "baml_compiler2_visualization"
+version = "0.0.0-beta"
+source = "git+https://github.com/BoundaryML/baml?rev=abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c#abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c"
+dependencies = [
+ "baml_base",
+ "baml_compiler2_ast",
+ "indexmap 2.13.0",
+ "serde",
+]
+
+[[package]]
+name = "baml_compiler_diagnostics"
+version = "0.0.0-beta"
+source = "git+https://github.com/BoundaryML/baml?rev=abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c#abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c"
+dependencies = [
+ "baml_base",
+ "baml_parser",
+ "baml_syntax",
+ "borsh",
+ "miette",
+ "owo-colors",
+ "text-size",
+]
+
+[[package]]
+name = "baml_db"
+version = "0.0.0-beta"
+source = "git+https://github.com/BoundaryML/baml?rev=abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c#abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c"
+dependencies = [
+ "baml_artifact",
+ "baml_base",
+ "baml_bcu",
+ "baml_builtins2",
+ "baml_compiler2_ast",
+ "baml_compiler2_emit",
+ "baml_compiler2_hir",
+ "baml_compiler2_hir_ty",
+ "baml_compiler2_mir",
+ "baml_compiler_diagnostics",
+ "baml_env",
+ "baml_linker",
+ "baml_linker_types",
+ "baml_mir_linker",
+ "baml_parser",
+ "baml_project_root",
+ "baml_type",
+ "bex_vm_types",
+ "borsh",
+ "hex",
+ "ignore",
+ "indexmap 2.13.0",
+ "rayon",
+ "salsa",
+ "serde",
+ "sha2 0.10.9",
+ "text-size",
+ "thiserror 2.0.18",
+ "toml 0.8.23",
+]
+
+[[package]]
+name = "baml_env"
+version = "0.0.0-beta"
+source = "git+https://github.com/BoundaryML/baml?rev=abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c#abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c"
+dependencies = [
+ "thiserror 2.0.18",
+]
+
+[[package]]
+name = "baml_fmt"
+version = "0.0.0-beta"
+source = "git+https://github.com/BoundaryML/baml?rev=abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c#abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c"
+dependencies = [
+ "baml_base",
+ "baml_db",
+ "baml_parser",
+ "baml_syntax",
+ "bumpalo",
+ "caseless",
+ "nunny",
+ "rustc-hash 2.1.1",
+ "salsa",
+ "text-size",
+ "thiserror 2.0.18",
+ "unicode-normalization",
+ "unicode-width 0.2.2",
+]
+
+[[package]]
+name = "baml_linker"
+version = "0.0.0-beta"
+source = "git+https://github.com/BoundaryML/baml?rev=abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c#abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c"
+dependencies = [
+ "baml_artifact",
+ "baml_base",
+ "baml_linker_types",
+ "baml_type",
+ "bex_vm_types",
+ "indexmap 2.13.0",
+]
+
+[[package]]
+name = "baml_linker_types"
+version = "0.0.0-beta"
+source = "git+https://github.com/BoundaryML/baml?rev=abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c#abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c"
+dependencies = [
+ "baml_base",
+ "baml_type",
+ "bex_vm_types",
+ "borsh",
+]
+
+[[package]]
+name = "baml_mir_linker"
+version = "0.0.0-beta"
+source = "git+https://github.com/BoundaryML/baml?rev=abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c#abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c"
+dependencies = [
+ "baml_artifact",
+ "baml_base",
+ "baml_bcu",
+ "baml_type",
+ "indexmap 2.13.0",
+ "rayon",
+ "rustc-hash 2.1.1",
+ "thiserror 2.0.18",
+]
+
+[[package]]
+name = "baml_parser"
+version = "0.0.0-beta"
+source = "git+https://github.com/BoundaryML/baml?rev=abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c#abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c"
+dependencies = [
+ "baml_base",
+ "baml_syntax",
+ "bitflags 2.11.0",
+ "salsa",
+ "text-size",
+]
+
+[[package]]
+name = "baml_path"
+version = "0.0.0-beta"
+source = "git+https://github.com/BoundaryML/baml?rev=abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c#abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c"
+dependencies = [
+ "thiserror 2.0.18",
+ "vfs",
+]
+
+[[package]]
+name = "baml_project_root"
+version = "0.0.0-beta"
+source = "git+https://github.com/BoundaryML/baml?rev=abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c#abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c"
+
+[[package]]
+name = "baml_syntax"
+version = "0.0.0-beta"
+source = "git+https://github.com/BoundaryML/baml?rev=abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c#abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c"
+dependencies = [
+ "baml_syntax_macros",
+ "logos",
+ "text-size",
+]
+
+[[package]]
+name = "baml_syntax_macros"
+version = "0.0.0-beta"
+source = "git+https://github.com/BoundaryML/baml?rev=abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c#abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.117",
+]
+
+[[package]]
+name = "baml_type"
+version = "0.0.0-beta"
+source = "git+https://github.com/BoundaryML/baml?rev=abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c#abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c"
+dependencies = [
+ "baml_base",
+ "baml_type_macros",
+ "bitflags 2.11.0",
+ "borsh",
+ "rustc-hash 2.1.1",
+]
+
+[[package]]
+name = "baml_type_macros"
+version = "0.0.0-beta"
+source = "git+https://github.com/BoundaryML/baml?rev=abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c#abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.117",
+]
+
+[[package]]
+name = "baml_type_runtime"
+version = "0.0.0-beta"
+source = "git+https://github.com/BoundaryML/baml?rev=abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c#abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c"
+dependencies = [
+ "baml_type",
+ "rustc-hash 2.1.1",
+]
+
+[[package]]
+name = "baml_version"
+version = "0.0.0-beta"
+source = "git+https://github.com/BoundaryML/baml?rev=abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c#abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c"
+
+[[package]]
 name = "base16ct"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2349,10 +2773,331 @@ dependencies = [
 ]
 
 [[package]]
+name = "bcs-sdk"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f5d3470f1595f7d475ef7dabdde18670931277ef7f5d86b9ad7d37633ebcef5f"
+dependencies = [
+ "btel-core",
+ "bytes",
+ "futures",
+ "hex",
+ "httpdate",
+ "reqwest 0.13.2",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 2.0.18",
+ "url",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "bcs_api"
+version = "0.0.0-beta"
+source = "git+https://github.com/BoundaryML/baml?rev=abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c#abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c"
+dependencies = [
+ "baml_env",
+ "bcs-sdk",
+ "dirs 7.0.0",
+ "thiserror 2.0.18",
+]
+
+[[package]]
 name = "bech32"
 version = "0.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32637268377fc7b10a8c6d51de3e7fba1ce5dd371a96e342b34e6078db558e7f"
+
+[[package]]
+name = "beef"
+version = "0.5.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3a8241f3ebb85c056b509d4327ad0358fbbba6ffb340bf388f26350aeda225b1"
+
+[[package]]
+name = "bex_chunkedringbuffer"
+version = "0.0.0-beta"
+source = "git+https://github.com/BoundaryML/baml?rev=abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c#abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c"
+dependencies = [
+ "btel_settings",
+ "loom",
+ "web-time",
+]
+
+[[package]]
+name = "bex_engine"
+version = "0.0.0-beta"
+source = "git+https://github.com/BoundaryML/baml?rev=abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c#abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c"
+dependencies = [
+ "async-trait",
+ "baml_base",
+ "baml_env",
+ "baml_project_root",
+ "baml_type",
+ "baml_type_runtime",
+ "baml_version",
+ "bcs_api",
+ "bex_events",
+ "bex_external_types",
+ "bex_heap",
+ "bex_str",
+ "bex_vm",
+ "bex_vm_types",
+ "btel_bcs",
+ "btel_clock",
+ "btel_file",
+ "btel_processor",
+ "btel_recorder",
+ "btel_settings",
+ "btel_snapshot",
+ "btel_types",
+ "futures",
+ "gloo-timers 0.3.0",
+ "indexmap 2.13.0",
+ "libc",
+ "num-bigint 0.4.6",
+ "os_info",
+ "prost 0.14.3",
+ "rustc-hash 2.1.1",
+ "serde_json",
+ "sys_ops",
+ "sys_types",
+ "thiserror 2.0.18",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "url",
+ "wasm-bindgen-futures",
+ "web-time",
+]
+
+[[package]]
+name = "bex_events"
+version = "0.0.0-beta"
+source = "git+https://github.com/BoundaryML/baml?rev=abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c#abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c"
+dependencies = [
+ "baml_project_root",
+ "base64 0.22.1",
+ "bex_vm_types",
+ "btel_types",
+ "loom",
+ "prost 0.14.3",
+ "prost-build",
+ "protoc-bin-vendored",
+ "serde_json",
+ "sha2 0.10.9",
+ "sys_types",
+ "uuid",
+ "web-time",
+]
+
+[[package]]
+name = "bex_external_types"
+version = "0.0.0-beta"
+source = "git+https://github.com/BoundaryML/baml?rev=abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c#abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c"
+dependencies = [
+ "baml_type",
+ "bex_resource_types",
+ "bex_str",
+ "bex_vm_types",
+ "indexmap 2.13.0",
+ "num-bigint 0.4.6",
+]
+
+[[package]]
+name = "bex_heap"
+version = "0.0.0-beta"
+source = "git+https://github.com/BoundaryML/baml?rev=abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c#abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c"
+dependencies = [
+ "baml_type",
+ "bex_external_types",
+ "bex_str",
+ "bex_vm_types",
+ "btel_types",
+ "indexmap 2.13.0",
+ "num-bigint 0.4.6",
+ "parking_lot",
+ "thiserror 2.0.18",
+ "tokio",
+]
+
+[[package]]
+name = "bex_project"
+version = "0.0.0-beta"
+source = "git+https://github.com/BoundaryML/baml?rev=abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c#abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c"
+dependencies = [
+ "async-trait",
+ "baml_artifact",
+ "baml_base",
+ "baml_compiler2_emit",
+ "baml_compiler2_hir",
+ "baml_compiler2_hir_ty",
+ "baml_compiler2_visualization",
+ "baml_compiler_diagnostics",
+ "baml_db",
+ "baml_fmt",
+ "baml_parser",
+ "baml_path",
+ "baml_syntax",
+ "baml_type",
+ "baml_version",
+ "bex_engine",
+ "bex_external_types",
+ "bex_heap",
+ "bex_vm",
+ "bex_vm_types",
+ "borsh",
+ "btel_settings",
+ "btel_types",
+ "ignore",
+ "indexmap 2.13.0",
+ "log",
+ "paste",
+ "percent-encoding",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sys_ops",
+ "sys_types",
+ "thiserror 2.0.18",
+ "tokio",
+ "tracing",
+ "uuid",
+ "vfs",
+ "wasm-bindgen-futures",
+ "web-time",
+]
+
+[[package]]
+name = "bex_resource_types"
+version = "0.0.0-beta"
+source = "git+https://github.com/BoundaryML/baml?rev=abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c#abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c"
+dependencies = [
+ "once_cell",
+]
+
+[[package]]
+name = "bex_sap"
+version = "0.0.0-beta"
+source = "git+https://github.com/BoundaryML/baml?rev=abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c#abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c"
+dependencies = [
+ "baml_type",
+ "bex_str",
+ "bex_vm_types",
+ "derive_more 2.1.1",
+ "indexmap 2.13.0",
+ "log",
+ "num-bigint 0.4.6",
+ "ouroboros",
+ "regex",
+ "serde",
+ "serde_json",
+ "sys_types",
+ "thiserror 2.0.18",
+ "unicode-normalization",
+]
+
+[[package]]
+name = "bex_str"
+version = "0.1.0"
+source = "git+https://github.com/BoundaryML/baml?rev=abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c#abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c"
+dependencies = [
+ "bytecount",
+ "xxhash-rust",
+]
+
+[[package]]
+name = "bex_vm"
+version = "0.0.0-beta"
+source = "git+https://github.com/BoundaryML/baml?rev=abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c#abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c"
+dependencies = [
+ "aes-gcm-siv",
+ "baml_artifact",
+ "baml_base",
+ "baml_builtins2",
+ "baml_builtins2_codegen",
+ "baml_compiler_diagnostics",
+ "baml_env",
+ "baml_linker_types",
+ "baml_type",
+ "base64 0.22.1",
+ "bex_heap",
+ "bex_sap",
+ "bex_str",
+ "bex_vm_types",
+ "btel_clock",
+ "btel_processor",
+ "btel_records",
+ "btel_settings",
+ "btel_snapshot",
+ "btel_types",
+ "chacha20poly1305 0.11.0",
+ "console 0.16.3",
+ "forked_google_cloud_auth",
+ "getrandom 0.2.17",
+ "hmac 0.12.1",
+ "indexmap 2.13.0",
+ "itoa",
+ "log",
+ "memchr",
+ "num-bigint 0.4.6",
+ "rand_chacha 0.3.1",
+ "rand_core 0.6.4",
+ "rand_xoshiro",
+ "rsa",
+ "rustc-hash 2.1.1",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "smallvec",
+ "sys_regex",
+ "sys_types",
+ "time",
+ "tokio",
+ "tokio-util",
+ "toml 0.8.23",
+ "toml_edit 0.22.27",
+ "wasm-bindgen-futures",
+ "yaml_serde",
+ "zmij",
+]
+
+[[package]]
+name = "bex_vm_types"
+version = "0.0.0-beta"
+source = "git+https://github.com/BoundaryML/baml?rev=abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c#abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c"
+dependencies = [
+ "aes-gcm-siv",
+ "baml_base",
+ "baml_builtins2",
+ "baml_builtins2_codegen",
+ "baml_type",
+ "baml_version",
+ "bex_resource_types",
+ "bex_str",
+ "borsh",
+ "btel_types",
+ "bytes",
+ "chacha20poly1305 0.11.0",
+ "indexmap 2.13.0",
+ "num-bigint 0.4.6",
+ "rand_chacha 0.3.1",
+ "rand_xoshiro",
+ "rustc-hash 2.1.1",
+ "rustls-pki-types",
+ "serde_json",
+ "sha2 0.10.9",
+ "smallvec",
+ "sys_regex",
+ "thin-vec",
+ "thiserror 2.0.18",
+ "tokio",
+ "tokio-util",
+]
 
 [[package]]
 name = "bigdecimal"
@@ -2541,6 +3286,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "block2"
+version = "0.6.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cdeb9d870516001442e364c5220d3574d2da8dc765554b4a617230d33fa58ef5"
+dependencies = [
+ "objc2",
+]
+
+[[package]]
 name = "blocking"
 version = "1.6.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2652,6 +3406,7 @@ dependencies = [
  "borsh-derive",
  "bytes",
  "cfg_aliases 0.2.1",
+ "indexmap 2.13.0",
 ]
 
 [[package]]
@@ -2672,6 +3427,24 @@ name = "boxcar"
 version = "0.2.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "36f64beae40a84da1b4b26ff2761a5b895c12adc41dc25aaee1c4f2bbfe97a6e"
+
+[[package]]
+name = "bridge_ctypes"
+version = "0.1.0"
+source = "git+https://github.com/BoundaryML/baml?rev=abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c#abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c"
+dependencies = [
+ "baml_type",
+ "base64 0.22.1",
+ "bex_project",
+ "indexmap 2.13.0",
+ "num-bigint 0.4.6",
+ "prost 0.14.3",
+ "prost-build",
+ "protoc-bin-vendored",
+ "serde_json",
+ "thiserror 2.0.18",
+ "web-time",
+]
 
 [[package]]
 name = "bstd"
@@ -2714,6 +3487,161 @@ checksum = "63044e1ae8e69f3b5a92c736ca6269b8d12fa7efe39bf34ddb06d102cf0e2cab"
 dependencies = [
  "memchr",
  "serde",
+]
+
+[[package]]
+name = "btel-core"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1223b7cfb2ca29016c42bf2e8edc0c730e485f6105c133fcb7da5eef564be5d7"
+dependencies = [
+ "prost 0.14.3",
+ "prost-build",
+ "protoc-bin-vendored",
+ "serde",
+ "uuid",
+ "xxhash-rust",
+]
+
+[[package]]
+name = "btel_bcs"
+version = "0.0.0-beta"
+source = "git+https://github.com/BoundaryML/baml?rev=abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c#abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c"
+dependencies = [
+ "bcs_api",
+ "btel-core",
+ "btel_processor",
+ "btel_recorder",
+ "btel_records",
+ "btel_settings",
+ "btel_snapshot",
+ "btel_types",
+ "bytes",
+ "futures",
+ "hex",
+ "prost 0.14.3",
+ "reqwest 0.13.2",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "btel_clock"
+version = "0.0.0-beta"
+source = "git+https://github.com/BoundaryML/baml?rev=abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c#abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c"
+dependencies = [
+ "btel_settings",
+ "btel_types",
+ "quanta",
+ "web-time",
+]
+
+[[package]]
+name = "btel_file"
+version = "0.0.0-beta"
+source = "git+https://github.com/BoundaryML/baml?rev=abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c#abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c"
+dependencies = [
+ "btel-core",
+ "btel_processor",
+ "btel_recorder",
+ "btel_records",
+ "btel_settings",
+ "btel_snapshot",
+ "btel_types",
+ "prost 0.14.3",
+ "rustc-hash 2.1.1",
+ "tempfile",
+]
+
+[[package]]
+name = "btel_processor"
+version = "0.0.0-beta"
+source = "git+https://github.com/BoundaryML/baml?rev=abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c#abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c"
+dependencies = [
+ "bex_chunkedringbuffer",
+ "btel_records",
+ "btel_settings",
+ "btel_snapshot",
+ "btel_types",
+ "rustc-hash 2.1.1",
+ "web-time",
+]
+
+[[package]]
+name = "btel_recorder"
+version = "0.0.0-beta"
+source = "git+https://github.com/BoundaryML/baml?rev=abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c#abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c"
+dependencies = [
+ "btel-core",
+ "btel_clock",
+ "btel_processor",
+ "btel_records",
+ "btel_settings",
+ "btel_snapshot",
+ "btel_types",
+ "prost 0.14.3",
+ "rustc-hash 2.1.1",
+ "web-time",
+]
+
+[[package]]
+name = "btel_records"
+version = "0.0.0-beta"
+source = "git+https://github.com/BoundaryML/baml?rev=abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c#abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c"
+dependencies = [
+ "btel_clock",
+ "btel_settings",
+ "btel_snapshot",
+ "btel_types",
+]
+
+[[package]]
+name = "btel_settings"
+version = "0.0.0-beta"
+source = "git+https://github.com/BoundaryML/baml?rev=abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c#abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c"
+dependencies = [
+ "baml_env",
+ "borsh",
+ "btel-core",
+ "serde",
+ "sha2 0.10.9",
+ "strsim",
+ "thiserror 2.0.18",
+ "toml 0.8.23",
+ "tracing",
+]
+
+[[package]]
+name = "btel_snapshot"
+version = "0.0.0-beta"
+source = "git+https://github.com/BoundaryML/baml?rev=abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c#abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c"
+dependencies = [
+ "baml_type",
+ "base64 0.22.1",
+ "bex_str",
+ "btel-core",
+ "btel_settings",
+ "btel_types",
+ "num-bigint 0.4.6",
+ "rustc-hash 2.1.1",
+ "xxhash-rust",
+]
+
+[[package]]
+name = "btel_types"
+version = "0.0.0-beta"
+source = "git+https://github.com/BoundaryML/baml?rev=abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c#abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c"
+dependencies = [
+ "borsh",
+ "btel-core",
+ "btel_settings",
+ "rustc-hash 2.1.1",
+ "uuid",
 ]
 
 [[package]]
@@ -2830,10 +3758,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "caseless"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8b6fd507454086c8edfd769ca6ada439193cdb209c7681712ef6275cccbfe5d8"
+dependencies = [
+ "unicode-normalization",
+]
+
+[[package]]
 name = "cast"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "37b2a672a2cb129a2e41c10b1224bb368f9f37a2b16b612598138befd7b37eb5"
+
+[[package]]
+name = "castaway"
+version = "0.2.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dec551ab6e7578819132c713a93c022a05d60159dc86e7a7050223577484c55a"
+dependencies = [
+ "rustversion",
+]
 
 [[package]]
 name = "cbc"
@@ -2930,6 +3876,7 @@ dependencies = [
  "cipher 0.5.1",
  "cpufeatures 0.3.0",
  "rand_core 0.10.0",
+ "zeroize",
 ]
 
 [[package]]
@@ -2941,7 +3888,20 @@ dependencies = [
  "aead 0.5.2",
  "chacha20 0.9.1",
  "cipher 0.4.4",
- "poly1305",
+ "poly1305 0.8.0",
+ "zeroize",
+]
+
+[[package]]
+name = "chacha20poly1305"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9b89e1c441e926b9c82a8d023f6e1b7ae0adcfaa7d621814e4d60789bac751cb"
+dependencies = [
+ "aead 0.6.1",
+ "chacha20 0.10.0",
+ "cipher 0.5.1",
+ "poly1305 0.9.1",
  "zeroize",
 ]
 
@@ -3145,6 +4105,19 @@ checksum = "ba5a308b75df32fe02788e748662718f03fde005016435c444eea572398219fd"
 dependencies = [
  "bytes",
  "memchr",
+]
+
+[[package]]
+name = "compact_str"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "79fcda08c33bb58b97008b2cdada6622500e949e060f5913361763121abd2416"
+dependencies = [
+ "castaway",
+ "cfg-if",
+ "itoa",
+ "static_assertions",
+ "zmij",
 ]
 
 [[package]]
@@ -3853,6 +4826,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "derive_arbitrary"
+version = "1.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1b034bd7d5f032402a2479444dcc6f74e36a03f31854d41680fb240ef682a1ac"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.9",
+]
+
+[[package]]
 name = "derive_builder"
 version = "0.20.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3982,7 +4966,17 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "dispatch2"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1e0e367e4e7da84520dedcac1901e4da967309406d1e51017ae1abfb97adbd38"
+dependencies = [
+ "bitflags 2.11.0",
+ "objc2",
 ]
 
 [[package]]
@@ -4150,6 +5144,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ena"
+version = "0.14.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eabffdaee24bd1bf95c5ef7cec31260444317e72ea56c4c91750e8b7ee58d5f1"
+dependencies = [
+ "log",
+]
+
+[[package]]
 name = "encode_unicode"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4271,7 +5274,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4365,6 +5368,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "fancy-regex"
+version = "0.19.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d301f5bf187b3c295fce6468d3875037a0bccc5f6b151c63cac2f85babf21912"
+dependencies = [
+ "bit-set 0.8.0",
+ "regex-automata",
+ "regex-syntax",
+]
+
+[[package]]
 name = "fastnum"
 version = "0.7.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4444,6 +5458,12 @@ name = "find-msvc-tools"
 version = "0.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5baebc0774151f905a1a2cc41989300b1e6fbb29aff0ceffa1064fdd3088d582"
+
+[[package]]
+name = "fixedbitset"
+version = "0.5.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5905ec755cc8386d7928353e4d356d2be3e89e81e5ca01fe630a1ca4d08dc175"
 
 [[package]]
 name = "flatbuffers"
@@ -4650,6 +5670,52 @@ name = "foreign-types-shared"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "00b0228411908ca8685dba7fc2cdd70ec9990a6e753e89b6ac91a84c40fbaf4b"
+
+[[package]]
+name = "forked_aws_config"
+version = "0.1.0"
+source = "git+https://github.com/BoundaryML/baml?rev=abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c#abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c"
+dependencies = [
+ "async-trait",
+ "forked_aws_sigv4",
+ "hex",
+ "serde_json",
+ "sha1 0.10.6",
+]
+
+[[package]]
+name = "forked_aws_sigv4"
+version = "0.1.0"
+source = "git+https://github.com/BoundaryML/baml?rev=abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c#abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c"
+dependencies = [
+ "hex",
+ "hmac 0.12.1",
+ "percent-encoding",
+ "sha2 0.10.9",
+ "web-time",
+]
+
+[[package]]
+name = "forked_aws_smithy_eventstream"
+version = "0.1.0"
+source = "git+https://github.com/BoundaryML/baml?rev=abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c#abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c"
+dependencies = [
+ "crc32fast",
+]
+
+[[package]]
+name = "forked_google_cloud_auth"
+version = "0.2.0"
+source = "git+https://github.com/BoundaryML/baml?rev=abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c#abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "percent-encoding",
+ "rsa",
+ "serde_json",
+ "sha2 0.10.9",
+ "web-time",
+]
 
 [[package]]
 name = "form_urlencoded"
@@ -4902,6 +5968,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "generator"
+version = "0.8.17"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9fea034181078c31c063a33da129bf8e36b8f9fbcf1441f5136e9c627a4c99a4"
+dependencies = [
+ "libc",
+ "log",
+ "windows-link 0.101.0",
+]
+
+[[package]]
 name = "generic-array"
 version = "0.12.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5083,6 +6160,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0cc23270f6e1808e30a928bdc84dea0b9b4136a8bc82338574f23baf47bbd280"
 
 [[package]]
+name = "globset"
+version = "0.4.22"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "71217a07f20b48b4938c14203b77b610f8a7fa6762c3f75394a10c5f31e5aee0"
+dependencies = [
+ "aho-corasick",
+ "bstr",
+ "log",
+ "regex-automata",
+ "regex-syntax",
+]
+
+[[package]]
 name = "gloo-timers"
 version = "0.2.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5226,6 +6316,11 @@ name = "hashbrown"
 version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
+dependencies = [
+ "allocator-api2",
+ "equivalent",
+ "foldhash 0.2.0",
+]
 
 [[package]]
 name = "hashlink"
@@ -5243,6 +6338,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "824e001ac4f3012dd16a264bec811403a67ca9deb6c102fc5049b32c4574b35f"
 dependencies = [
  "hashbrown 0.16.1",
+]
+
+[[package]]
+name = "hashlink"
+version = "0.12.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8fe4badf6aa94b0c8888a01da97c6c5b5757556ca683880f3bc77ff3ca3d2aae"
+dependencies = [
+ "hashbrown 0.17.1",
 ]
 
 [[package]]
@@ -5470,7 +6574,7 @@ checksum = "4917627a14198c3603282c5158b815ad5534795451d3c074b53cf3cee0960b11"
 dependencies = [
  "aead 0.5.2",
  "aes-gcm 0.10.3",
- "chacha20poly1305",
+ "chacha20poly1305 0.10.1",
  "digest 0.10.7",
  "generic-array 0.14.7",
  "hkdf 0.12.4",
@@ -5961,6 +7065,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "ignore"
+version = "0.4.35"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "df0a7d5f105e76bda602bed0a44af048542d3c9af12ec35aaf16f106c6f34270"
+dependencies = [
+ "crossbeam-deque",
+ "globset",
+ "log",
+ "memchr",
+ "regex-automata",
+ "same-file",
+ "walkdir",
+ "winapi-util",
+]
+
+[[package]]
 name = "include_dir"
 version = "0.7.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6366,10 +7486,16 @@ dependencies = [
 ]
 
 [[package]]
-name = "inventory"
-version = "0.3.22"
+name = "intrusive-collections"
+version = "0.10.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "009ae045c87e7082cb72dab0ccd01ae075dd00141ddc108f43a0ea150a9e7227"
+checksum = "4275b20e6057cd7733fd8df8a5a31701e4fe44497dad0f3fa0e1c4fb971506be"
+
+[[package]]
+name = "inventory"
+version = "0.3.27"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5e1441be27a32db5bbd5cc938e6f105fb6b3b89a00b89640c85faed43d1287fe"
 dependencies = [
  "rustversion",
 ]
@@ -6381,7 +7507,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "20fd6de4ccfcc187e38bc21cfa543cb5a302cb86a8b114eb7f0bf0dc9f8ac00f"
 dependencies = [
  "io-lifetimes 3.0.1",
- "windows-sys 0.52.0",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -6435,7 +7561,7 @@ checksum = "3640c1c38b8e4e43584d8df18be5fc6b0aa314ce6ebf51b53313d4306cca8e46"
 dependencies = [
  "hermit-abi 0.5.2",
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6517,10 +7643,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1a3546dc96b6d42c5f24902af9e2538e82e39ad350b0c766eb3fbf2d8f3d8359"
 dependencies = [
  "jiff-static",
+ "jiff-tzdb-platform",
  "log",
  "portable-atomic",
  "portable-atomic-util",
  "serde_core",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6532,6 +7660,21 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.117",
+]
+
+[[package]]
+name = "jiff-tzdb"
+version = "0.1.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0980fca2cc272465bd60e82397607ba9f33add9e48defd77923301bbd03808f2"
+
+[[package]]
+name = "jiff-tzdb-platform"
+version = "0.1.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "875a5a69ac2bab1a891711cf5eccbec1ce0341ea805560dcd90b7a2e925132e8"
+dependencies = [
+ "jiff-tzdb",
 ]
 
 [[package]]
@@ -6670,7 +7813,7 @@ dependencies = [
  "base64 0.22.1",
  "bytecount",
  "clap",
- "fancy-regex",
+ "fancy-regex 0.13.0",
  "fraction",
  "getrandom 0.2.17",
  "iso8601",
@@ -6919,6 +8062,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "la-arena"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f6dc07250bbae5abccb6cf4d2ebd5d110f33eec7e3aa63e4d073ab83edd72b53"
+
+[[package]]
 name = "lazy_static"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7065,6 +8214,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "libyaml-rs"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2e126dda6f34391ab7b444f9922055facc83c07a910da3eb16f1e4d9c45dc777"
+
+[[package]]
 name = "linked-hash-map"
 version = "0.5.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7123,6 +8278,53 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6d8a05e3879b317b1b6dbf353e5bba7062bedcc59815267bb23eaa0c576cebf0"
 dependencies = [
  "log",
+]
+
+[[package]]
+name = "logos"
+version = "0.15.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ff472f899b4ec2d99161c51f60ff7075eeb3097069a36050d8037a6325eb8154"
+dependencies = [
+ "logos-derive",
+]
+
+[[package]]
+name = "logos-codegen"
+version = "0.15.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "192a3a2b90b0c05b27a0b2c43eecdb7c415e29243acc3f89cc8247a5b693045c"
+dependencies = [
+ "beef",
+ "fnv",
+ "lazy_static",
+ "proc-macro2",
+ "quote",
+ "regex-syntax",
+ "rustc_version",
+ "syn 2.0.117",
+]
+
+[[package]]
+name = "logos-derive"
+version = "0.15.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "605d9697bcd5ef3a42d38efc51541aa3d6a4a25f7ab6d1ed0da5ac632a26b470"
+dependencies = [
+ "logos-codegen",
+]
+
+[[package]]
+name = "loom"
+version = "0.7.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f1611ddbf89dc6ae42cfbd51fc207836140130257646eab8d6d2fb16577db2d2"
+dependencies = [
+ "cfg-if",
+ "generator",
+ "scoped-tls",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -7201,6 +8403,15 @@ name = "lz4_flex"
 version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "98c23545df7ecf1b16c303910a69b079e8e251d60f7dd2cc9b4177f2afaf1746"
+dependencies = [
+ "twox-hash",
+]
+
+[[package]]
+name = "lz4_flex"
+version = "0.13.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6a027efd2ad3c4dbb4123b5c018e3efbe7f6236da7c7612f122dad030f5d2de5"
 dependencies = [
  "twox-hash",
 ]
@@ -7315,9 +8526,9 @@ dependencies = [
 
 [[package]]
 name = "memchr"
-version = "2.8.0"
+version = "2.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f8ca58f447f06ed17d5fc4043ce1b10dd205e060fb3ce5b979b8ed8e59ff3f79"
+checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
 name = "memmap2"
@@ -8014,6 +9225,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "multimap"
+version = "0.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1d87ecb2933e8aeadb3e3a02b828fed80a7528047e68b4f424523a0981a3a084"
+
+[[package]]
 name = "mutants"
 version = "0.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8221,7 +9438,7 @@ version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -8246,6 +9463,8 @@ checksum = "a5e44f723f1133c9deac646763579fdb3ac745e418f2a7af9cd0c431da1f20b9"
 dependencies = [
  "num-integer",
  "num-traits",
+ "rand 0.8.6",
+ "serde",
 ]
 
 [[package]]
@@ -8353,12 +9572,86 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "830b246a0e5f20af87141b25c173cd1b609bd7779a4617d6ec582abaf90870f3"
 
 [[package]]
+name = "nunny"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a917062db7bc4aacea810b261939fd1c7e21c1156a641e3d9faa07740e3c4fb2"
+dependencies = [
+ "serde",
+]
+
+[[package]]
+name = "objc2"
+version = "0.6.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "08849bbd4767dfae9457696856ae1c84fe4e0281bbe4a7abff2d0e06fb7981f8"
+dependencies = [
+ "objc2-encode",
+]
+
+[[package]]
+name = "objc2-cloud-kit"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "73ad74d880bb43877038da939b7427bba67e9dd42004a18b809ba7d87cee241c"
+dependencies = [
+ "bitflags 2.11.0",
+ "objc2",
+ "objc2-foundation",
+]
+
+[[package]]
+name = "objc2-core-data"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0b402a653efbb5e82ce4df10683b6b28027616a2715e90009947d50b8dd298fa"
+dependencies = [
+ "objc2",
+ "objc2-foundation",
+]
+
+[[package]]
 name = "objc2-core-foundation"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2a180dd8642fa45cdb7dd721cd4c11b1cadd4929ce112ebd8b9f5803cc79d536"
 dependencies = [
  "bitflags 2.11.0",
+ "dispatch2",
+ "objc2",
+]
+
+[[package]]
+name = "objc2-core-graphics"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e022c9d066895efa1345f8e33e584b9f958da2fd4cd116792e15e07e4720a807"
+dependencies = [
+ "bitflags 2.11.0",
+ "dispatch2",
+ "objc2",
+ "objc2-core-foundation",
+ "objc2-io-surface",
+]
+
+[[package]]
+name = "objc2-core-image"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e5d563b38d2b97209f8e861173de434bd0214cf020e3423a52624cd1d989f006"
+dependencies = [
+ "objc2",
+ "objc2-foundation",
+]
+
+[[package]]
+name = "objc2-core-location"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ca347214e24bc973fc025fd0d36ebb179ff30536ed1f80252706db19ee452009"
+dependencies = [
+ "objc2",
+ "objc2-foundation",
 ]
 
 [[package]]
@@ -8372,6 +9665,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "objc2-core-text"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0cde0dfb48d25d2b4862161a4d5fcc0e3c24367869ad306b0c9ec0073bfed92d"
+dependencies = [
+ "bitflags 2.11.0",
+ "objc2",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+]
+
+[[package]]
+name = "objc2-encode"
+version = "4.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ef25abbcd74fb2609453eb695bd2f860d389e457f67dc17cafc8b8cbc89d0c33"
+
+[[package]]
+name = "objc2-foundation"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e3e0adef53c21f888deb4fa59fc59f7eb17404926ee8a6f59f5df0fd7f9f3272"
+dependencies = [
+ "bitflags 2.11.0",
+ "block2",
+ "libc",
+ "objc2",
+ "objc2-core-foundation",
+]
+
+[[package]]
 name = "objc2-io-kit"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8379,6 +9703,60 @@ checksum = "33fafba39597d6dc1fb709123dfa8289d39406734be322956a69f0931c73bb15"
 dependencies = [
  "libc",
  "objc2-core-foundation",
+]
+
+[[package]]
+name = "objc2-io-surface"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "180788110936d59bab6bd83b6060ffdfffb3b922ba1396b312ae795e1de9d81d"
+dependencies = [
+ "bitflags 2.11.0",
+ "objc2",
+ "objc2-core-foundation",
+]
+
+[[package]]
+name = "objc2-quartz-core"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "96c1358452b371bf9f104e21ec536d37a650eb10f7ee379fff67d2e08d537f1f"
+dependencies = [
+ "bitflags 2.11.0",
+ "objc2",
+ "objc2-core-foundation",
+ "objc2-foundation",
+]
+
+[[package]]
+name = "objc2-ui-kit"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d87d638e33c06f577498cbcc50491496a3ed4246998a7fbba7ccb98b1e7eab22"
+dependencies = [
+ "bitflags 2.11.0",
+ "block2",
+ "objc2",
+ "objc2-cloud-kit",
+ "objc2-core-data",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-core-image",
+ "objc2-core-location",
+ "objc2-core-text",
+ "objc2-foundation",
+ "objc2-quartz-core",
+ "objc2-user-notifications",
+]
+
+[[package]]
+name = "objc2-user-notifications"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9df9128cbbfef73cda168416ccf7f837b62737d748333bfe9ab71c245d76613e"
+dependencies = [
+ "objc2",
+ "objc2-foundation",
 ]
 
 [[package]]
@@ -8672,13 +10050,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "os_info"
+version = "3.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9cf20a545b305cf1da722b236b5155c9bb35f1d5ceb28c048bd96ca842f41b5b"
+dependencies = [
+ "android_system_properties",
+ "log",
+ "nix 0.31.3",
+ "objc2",
+ "objc2-foundation",
+ "objc2-ui-kit",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "os_pipe"
 version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d8fae84b431384b68627d0f9b3b1245fcf9f46f6c0e3dc902e9dce64edd1967"
 dependencies = [
  "libc",
- "windows-sys 0.45.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -8916,6 +10309,17 @@ checksum = "89815c69d36021a140146f26659a81d6c2afa33d216d736dd4be5381a7362220"
 dependencies = [
  "pest",
  "sha2 0.10.9",
+]
+
+[[package]]
+name = "petgraph"
+version = "0.8.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8701b58ea97060d5e5b155d383a69952a60943f0e6dfe30b04c287beb0b27455"
+dependencies = [
+ "fixedbitset",
+ "hashbrown 0.15.5",
+ "indexmap 2.13.0",
 ]
 
 [[package]]
@@ -9189,6 +10593,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "poly1305"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6e2d0073b297041425c7c3df6eb4792d598a15323fe63346852b092eca02904c"
+dependencies = [
+ "cpufeatures 0.3.0",
+ "universal-hash 0.6.1",
+]
+
+[[package]]
 name = "polyval"
 version = "0.6.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9425,6 +10839,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "prost-build"
+version = "0.14.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "343d3bd7056eda839b03204e68deff7d1b13aba7af2b2fd16890697274262ee7"
+dependencies = [
+ "heck 0.5.0",
+ "itertools 0.14.0",
+ "log",
+ "multimap",
+ "petgraph",
+ "prettyplease",
+ "prost 0.14.3",
+ "prost-types",
+ "regex",
+ "syn 2.0.117",
+ "tempfile",
+]
+
+[[package]]
 name = "prost-derive"
 version = "0.13.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9458,6 +10891,70 @@ checksum = "8991c4cbdb8bc5b11f0b074ffe286c30e523de90fee5ba8132f1399f23cb3dd7"
 dependencies = [
  "prost 0.14.3",
 ]
+
+[[package]]
+name = "protoc-bin-vendored"
+version = "3.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8760a25b6ff9c620324822737e468478fa092234190d2e449760344354896ed9"
+dependencies = [
+ "protoc-bin-vendored-linux-aarch_64",
+ "protoc-bin-vendored-linux-ppcle_64",
+ "protoc-bin-vendored-linux-s390_64",
+ "protoc-bin-vendored-linux-x86_32",
+ "protoc-bin-vendored-linux-x86_64",
+ "protoc-bin-vendored-macos-aarch_64",
+ "protoc-bin-vendored-macos-x86_64",
+ "protoc-bin-vendored-win32",
+]
+
+[[package]]
+name = "protoc-bin-vendored-linux-aarch_64"
+version = "3.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "73fa2624782ca04cd44f51554566717377acd240e4c0016d757dd74fccc9324f"
+
+[[package]]
+name = "protoc-bin-vendored-linux-ppcle_64"
+version = "3.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e2417e9817fa237dab803ad4dda7357a111656e242959cc6b8f9a1a583367d42"
+
+[[package]]
+name = "protoc-bin-vendored-linux-s390_64"
+version = "3.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4d189c34636356a46a7ed3188233dc8a88c431278cc54d4a19b096a2d270e985"
+
+[[package]]
+name = "protoc-bin-vendored-linux-x86_32"
+version = "3.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "171e39f1e846e5f322ced1ac3b8d4cd3a3833ca24b6e5d58b3632574fe6204fa"
+
+[[package]]
+name = "protoc-bin-vendored-linux-x86_64"
+version = "3.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "873cdcc097593432086661aa432b8078f1cd87bfb02847c332e98ae2c119e966"
+
+[[package]]
+name = "protoc-bin-vendored-macos-aarch_64"
+version = "3.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eeb72df001783b8297847fe8f5f874ee400fd742c843d60583e8c23d96977c7f"
+
+[[package]]
+name = "protoc-bin-vendored-macos-x86_64"
+version = "3.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b04652167eca899dda05f32f5481adeaf25c623a98ce2fc146a001cc59a2add7"
+
+[[package]]
+name = "protoc-bin-vendored-win32"
+version = "3.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "263a3f48f01e7309e857138bd47f785585b4a005e8e56c6d2824ce91195999c3"
 
 [[package]]
 name = "psl-types"
@@ -9494,6 +10991,20 @@ dependencies = [
  "bitflags 2.11.0",
  "memchr",
  "unicase",
+]
+
+[[package]]
+name = "quanta"
+version = "0.12.6"
+source = "git+https://github.com/BoundaryML/baml?rev=abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c#abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c"
+dependencies = [
+ "libc",
+ "portable-atomic",
+ "raw-cpuid",
+ "wasip1",
+ "wasip2",
+ "web-sys",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -9602,7 +11113,7 @@ dependencies = [
  "once_cell",
  "socket2 0.6.3",
  "tracing",
- "windows-sys 0.52.0",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -9736,6 +11247,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "513962919efc330f829edb2535844d1b912b0fbe2ca165d613e4e8788bb05a5a"
 dependencies = [
  "rand_core 0.9.5",
+]
+
+[[package]]
+name = "rand_xoshiro"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6f97cdb2a36ed4183de61b2f824cc45c9f1037f28afe0a322e9fff4c108b5aaa"
+dependencies = [
+ "rand_core 0.6.4",
+]
+
+[[package]]
+name = "raw-cpuid"
+version = "11.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "498cd0dc59d73224351ee52a95fee0f1a617a2eae0e7d9d720cc622c73a54186"
+dependencies = [
+ "bitflags 2.11.0",
 ]
 
 [[package]]
@@ -9945,6 +11474,7 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "encoding_rs",
+ "futures-channel",
  "futures-core",
  "futures-util",
  "h2",
@@ -10160,6 +11690,7 @@ dependencies = [
  "pkcs1",
  "pkcs8",
  "rand_core 0.6.4",
+ "sha2 0.10.9",
  "signature",
  "spki",
  "subtle",
@@ -10419,7 +11950,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -10497,7 +12028,7 @@ dependencies = [
  "security-framework 3.7.0",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -10518,7 +12049,7 @@ dependencies = [
  "security-framework 3.7.0",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -10604,6 +12135,49 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bd85992a680de788217d9c70b74aa7685b108cf1aba02f728fb27f1b27199ad1"
 
 [[package]]
+name = "salsa"
+version = "0.28.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "27d2e6e19e39591cd99c01ac4141544b4d012cfd0831348629b8187fa9fe6d34"
+dependencies = [
+ "boxcar",
+ "compact_str",
+ "crossbeam-queue",
+ "crossbeam-utils",
+ "hashbrown 0.17.1",
+ "hashlink 0.12.3",
+ "indexmap 2.13.0",
+ "intrusive-collections",
+ "inventory",
+ "parking_lot",
+ "portable-atomic",
+ "rustc-hash 2.1.1",
+ "salsa-macro-rules",
+ "salsa-macros",
+ "smallvec",
+ "thin-vec",
+ "tracing",
+ "typeid",
+]
+
+[[package]]
+name = "salsa-macro-rules"
+version = "0.28.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "baf90a551c38f25ed8489111d3d5827aa18e1b85963f5e6a298505b1d1e2cb7e"
+
+[[package]]
+name = "salsa-macros"
+version = "0.28.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "69dd77f86ec10e72e314f4ddf7c44c8d349e73cdff1aad524ba9668603fb0549"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.9",
+]
+
+[[package]]
 name = "salsa20"
 version = "0.10.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10687,6 +12261,12 @@ dependencies = [
  "serde_derive_internals",
  "syn 2.0.117",
 ]
+
+[[package]]
+name = "scoped-tls"
+version = "1.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e1cf6437eb19a8f4a6cc0f7dca544973b0b78843adbfeb3683d1a94a0024a294"
 
 [[package]]
 name = "scopeguard"
@@ -10989,7 +12569,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5b55fb86dfd3a2f5f76ea78310a88f96c4ea21a3031f8d212443d56123fd0521"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -11495,6 +13075,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b7c388c1b5e93756d0c740965c41e8822f866621d41acbdf6336a6a168f8840c"
 
 [[package]]
+name = "smol_str"
+version = "0.3.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eeb7109d23f319619d4cc0de5464613c8b7b1a09db2774a58101459cf6be2f10"
+dependencies = [
+ "borsh",
+ "serde_core",
+]
+
+[[package]]
 name = "snap"
 version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -11923,6 +13513,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "subenum"
+version = "1.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5eee3fb942ed39f3971438fcc7e05e20717e599e14c5c7cb50edd0df2a44b274"
+dependencies = [
+ "heck 0.5.0",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.117",
+]
+
+[[package]]
 name = "subtle"
 version = "2.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -12241,6 +13843,126 @@ dependencies = [
 ]
 
 [[package]]
+name = "sys_auth"
+version = "0.0.0-beta"
+source = "git+https://github.com/BoundaryML/baml?rev=abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c#abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c"
+dependencies = [
+ "async-trait",
+ "baml_env",
+ "forked_aws_config",
+ "forked_aws_sigv4",
+ "forked_google_cloud_auth",
+ "indexmap 2.13.0",
+ "num-bigint 0.4.6",
+ "sys_types",
+ "web-time",
+]
+
+[[package]]
+name = "sys_glob"
+version = "0.0.0-beta"
+source = "git+https://github.com/BoundaryML/baml?rev=abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c#abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c"
+dependencies = [
+ "regex",
+]
+
+[[package]]
+name = "sys_native"
+version = "0.0.0-beta"
+source = "git+https://github.com/BoundaryML/baml?rev=abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c#abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c"
+dependencies = [
+ "baml_env",
+ "baml_type",
+ "base64 0.22.1",
+ "bex_external_types",
+ "bex_heap",
+ "bex_resource_types",
+ "bridge_ctypes",
+ "btel_settings",
+ "bytes",
+ "flate2",
+ "fs2",
+ "futures",
+ "getrandom 0.2.17",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "indexmap 2.13.0",
+ "jiff",
+ "libc",
+ "num-bigint 0.4.6",
+ "once_cell",
+ "prost 0.14.3",
+ "reqwest 0.13.2",
+ "rustls",
+ "rustls-pemfile",
+ "serde_json",
+ "sys_auth",
+ "sys_glob",
+ "sys_ops",
+ "sys_types",
+ "tar",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite 0.29.0",
+ "tracing",
+ "walkdir",
+ "zip",
+]
+
+[[package]]
+name = "sys_ops"
+version = "0.0.0-beta"
+source = "git+https://github.com/BoundaryML/baml?rev=abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c#abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c"
+dependencies = [
+ "baml_base",
+ "baml_builtins2",
+ "baml_builtins2_codegen",
+ "baml_type",
+ "bex_external_types",
+ "bex_heap",
+ "bex_resource_types",
+ "bex_vm_types",
+ "indexmap 2.13.0",
+ "num-bigint 0.4.6",
+ "serde_json",
+ "sys_types",
+ "thiserror 2.0.18",
+]
+
+[[package]]
+name = "sys_regex"
+version = "0.0.0-beta"
+source = "git+https://github.com/BoundaryML/baml?rev=abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c#abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c"
+dependencies = [
+ "fancy-regex 0.19.2",
+ "regex",
+ "regex-syntax",
+]
+
+[[package]]
+name = "sys_types"
+version = "0.0.0-beta"
+source = "git+https://github.com/BoundaryML/baml?rev=abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c#abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c"
+dependencies = [
+ "async-trait",
+ "baml_base",
+ "baml_builtins2_codegen",
+ "baml_type",
+ "bex_external_types",
+ "bex_heap",
+ "bex_str",
+ "bex_vm_types",
+ "bytes",
+ "forked_aws_smithy_eventstream",
+ "indexmap 2.13.0",
+ "num-bigint 0.4.6",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
 name = "sysinfo"
 version = "0.37.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -12302,7 +14024,7 @@ dependencies = [
  "getrandom 0.4.2",
  "once_cell",
  "rustix",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -12437,6 +14159,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "text-size"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f18aa187839b2bdb1ad2fa35ead8c4c2976b64e4363c386d45ac0f7ee85c9233"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "textwrap"
 version = "0.16.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -12446,6 +14177,12 @@ dependencies = [
  "unicode-linebreak",
  "unicode-width 0.2.2",
 ]
+
+[[package]]
+name = "thin-vec"
+version = "0.2.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d6a4b9ba8738cb4a4f399d37e266becfd475e75eb73425b87a05a2f2039ba63e"
 
 [[package]]
 name = "thiserror"
@@ -12676,6 +14413,22 @@ dependencies = [
  "tokio-rustls",
  "tungstenite 0.28.0",
  "webpki-roots 0.26.11",
+]
+
+[[package]]
+name = "tokio-tungstenite"
+version = "0.29.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8f72a05e828585856dacd553fba484c242c46e391fb0e58917c942ee9202915c"
+dependencies = [
+ "futures-util",
+ "log",
+ "rustls",
+ "rustls-native-certs",
+ "rustls-pki-types",
+ "tokio",
+ "tokio-rustls",
+ "tungstenite 0.29.0",
 ]
 
 [[package]]
@@ -13131,6 +14884,24 @@ dependencies = [
  "thiserror 2.0.18",
  "url",
  "utf-8",
+]
+
+[[package]]
+name = "tungstenite"
+version = "0.29.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c01152af293afb9c7c2a57e4b559c5620b421f6d133261c60dd2d0cdb38e6b8"
+dependencies = [
+ "bytes",
+ "data-encoding",
+ "http",
+ "httparse",
+ "log",
+ "rand 0.9.4",
+ "rustls",
+ "rustls-pki-types",
+ "sha1 0.10.6",
+ "thiserror 2.0.18",
 ]
 
 [[package]]
@@ -13593,6 +15364,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
+name = "vfs"
+version = "0.12.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9e723b9e1c02a3cf9f9d0de6a4ddb8cdc1df859078902fe0ae0589d615711ae6"
+dependencies = [
+ "filetime",
+]
+
+[[package]]
 name = "virtio-bindings"
 version = "0.2.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -13653,6 +15433,12 @@ name = "wasi"
 version = "0.11.1+wasi-snapshot-preview1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ccf3ec651a847eb01de73ccad15eb7d99f80485de043efb2f370cd654f4ea44b"
+
+[[package]]
+name = "wasip1"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b5e26842486624357dbeb8f0381cf1fb42f022291fd787d4a816768fec8cc760"
 
 [[package]]
 name = "wasip2"
@@ -13907,7 +15693,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.48.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -14040,6 +15826,12 @@ name = "windows-link"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f0805222e57f7521d6a62e36fa9163bc891acd422f971defe97d64e70d0a4fe5"
+
+[[package]]
+name = "windows-link"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f4e57b2aae53a240c62b65069a63eaf8d5fa747f5d0d8e670c5210a98847bce4"
 
 [[package]]
 name = "windows-native-keyring-store"
@@ -14470,6 +16262,7 @@ version = "0.51.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d7249219f66ced02969388cf2bb044a09756a083d0fab1e566056b04d9fbcaa5"
 dependencies = [
+ "bitflags 2.11.0",
  "wit-bindgen-rust-macro",
 ]
 
@@ -14636,6 +16429,25 @@ dependencies = [
  "sha2 0.11.0",
  "strsim",
  "thiserror 2.0.18",
+]
+
+[[package]]
+name = "xxhash-rust"
+version = "0.8.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fdd20c5420375476fbd4394763288da7eb0cc0b8c11deed431a91562af7335d3"
+
+[[package]]
+name = "yaml_serde"
+version = "0.10.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "33b729a08a9a6be689bbad3e2bf8015926db54b6622cc89c3a5f7dc174b9e918"
+dependencies = [
+ "indexmap 2.13.0",
+ "itoa",
+ "libyaml-rs",
+ "ryu",
+ "serde",
 ]
 
 [[package]]
@@ -14829,6 +16641,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "zip"
+version = "2.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1dcb24d0152526ae49b9b96c1dcf71850ca1e0b882e4e28ed898a93c41334744"
+dependencies = [
+ "arbitrary",
+ "crc32fast",
+ "crossbeam-utils",
+ "flate2",
+ "indexmap 2.13.0",
+ "memchr",
+ "zopfli",
+]
+
+[[package]]
 name = "zlib-rs"
 version = "0.6.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -14839,6 +16666,18 @@ name = "zmij"
 version = "1.0.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b8848ee67ecc8aedbaf3e4122217aff892639231befc6a1b58d29fff4c2cabaa"
+
+[[package]]
+name = "zopfli"
+version = "0.8.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f05cd8797d63865425ff89b5c4a48804f35ba0ce8d125800027ad6017d2b5249"
+dependencies = [
+ "bumpalo",
+ "crc32fast",
+ "log",
+ "simd-adler32",
+]
 
 [[package]]
 name = "zstd"

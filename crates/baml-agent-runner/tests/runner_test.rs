@@ -1033,8 +1033,8 @@ async fn test_runtime_manager_loads_schema() {
 }
 
 /// E2E client substitution: fixture saves LLM config to the persistent config store, then we load
-/// from store and resolve. Asserts that config → store → load → StaticResolver → ClientRegistry
-/// works so BAML overrides the schema's minimal client at runtime from persistent configuration.
+/// from store and resolve. Asserts that config → store → load → StaticResolver → client
+/// works so the host overrides the schema's declared client at runtime from persistent configuration.
 #[tokio::test]
 async fn test_client_registry_substitution_from_config() {
     let store = SurrealConfigStore::in_memory()
@@ -1043,6 +1043,7 @@ async fn test_client_registry_substitution_from_config() {
 
     let mut options = HashMap::new();
     options.insert("model".to_string(), "openai/gpt-4o-mini".to_string());
+    options.insert("api_key".to_string(), "sk-test".to_string());
     let client = ClientDef {
         name: "Default".to_string(),
         provider: LlmProvider::Openrouter,
@@ -1080,15 +1081,13 @@ async fn test_client_registry_substitution_from_config() {
         AgentId::from_uuid(UuidId::parse_str("00000000-0000-0000-0000-000000000001").unwrap()),
         MessageId::from("msg-1"),
     );
-    let registry_opt = resolver.resolve(&scope, "AddNumbers").await.unwrap();
-    assert!(
-        registry_opt.is_some(),
-        "Substitution: resolver must return Some(registry) so BAML overrides schema client"
-    );
-    assert!(
-        !registry_opt.unwrap().is_empty(),
-        "Substitution: registry from config must be non-empty"
-    );
+    let client = resolver
+        .resolve(&scope, "AddNumbers")
+        .await
+        .unwrap()
+        .expect("Substitution: resolver must return a client so it overrides the schema client");
+    assert_eq!(client.name, "Default");
+    assert_eq!(client.arguments["model"], "openai/gpt-4o-mini");
 }
 
 #[tokio::test]

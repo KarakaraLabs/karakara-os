@@ -13,7 +13,7 @@ use baml_rt_provenance::{
     CompactionPrefixInput, CompactionRequest, compaction_runtime_scope,
     invoke_summarizer_with_retry,
 };
-use baml_rt_quickjs::llm_client_registry::LlmSecretResolver;
+use baml_rt_quickjs::llm_secrets::LlmSecretResolver;
 use baml_rt_tools::{
     archive_refs::{ArchiveEntry, HistoryEntry, RefTable},
     citations::unresolved_wire_citations,

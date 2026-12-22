@@ -11,14 +11,22 @@ impl BamlRuntimeManager {
         self.state.executor.is_some()
     }
 
+    /// Whether BAML is recording telemetry. The host never enables it, whatever the environment.
+    pub fn is_recording_telemetry(&self) -> bool {
+        self.state
+            .executor
+            .as_ref()
+            .is_some_and(BamlExecutor::is_recording_telemetry)
+    }
+
     /// Load a compiled BAML schema/configuration
     ///
-    /// This loads the BAML IL (Intermediate Language) from the baml_src directory
+    /// This compiles the BAML source in the baml_src directory
     /// and registers all available functions.
     ///
     /// The schema_path should point to the baml_src directory.
     pub fn load_schema(&mut self, schema_path: &str) -> Result<()> {
-        tracing::debug!(schema_path = schema_path, "Loading BAML IL");
+        tracing::debug!(schema_path = schema_path, "Loading BAML");
 
         use std::path::Path;
 
@@ -40,10 +48,7 @@ impl BamlRuntimeManager {
             ));
         }
 
-        // Resolve LLM secrets from fnox resolver and inject as env_vars so BAML schema's
-        // `api_key env.X` references resolve without relying on std::env::var.
-        let env_vars = self.resolve_secrets_as_env_vars();
-        let executor = BamlExecutor::load_il(&baml_src_dir, env_vars)?;
+        let executor = BamlExecutor::load_dir(&baml_src_dir)?;
 
         // Load the rendered agent-wide tool schema catalog produced by the builder. This is
         // the JSON-shape catalog text emitted via BAML's `{{ ctx.output_format }}` renderer
@@ -90,7 +95,7 @@ impl BamlRuntimeManager {
                 .as_ref()
                 .map(|m| m.len())
                 .unwrap_or(0),
-            "Loaded BAML IL"
+            "Loaded BAML"
         );
 
         Ok(())
@@ -105,11 +110,9 @@ impl BamlRuntimeManager {
         tracing::debug!(
             root_path,
             file_count = files.len(),
-            "Loading BAML IL from files"
+            "Loading BAML from files"
         );
-        let env_vars = self.resolve_secrets_as_env_vars();
-        let files_map: HashMap<&str, &str> = files.iter().copied().collect();
-        let executor = BamlExecutor::load_il_from_content(root_path, &files_map, env_vars)?;
+        let executor = BamlExecutor::load_files(root_path, files)?;
         self.finish_schema_load(executor, None);
         self.state.session_plan_functions = None;
         self.state.tool_step_executors = None;
@@ -139,9 +142,6 @@ impl BamlRuntimeManager {
         }
         if let Some(ref resolver) = self.state.llm_client_resolver {
             executor.set_llm_client_resolver(resolver.clone());
-        }
-        if let Some(ref resolver) = self.state.llm_fallback_client_resolver {
-            executor.set_llm_fallback_client_resolver(resolver.clone());
         }
         // Propagate the deployed package in case the executor is created after
         // `set_agent_package` (telemetry labels on context projection).
@@ -184,14 +184,12 @@ impl BamlRuntimeManager {
         self.log_invoke_baml_start(function_name, &args);
         // Verify function exists
         self.require_function_name(function_name)?;
-        let merged_tags = self
-            .build_conversation_context_tags(scope, function_name)
-            .await?;
-        self.invoke_baml_core(scope, function_name, args, merged_tags)
+        let prompt_context = self.build_prompt_context(scope, function_name).await?;
+        self.invoke_baml_core(scope, function_name, args, prompt_context)
             .await
     }
 
-    /// Host utility BAML: no conversation context tags, no tool-result follow-up.
+    /// Host utility BAML: no conversation context, no tool-result follow-up.
     pub async fn invoke_host_function(
         &self,
         scope: &context::RuntimeScope,
@@ -200,22 +198,10 @@ impl BamlRuntimeManager {
     ) -> Result<serde_json::Value> {
         self.log_invoke_baml_start(function_name, &args);
         self.require_function_name(function_name)?;
-        let empty_tags = HashMap::new();
-        let executor = self
-            .state
-            .executor
-            .as_ref()
-            .ok_or_else(|| BamlRtError::BamlRuntime("BAML runtime not loaded".to_string()))?;
-        let (result, completion) = executor
-            .execute_function(
-                scope,
-                function_name,
-                args,
-                Some(self.state.interceptor_registry.clone()),
-                None,
-                &self.state.function_tool_manifest,
-                Some(empty_tags),
-            )
+        let inputs = self.invocation_inputs(None, PromptContext::default());
+        let (result, completion) = self
+            .loaded_executor()?
+            .execute_function(scope, function_name, args, inputs)
             .await?;
         if let Some(h) = completion {
             h.complete(Outcome::Success, None).await;
@@ -225,7 +211,7 @@ impl BamlRuntimeManager {
 
     /// Step-executor hop: same as [`Self::invoke_function`], with loop-local
     /// `conversation_intra_supplement` rows merged after the graph provider (only
-    /// when not already in the provider slice, then tail-capped like normal tags).
+    /// when not already in the provider slice, then tail-capped as usual).
     pub async fn invoke_function_with_intra(
         &self,
         scope: &context::RuntimeScope,
@@ -235,14 +221,10 @@ impl BamlRuntimeManager {
     ) -> Result<serde_json::Value> {
         self.log_invoke_baml_start(function_name, &args);
         self.require_function_name(function_name)?;
-        let merged_tags = self
-            .build_conversation_context_tags_with_intra(
-                scope,
-                function_name,
-                conversation_intra_supplement,
-            )
+        let prompt_context = self
+            .build_prompt_context_with_intra(scope, function_name, conversation_intra_supplement)
             .await?;
-        self.invoke_baml_core(scope, function_name, args, merged_tags)
+        self.invoke_baml_core(scope, function_name, args, prompt_context)
             .await
     }
 
@@ -277,29 +259,17 @@ impl BamlRuntimeManager {
         scope: &context::RuntimeScope,
         function_name: &str,
         args: serde_json::Value,
-        merged_tags: Option<HashMap<String, BamlValue>>,
+        prompt_context: PromptContext,
     ) -> Result<serde_json::Value> {
-        // Execute the BAML function using the executor
-        let executor = self
-            .state
-            .executor
-            .as_ref()
-            .ok_or_else(|| BamlRtError::BamlRuntime("BAML runtime not loaded".to_string()))?;
-
-        // `conversation_transcript` via [`BamlRuntimeManager::build_conversation_context_tags`]
-        // (graph) or with supplement via [`Self::invoke_function_with_intra`].
-        let interceptor_registry = Some(self.state.interceptor_registry.clone());
         let planning_step = resolve_planning_step(&self.state.execution_sessions, scope);
         let invocation_args = args.clone();
-        let (result, completion) = executor
+        let (result, completion) = self
+            .loaded_executor()?
             .execute_function(
                 scope,
                 function_name,
                 args,
-                interceptor_registry,
-                planning_step,
-                &self.state.function_tool_manifest,
-                merged_tags,
+                self.invocation_inputs(planning_step, prompt_context),
             )
             .await?;
         // If the BAML function returned a session plan (e.g. GetDiscoverAgentsPlan) or tool call, execute it and return the tool output so JS gets e.g. { agents, done } not the raw plan.
@@ -327,38 +297,44 @@ impl BamlRuntimeManager {
         }
     }
 
-    /// Invoke a BAML function with streaming support
-    ///
-    /// Returns a [`BamlStreamInvocation`] bundling stream, context manager, client registry, and env vars.
-    /// Run with `inv.stream.run(..., &inv.ctx_manager, None, inv.client_registry_opt.as_ref(), inv.env_vars)`.
-    pub fn invoke_function_stream(
+    /// Open a streaming BAML call. Drive it with [`BamlStreamInvocation::run`], which needs no
+    /// access to this manager.
+    pub async fn invoke_function_stream(
         &self,
         scope: &context::RuntimeScope,
         function_name: &str,
         args: serde_json::Value,
-        context_tags: Option<HashMap<String, BamlValue>>,
     ) -> Result<BamlStreamInvocation> {
-        tracing::debug!(
-            function = function_name,
-            args = ?args,
-            has_context_tags = context_tags.as_ref().map_or(0, |m| m.len()) > 0,
-            "Invoking BAML function with streaming"
-        );
+        self.require_function_name(function_name)?;
+        let prompt_context = self.build_prompt_context(scope, function_name).await?;
+        let planning_step = resolve_planning_step(&self.state.execution_sessions, scope);
+        self.loaded_executor()?
+            .execute_function_stream(
+                scope,
+                function_name,
+                args,
+                self.invocation_inputs(planning_step, prompt_context),
+            )
+            .await
+    }
 
-        // Verify function exists
-        let _signature = self
-            .state
-            .function_registry
-            .get(function_name)
-            .ok_or_else(|| BamlRtError::FunctionNotFound(function_name.to_string()))?;
-
-        // Execute the BAML function using the executor
-        let executor = self
-            .state
+    fn loaded_executor(&self) -> Result<&BamlExecutor> {
+        self.state
             .executor
             .as_ref()
-            .ok_or_else(|| BamlRtError::BamlRuntime("BAML runtime not loaded".to_string()))?;
+            .ok_or_else(|| BamlRtError::BamlRuntime("BAML runtime not loaded".to_string()))
+    }
 
-        executor.execute_function_stream(scope, function_name, args, context_tags)
+    fn invocation_inputs(
+        &self,
+        planning_step: Option<(String, String)>,
+        prompt_context: PromptContext,
+    ) -> InvocationInputs<'_> {
+        InvocationInputs {
+            interceptor_registry: self.state.interceptor_registry.clone(),
+            planning_step,
+            function_tool_manifest: &self.state.function_tool_manifest,
+            prompt_context,
+        }
     }
 }

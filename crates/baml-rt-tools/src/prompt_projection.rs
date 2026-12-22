@@ -6,8 +6,8 @@
 //! Conversation context projection for prompts.
 //!
 //! Produces a flat JSON array of `{role, content}` rows for graph/API consumers; the QuickJS host
-//! injects **only** [`format_conversation_history_transcript`] as `ctx.tags['conversation_transcript']`
-//! into BAML (canonical history surface).
+//! passes **only** [`format_conversation_history_transcript`] to BAML, as the
+//! `conversation_transcript` argument (canonical history surface).
 //! Each item has `{role, content}` — rendered by the trait system:
 //!
 //! - `Message`     → `{HistoryRef} {text}` (e.g. `#1 …`) via [`RefTable::insert_history`], plus

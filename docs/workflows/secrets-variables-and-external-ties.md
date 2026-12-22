@@ -43,13 +43,14 @@ Configured under **Settings → Secrets and variables → Actions → Variables*
 
 ## 4. External Infrastructure & Code Dependencies Outside GitHub Actions
 
-### 1. External BAML Git Dependency (`ryan-s-roberts/baml`)
+### 1. External BAML Git Dependencies (`BoundaryML/baml`, `ryan-s-roberts/baml`)
+The runtime uses BAML v1 from `https://github.com/BoundaryML/baml`, pinned by commit in `Cargo.toml`. `baml-rt-builder` still uses the v0 fork:
+
 - **Location:** [`Cargo.toml`](../../Cargo.toml) (`[workspace.dependencies]`):
   ```toml
   baml-runtime = { git = "https://github.com/ryan-s-roberts/baml", branch = "canary", default-features = false, features = ["minimal-runtime", "internal"] }
   baml-types = { git = "https://github.com/ryan-s-roberts/baml", branch = "canary" }
   internal-baml-core = { git = "https://github.com/ryan-s-roberts/baml", branch = "canary" }
-  internal-llm-client = { git = "https://github.com/ryan-s-roberts/baml", branch = "canary" }
   ```
 - **Risk:** Depends on a personal GitHub repository outside `KarakaraLabs` (`pinned` in `Cargo.lock` to commit `bf2d0c33facfc46d7a4c8a3ae96369cf8395eb91`).
 - **Recommendation:** Fork `https://github.com/ryan-s-roberts/baml` (preserving the `canary` branch and commit `bf2d0c33facfc46d7a4c8a3ae96369cf8395eb91`) into **`https://github.com/KarakaraLabs/baml`** and update `Cargo.toml` so `KarakaraLabs` controls the upstream source.

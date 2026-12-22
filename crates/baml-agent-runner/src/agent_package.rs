@@ -391,13 +391,13 @@ impl AgentPackage {
                 Ok(Some(v)) => match LlmClientConfig::from_value(v) {
                     Ok(c) => Some(c),
                     Err(e) => {
-                        tracing::warn!(error = %e, "stored LLM config parse failed; using platform fallback only");
+                        tracing::warn!(error = %e, "stored LLM config parse failed; using the clients declared in BAML");
                         None
                     }
                 },
                 Ok(None) => None,
                 Err(e) => {
-                    tracing::warn!(error = %e, "failed to load LLM config; using platform fallback only");
+                    tracing::warn!(error = %e, "failed to load LLM config; using the clients declared in BAML");
                     None
                 }
             };
@@ -427,17 +427,10 @@ impl AgentPackage {
                     tracing::info!(
                         default = %fallback_config.default,
                         clients = fallback_config.clients.len(),
-                        "no stored LLM client config; platform fallback will apply only to functions without BAML client config"
+                        "no stored LLM client config; each BAML function uses the client it declares"
                     );
-                    let fallback_config_arc = Arc::new(fallback_config);
-                    let fallback_resolver = Arc::new(StaticResolver::with_agent_package(
-                        Arc::clone(&fallback_config_arc),
-                        args.provenance_config.llm_secret_resolver(),
-                        agent_package,
-                    ));
-                    runtime_manager.set_llm_fallback_client_resolver(fallback_resolver);
                     runtime_manager.set_agent_package(agent_package);
-                    fallback_config_arc
+                    Arc::new(fallback_config)
                 }
             }
         };

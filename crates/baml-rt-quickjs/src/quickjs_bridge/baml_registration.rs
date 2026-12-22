@@ -63,12 +63,10 @@ use quickjs_runtime::{
     jsutils::Script, quickjsrealmadapter::QuickJsRealmAdapter, values::JsValueFacade,
 };
 use serde_json::Value;
-use tokio::sync::mpsc;
 
 use super::{
     QuickJSBridge,
     scope::{InvocationCall, InvocationToken, take_invocation},
-    stream_yield,
     types::InFlightGuard,
     wrappers,
 };
@@ -1584,63 +1582,21 @@ pub(super) async fn register_baml_stream_helper(bridge: &QuickJSBridge) -> Resul
                 let _in_flight_guard = InFlightGuard(guard_counter);
                 let run = async move {
                     context::with_scope(scope_for_scope.clone(), async move {
-                        let inv = {
-                            let manager = manager_for_promise.read().await;
-                            // Resolve tags for the invoked BAML function, not the JS entrypoint:
-                            // per-function context requirements are keyed by BAML function name.
-                            let context_tags = manager
-                                .build_conversation_context_tags(&scope_for_scope, &func_name_clone)
-                                .await
-                                .map_err(|e| {
-                                    quickjs_runtime::jsutils::JsError::new_str(&e.to_string())
-                                })?;
-                            manager.invoke_function_stream(
-                                &scope_for_scope,
-                                &func_name_clone,
-                                args_json.clone(),
-                                context_tags,
-                            )
-                            .map_err(|e| quickjs_runtime::jsutils::JsError::new_str(&e.to_string()))?
-                        };
-
-                        let (tx, mut rx) = mpsc::channel::<Value>(64);
-                        let tx_closure = tx.clone();
-
-                        let crate::baml_execution::BamlStreamInvocation {
-                            mut stream,
-                            ctx_manager,
-                            client_registry_opt,
-                            env_vars,
-                        } = inv;
-
-                        stream_yield::scope_stream_yield(Some(tx), async move {
-                            let (_result, _call_id) = stream
-                                .run(
-                                    None::<fn()>,
-                                    Some(move |fr: baml_runtime::FunctionResult| {
-                                        if let Some(Ok(parsed)) = fr.parsed().as_ref()
-                                            && let Ok(v) =
-                                                serde_json::to_value(parsed.serialize_partial())
-                                            && let Err(e) = tx_closure.try_send(v)
-                                        {
-                                            tracing::warn!(error = ?e, "Stream chunk dropped: channel full");
-                                        }
-                                    }),
-                                    &ctx_manager,
-                                    None,
-                                    client_registry_opt.as_ref(),
-                                    env_vars,
-                                )
-                                .await;
-                        })
-                        .await;
-
+                        // The manager lock is released before the stream runs.
+                        let invocation = manager_for_promise
+                            .read()
+                            .await
+                            .invoke_function_stream(&scope_for_scope, &func_name_clone, args_json)
+                            .await
+                            .map_err(|e| quickjs_runtime::jsutils::JsError::new_str(&e.to_string()))?;
                         let mut chunks = Vec::new();
-                        while let Ok(v) = rx.try_recv() {
-                            chunks.push(v);
-                        }
-                        while let Some(v) = rx.recv().await {
-                            chunks.push(v);
+                        let reply = invocation
+                            .run(|partial| chunks.push(partial))
+                            .await
+                            .map_err(|e| quickjs_runtime::jsutils::JsError::new_str(&e.to_string()))?;
+                        // The last partial is often already the complete reply.
+                        if chunks.last() != Some(&reply) {
+                            chunks.push(reply);
                         }
                         Ok(value_to_js_value_facade(Value::Array(chunks)))
                     })

@@ -14,6 +14,7 @@ use baml_rt_core::{
     context,
     ids::{AgentId, UuidId},
 };
+use baml_rt_llm_config::test_model_default;
 use serde_json::Value;
 use test_support::common::{opt_api_key, setup_baml_runtime_manager_default};
 use tokio::sync::Mutex;
@@ -367,12 +368,10 @@ async fn test_blocking_interception_integration() {
     let baml_manager = setup_baml_runtime_manager_default();
 
     // Register blocking interceptor first so it can block; stub runs after (substitutes if not blocked).
-    // Block on the client name (not the model id) so this stays decoupled from
-    // the env-controlled BAML_TEST_MODEL — the interceptor matches either
-    // `context.model` or `context.client`, and SimpleGreeting always points at
-    // `client OpenRouterGPT` in `tests/fixtures/baml_src/simple_prompt.baml`.
+    // SimpleGreeting's client in `tests/fixtures/baml_src/simple_prompt.baml` takes its model from
+    // BAML_TEST_MODEL, so block on whatever that resolves to.
     baml_manager
-        .register_llm_interceptor(BlockingInterceptor::new(vec!["OpenRouterGPT".to_string()]))
+        .register_llm_interceptor(BlockingInterceptor::new(vec![test_model_default()]))
         .await;
     baml_manager
         .register_llm_interceptor(StubSimpleGreetingInterceptor)
@@ -394,40 +393,11 @@ async fn test_blocking_interception_integration() {
     // Wait a bit
     tokio::time::sleep(Duration::from_millis(100)).await;
 
-    // If blocking worked, we should get an error containing "blocked"
-    // The blocking interceptor matches the client name `OpenRouterGPT` declared
-    // by SimpleGreeting in `tests/fixtures/baml_src/simple_prompt.baml`.
-    match result {
-        Ok(_) => {
-            // If we get here, blocking didn't work - the model pattern might not have matched
-            // This could happen if the client/model names don't match our blocking pattern
-            tracing::warn!(
-                "⚠️  Function executed successfully - blocking may not have matched the model/client pattern"
-            );
-        }
-        Err(e) => {
-            let error_str = e.to_string();
-            if error_str.contains("blocked") {
-                tracing::info!("✅ Blocking worked! Error message: {}", error_str);
-                assert!(
-                    error_str.contains("blocked"),
-                    "Error should mention blocking"
-                );
-                // Verify the error is specifically from our interceptor
-                assert!(
-                    error_str.contains("interceptor") || error_str.contains("blocked"),
-                    "Error should indicate it was blocked by interceptor"
-                );
-            } else {
-                // We might get other errors (e.g., auth failures) even if blocking didn't trigger
-                // That's okay - the key is that if blocking triggers, we should see it
-                tracing::info!(
-                    "Got error (not from blocking, may be auth or other issue): {}",
-                    error_str
-                );
-            }
-        }
-    }
+    let error = result.expect_err("the interceptor must block the call");
+    assert!(
+        error.to_string().contains("blocked by interceptor"),
+        "error should say the interceptor blocked it: {error}"
+    );
 }
 
 #[tokio::test]

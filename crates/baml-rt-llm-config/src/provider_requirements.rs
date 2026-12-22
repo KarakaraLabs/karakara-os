@@ -2,16 +2,12 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-//! Provider-level requirements enforced at configuration and registry-build time.
+//! Provider-level requirements enforced when configuration is loaded.
 //!
-//! The BAML runtime requires `base_url` in client options when using `openai-generic` (e.g.
-//! OpenRouter). We ensure this at **config load/update** (normalize when config is read or
-//! deserialized), not at registry-build runtime. IR-based builds validate before adding clients.
+//! `openai-generic` clients need a `base_url`. We fill it in at **config load/update** (normalize
+//! when config is read or deserialized); building a client only checks that it is there.
 
 use std::collections::HashMap;
-
-use anyhow::{Result, ensure};
-use baml_types::{BamlMap, BamlValue};
 
 /// Default base URL for OpenRouter. Use when provider is OpenRouter or openai-generic
 /// and no `base_url` is specified in config.
@@ -29,7 +25,7 @@ pub fn provider_requires_base_url(provider: &str) -> bool {
 }
 
 /// Ensures `base_url` is present in **config** options when the provider requires it.
-/// Call from [`LlmClientConfig::normalize`] on load/update so we do not patch at registry-build time.
+/// Call from [`LlmClientConfig::normalize`] on load/update so building a client never patches it.
 pub fn ensure_base_url_for_provider_config(options: &mut HashMap<String, String>, provider: &str) {
     if !provider_requires_base_url(provider) {
         return;
@@ -41,19 +37,6 @@ pub fn ensure_base_url_for_provider_config(options: &mut HashMap<String, String>
         "base_url".to_string(),
         DEFAULT_OPENROUTER_BASE_URL.to_string(),
     );
-}
-
-/// Fails if `requires_base_url` is true but `options` does not contain `base_url`.
-/// Call before adding a client to the registry so invalid state is impossible.
-pub fn require_base_url_if_required(
-    options: &BamlMap<String, BamlValue>,
-    requires_base_url: bool,
-) -> Result<()> {
-    ensure!(
-        !requires_base_url || options.get("base_url").is_some(),
-        "openai-generic / OpenRouter client must have base_url in options (BAML runtime requirement)"
-    );
-    Ok(())
 }
 
 #[cfg(test)]
@@ -78,12 +61,5 @@ mod tests {
             options.get("base_url").map(String::as_str),
             Some(DEFAULT_OPENROUTER_BASE_URL)
         );
-    }
-
-    #[test]
-    fn require_base_url_if_required_errors_when_required_but_missing() {
-        let options = BamlMap::new();
-        assert!(require_base_url_if_required(&options, true).is_err());
-        assert!(require_base_url_if_required(&options, false).is_ok());
     }
 }

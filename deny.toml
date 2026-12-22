@@ -17,8 +17,44 @@ allow = [
 [licenses.private]
 ignore = true
 
+# BAML v1 crates without a `license` field. The BoundaryML/baml repository is Apache-2.0.
+[[licenses.clarify]]
+crate = "baml_compiler2_ast"
+expression = "Apache-2.0"
+license-files = []
+
+[[licenses.clarify]]
+crate = "baml_compiler2_hir"
+expression = "Apache-2.0"
+license-files = []
+
+[[licenses.clarify]]
+crate = "baml_compiler2_hir_ty"
+expression = "Apache-2.0"
+license-files = []
+
+[[licenses.clarify]]
+crate = "baml_type"
+expression = "Apache-2.0"
+license-files = []
+
+[[licenses.clarify]]
+crate = "baml_type_macros"
+expression = "Apache-2.0"
+license-files = []
+
+[[licenses.clarify]]
+crate = "baml_type_runtime"
+expression = "Apache-2.0"
+license-files = []
+
+[[licenses.clarify]]
+crate = "bex_str"
+expression = "Apache-2.0"
+license-files = []
+
 [sources]
-# BAML runtime/compiler from git (contract tests, builder).
+# BAML from git: v1 (BoundaryML) for the runtime, the v0 fork for the builder until it is ported.
 allow-git = [
     "https://github.com/BoundaryML/baml",
     "https://github.com/ryan-s-roberts/baml",

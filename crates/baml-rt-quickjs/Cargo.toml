@@ -2,6 +2,7 @@
 name = "baml-rt-quickjs"
 version = { workspace = true }
 edition = { workspace = true }
+rust-version = { workspace = true }
 authors = { workspace = true }
 publish = false
 
@@ -13,10 +14,21 @@ baml-rt-observability = { path = "../baml-rt-observability" }
 baml-rt-provenance = { path = "../baml-rt-provenance" }
 baml-rt-karakara = { path = "../baml-rt-karakara" }
 baml-rt-llm-config = { path = "../baml-rt-llm-config" }
-baml-runtime = { workspace = true }
-baml-types = { workspace = true }
-internal-baml-core = { workspace = true }
-internal-llm-client = { workspace = true }
+baml_base = { workspace = true }
+baml_compiler2_emit = { workspace = true }
+baml_compiler2_hir = { workspace = true }
+baml_compiler_diagnostics = { workspace = true }
+baml_db = { workspace = true }
+bex_engine = { workspace = true }
+bex_heap = { workspace = true }
+bex_project = { workspace = true }
+sys_native = { workspace = true }
+sys_ops = { workspace = true }
+sys_types = { workspace = true }
+# Unused directly: these hold BAML v1's transitive salsa at the version that compiles.
+salsa = { workspace = true }
+salsa-macro-rules = { workspace = true }
+salsa-macros = { workspace = true }
 quickjs_runtime = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

@@ -24,8 +24,10 @@ fn default_api_key_placeholder(p: LlmProvider) -> Option<&'static str> {
         | LlmProvider::AzureOpenai => Some("env.OPENAI_API_KEY"),
         LlmProvider::Ollama => None,
         LlmProvider::Anthropic => Some("env.ANTHROPIC_API_KEY"),
-        LlmProvider::GoogleAi | LlmProvider::Vertex => Some("env.GOOGLE_API_KEY"),
-        LlmProvider::AwsBedrock => Some("env.AWS_ACCESS_KEY_ID"),
+        LlmProvider::GoogleAi => Some("env.GOOGLE_API_KEY"),
+        // Neither authenticates with a single API key by default. For Vertex one would override
+        // `credentials_json`; for Bedrock it is half of a key pair.
+        LlmProvider::Vertex | LlmProvider::AwsBedrock => None,
     }
 }
 
@@ -231,7 +233,14 @@ impl LlmClientConfig {
         }
         for client in self.clients.values_mut() {
             ensure_base_url_for_provider_config(&mut client.options, client.provider.as_str());
+            // A generic client on another server may need no key, and must not be sent OpenRouter's.
+            let is_other_server = client.provider == LlmProvider::OpenaiGeneric
+                && client
+                    .options
+                    .get("base_url")
+                    .is_some_and(|url| !url.starts_with("https://openrouter.ai/"));
             if !client.options.contains_key("api_key")
+                && !is_other_server
                 && let Some(placeholder) = default_api_key_placeholder(client.provider)
             {
                 client

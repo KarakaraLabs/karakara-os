@@ -6,22 +6,22 @@
 //!
 //! Config defines clients, default, and overrides (agent, agent_function).
 //! Resolution: overrides.agent_function["agent:fn"] → overrides.agent["agent"] → default.
-//! BAML only has `client Default`; model selection is fully decoupled and host-controlled.
+//! The resolved client is built for one call and passed to the BAML function, overriding the
+//! client its source declares; model selection stays host-controlled.
 
-mod client_snippet;
+mod client_spec;
 mod compaction_policy;
 mod config;
 mod loader;
 mod model_budget;
 mod provider_requirements;
-mod registry_builder;
 mod resolver;
 mod secret_resolver;
 mod store_loader;
 mod test_model;
 mod tool_resolver_adapter;
 
-pub use client_snippet::{CLIENT_DEFAULT_FALLBACK_BAML, client_default_baml_snippet};
+pub use client_spec::LlmClientSpec;
 pub use compaction_policy::{
     CompactionTriggerPolicy, resolve_compaction_trigger_policy, trigger_policy_from_budget,
 };
@@ -38,9 +38,7 @@ pub use model_budget::{
 };
 pub use provider_requirements::{
     DEFAULT_OPENROUTER_BASE_URL, ensure_base_url_for_provider_config, provider_requires_base_url,
-    require_base_url_if_required,
 };
-pub use registry_builder::build_client_registry;
 pub use resolver::{LlmClientResolver, StaticResolver};
 pub use secret_resolver::{
     EmptySecretResolver, FnoxFileSecretResolver, OverlaySecretResolver, RuntimeSecretStore,

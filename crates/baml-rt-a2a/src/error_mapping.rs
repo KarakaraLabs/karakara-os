@@ -313,20 +313,12 @@ pub fn map_error(error: &BamlRtError) -> A2aErrorMapping {
             "runtime_load_failed",
             retryability_for_a2a(error),
         ),
-        BamlRtError::ClientRegistryBuild { .. } => mapping(
+        BamlRtError::LlmClientBuild { .. } => mapping(
             error,
             -32603,
             "Internal error",
             None,
-            "client_registry_build",
-            retryability_for_a2a(error),
-        ),
-        BamlRtError::FunctionStreamCreation { .. } => mapping(
-            error,
-            -32603,
-            "Internal error",
-            None,
-            "function_stream_creation",
+            "llm_client_build",
             retryability_for_a2a(error),
         ),
         BamlRtError::BamlRuntime(_) | BamlRtError::TypeConversion(_) => mapping(

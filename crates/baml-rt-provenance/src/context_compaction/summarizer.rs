@@ -15,7 +15,7 @@ use super::{
 };
 
 /// BAML function name in `baml_src/host/context_compaction.baml`.
-pub const HOST_COMPACTION_BAML_FUNCTION: &str = "SummarizeConversationPrefix";
+pub const HOST_COMPACTION_BAML_FUNCTION: &str = "host.SummarizeConversationPrefix";
 
 /// LLM attempts per compaction trigger when wire-ref validation fails (initial + one feedback retry).
 pub const COMPACTION_VALIDATION_RETRY_LIMIT: usize = 2;
