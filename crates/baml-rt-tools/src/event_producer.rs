@@ -13,7 +13,10 @@
 use std::{collections::HashMap, future::Future, pin::Pin, sync::Arc};
 
 use async_trait::async_trait;
-use baml_rt_core::{BamlRtError, EventSourceKind, IngressStore, ProducedEvent, Result};
+use baml_rt_core::{
+    AgentRouteKey, BamlRtError, EventDeliveryOutcome, EventSourceKind, IngressStore, ProducedEvent,
+    Result,
+};
 use serde_json::Value;
 use tracing::warn;
 
@@ -77,8 +80,44 @@ pub trait EventProducer: Send + Sync {
     ///
     /// Returns zero or more events plus an updated checkpoint. The host persists
     /// the checkpoint only after successful delivery of all events — this preserves
-    /// at-least-once semantics.
+    /// at-least-once semantics. Events the producer settles itself
+    /// ([`settle_event`](EventProducer::settle_event)) do not count against that.
     async fn poll(&self, checkpoint: &ProducerCheckpoint) -> Result<ProducerPoll>;
+
+    /// Narrow the subscription-matched targets of one event before dispatch.
+    ///
+    /// The default dispatches to every matched subscriber. A producer whose events are
+    /// addressed to one agent (such as `system/callback`) keeps only that agent.
+    fn select_targets(
+        &self,
+        _event: &ProducedEvent,
+        matched: Vec<AgentRouteKey>,
+    ) -> Vec<AgentRouteKey> {
+        matched
+    }
+
+    /// Record the delivery outcome of one event on the producer's own durable state.
+    ///
+    /// The default leaves the event to the batch checkpoint. A producer that keeps one
+    /// durable row per event settles that row here and returns
+    /// [`EventSettlement::ByProducer`]; the host then advances the checkpoint whatever this
+    /// event's outcome, so one event's failure never redelivers the rest of its batch.
+    async fn settle_event(
+        &self,
+        _event: &ProducedEvent,
+        _outcome: &EventDeliveryOutcome,
+    ) -> Result<EventSettlement> {
+        Ok(EventSettlement::ByCheckpoint)
+    }
+}
+
+/// Who records whether one produced event was delivered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EventSettlement {
+    /// The batch checkpoint: it advances only when every such event was delivered.
+    ByCheckpoint,
+    /// The producer, on its own row for this event; a retry re-emits only this event.
+    ByProducer,
 }
 
 /// Inputs provided when constructing configured event producers from inventory.

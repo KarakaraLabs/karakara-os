@@ -74,6 +74,7 @@ static CLUSTER_A2A_FORWARD_COUNTER: OnceLock<Counter<u64>> = OnceLock::new();
 static CLUSTER_A2A_FORWARD_HISTOGRAM: OnceLock<Histogram<f64>> = OnceLock::new();
 
 static EVENT_DISPATCH_NO_SUBSCRIBERS_COUNTER: OnceLock<Counter<u64>> = OnceLock::new();
+static SYSTEM_CALLBACK_SETTLED_COUNTER: OnceLock<Counter<u64>> = OnceLock::new();
 static EVENT_DISPATCH_OUTCOME_COUNTER: OnceLock<Counter<u64>> = OnceLock::new();
 
 static TASK_DAEMON_RUN_ONCE_COUNTER: OnceLock<Counter<u64>> = OnceLock::new();
@@ -746,6 +747,22 @@ pub fn record_event_dispatch_subscriber_batch(
         KeyValue::new("outcome", outcome.to_string()),
     ];
     event_dispatch_outcome_counter().add(1, attrs);
+}
+
+fn system_callback_settled_counter() -> &'static Counter<u64> {
+    SYSTEM_CALLBACK_SETTLED_COUNTER.get_or_init(|| {
+        global::meter(METER_NAME)
+            .u64_counter("baml_rt.system_callback.settled_total")
+            .init()
+    })
+}
+
+/// One due `system/callback` after its delivery attempt. `outcome`: `delivered`, `retry`
+/// (the scheduling agent failed or rejected it), `awaiting_agent` (no agent could receive
+/// it yet), `undeliverable` (given up after the grace period).
+pub fn record_system_callback_settled(outcome: &str) {
+    let attrs = &[KeyValue::new("outcome", outcome.to_string())];
+    system_callback_settled_counter().add(1, attrs);
 }
 
 const TASK_DAEMON_METER: &str = "baml_rt_task_daemon";

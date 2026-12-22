@@ -6,14 +6,16 @@ use std::{collections::HashSet, sync::Arc};
 
 use async_trait::async_trait;
 use baml_rt_core::{
-    AgentDispatchRoutingKey, BamlRtError, EventSchemaVersion, EventSourceKind, ProducedEvent,
-    Result, clock_events, event_subscription::EventSourceKey, now_unix_ms,
+    AgentDispatchRoutingKey, AgentPackageName, AgentRouteKey, BamlRtError, EventDeliveryOutcome,
+    EventSchemaVersion, EventSourceKind, ProducedEvent, Result, clock_events,
+    event_subscription::EventSourceKey, now_unix_ms,
 };
+use baml_rt_observability::metrics;
 use baml_rt_tools::{
     EventProducer, EventProducerBuildContext, EventProducerBuildFuture, EventProducerProvider,
-    ProducerCheckpoint, ProducerPoll,
+    EventSettlement, ProducerCheckpoint, ProducerPoll,
 };
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::json;
 use tracing::{debug, warn};
 
@@ -33,39 +35,9 @@ pub use baml_rt_core::{
 
 const MAX_CALLBACKS_PER_POLL: usize = 100;
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-struct CallbackProducerCheckpoint {
-    #[serde(default)]
-    delivered_callback_ids: Vec<String>,
-}
-
-impl CallbackProducerCheckpoint {
-    fn from_checkpoint(checkpoint: &ProducerCheckpoint) -> Self {
-        match checkpoint.value() {
-            Some(raw) => serde_json::from_str(raw).unwrap_or_else(|err| {
-                warn!(
-                    error = %err,
-                    "corrupt system/callback checkpoint; resetting delivery reconciliation state"
-                );
-                Self::default()
-            }),
-            None => Self::default(),
-        }
-    }
-
-    fn to_checkpoint(&self) -> ProducerCheckpoint {
-        match serde_json::to_string(self) {
-            Ok(value) => ProducerCheckpoint::some(value),
-            Err(err) => {
-                tracing::error!(
-                    error = %err,
-                    "failed to serialize system/callback checkpoint; cursor will not advance"
-                );
-                ProducerCheckpoint::none()
-            }
-        }
-    }
-}
+/// How long past its due time a callback that no agent can receive stays pending before
+/// it is marked undeliverable. Long enough to ride out a redeploy of the scheduling agent.
+pub const CALLBACK_UNDELIVERABLE_AFTER_MS: u64 = 24 * 60 * 60 * 1000;
 
 pub struct CallbackEventProducer {
     producer_key: &'static str,
@@ -117,27 +89,14 @@ impl EventProducer for CallbackEventProducer {
         &self.source_kinds
     }
 
-    async fn poll(&self, checkpoint: &ProducerCheckpoint) -> Result<ProducerPoll> {
+    /// Rows are settled per callback ([`EventProducer::settle_event`]), so the poll carries
+    /// no checkpoint.
+    async fn poll(&self, _checkpoint: &ProducerCheckpoint) -> Result<ProducerPoll> {
         let store = callback_store().ok_or_else(|| {
             BamlRtError::InvalidArgument(
                 "system/callback producer requires an installed callback store".to_string(),
             )
         })?;
-        let checkpoint_state = CallbackProducerCheckpoint::from_checkpoint(checkpoint);
-        let reconciled_deliveries = !checkpoint_state.delivered_callback_ids.is_empty();
-        if !checkpoint_state.delivered_callback_ids.is_empty() {
-            store
-                .mark_callbacks_delivered(
-                    &checkpoint_state.delivered_callback_ids,
-                    now_unix_ms(clock_events::SYSTEM_CALLBACK_CHECKPOINT_RECONCILE),
-                )
-                .await?;
-            debug!(
-                delivered_count = checkpoint_state.delivered_callback_ids.len(),
-                "system/callback reconciled delivered callbacks from persisted checkpoint"
-            );
-        }
-
         let due_callbacks = store
             .list_due_callbacks(
                 now_unix_ms(clock_events::SYSTEM_CALLBACK_DUE_POLL),
@@ -206,37 +165,118 @@ impl EventProducer for CallbackEventProducer {
             );
         }
 
-        let delivered_callback_ids = due_callbacks
-            .iter()
-            .map(|callback| callback.callback_id.clone())
-            .collect::<Vec<_>>();
         let events = due_callbacks
             .into_iter()
             .map(|callback| self.callback_to_event(callback))
             .collect::<Result<Vec<_>>>()?;
-        let checkpoint = if events.is_empty() && delivered_callback_ids.is_empty() {
-            if reconciled_deliveries {
-                CallbackProducerCheckpoint::default().to_checkpoint()
-            } else {
-                ProducerCheckpoint::none()
-            }
-        } else {
-            CallbackProducerCheckpoint {
-                delivered_callback_ids,
-            }
-            .to_checkpoint()
-        };
-
         if !events.is_empty() {
             debug!(
                 event_count = events.len(),
                 "system/callback produced due callback events"
             );
-        } else if reconciled_deliveries {
-            debug!("system/callback cleared reconciled delivery checkpoint");
         }
 
-        Ok(ProducerPoll { events, checkpoint })
+        Ok(ProducerPoll {
+            events,
+            checkpoint: ProducerCheckpoint::none(),
+        })
+    }
+
+    /// A callback goes to the agent that scheduled it, and only if its subscriptions match.
+    fn select_targets(
+        &self,
+        event: &ProducedEvent,
+        matched: Vec<AgentRouteKey>,
+    ) -> Vec<AgentRouteKey> {
+        let envelope = match CallbackEnvelope::from_event(event) {
+            Ok(envelope) => envelope,
+            Err(err) => {
+                warn!(error = %err, "system/callback event without a readable envelope; not dispatched");
+                return Vec::new();
+            }
+        };
+        matched
+            .into_iter()
+            .filter(|route| route.agent_package == envelope.request.requesting_agent_package)
+            .collect()
+    }
+
+    /// Settle the callback's own row: delivered once its agent accepted, left pending on a
+    /// failure, and undeliverable once no agent could receive it within the grace period.
+    async fn settle_event(
+        &self,
+        event: &ProducedEvent,
+        outcome: &EventDeliveryOutcome,
+    ) -> Result<EventSettlement> {
+        let store = callback_store().ok_or_else(|| {
+            BamlRtError::InvalidArgument(
+                "system/callback producer requires an installed callback store".to_string(),
+            )
+        })?;
+        let envelope = CallbackEnvelope::from_event(event)?;
+        let callback_ids = std::slice::from_ref(&envelope.callback_id);
+        let now_ms = now_unix_ms(clock_events::SYSTEM_CALLBACK_SETTLE);
+        let settled = if outcome.subscribers_matched == 0 {
+            let give_up_at = envelope
+                .scheduled_for_unix_ms
+                .saturating_add(CALLBACK_UNDELIVERABLE_AFTER_MS);
+            if now_ms >= give_up_at {
+                store
+                    .mark_callbacks_undeliverable(callback_ids, now_ms)
+                    .await?;
+                warn!(
+                    callback_id = %envelope.callback_id,
+                    source_key = %event.source_key,
+                    scheduled_for_unix_ms = envelope.scheduled_for_unix_ms,
+                    "system/callback undeliverable: no agent could receive it within the grace period"
+                );
+                "undeliverable"
+            } else {
+                debug!(
+                    callback_id = %envelope.callback_id,
+                    source_key = %event.source_key,
+                    "system/callback kept pending: no agent can receive it yet"
+                );
+                "awaiting_agent"
+            }
+        } else if outcome.all_accepted() {
+            store.mark_callbacks_delivered(callback_ids, now_ms).await?;
+            "delivered"
+        } else {
+            debug!(
+                callback_id = %envelope.callback_id,
+                "system/callback kept pending after a failed delivery; it will be emitted again"
+            );
+            "retry"
+        };
+        metrics::record_system_callback_settled(settled);
+        Ok(EventSettlement::ByProducer)
+    }
+}
+
+/// The fields of a callback event's message that delivery and settlement go by.
+#[derive(Debug, Deserialize)]
+struct CallbackEnvelope {
+    callback_id: String,
+    scheduled_for_unix_ms: u64,
+    request: CallbackEnvelopeRequest,
+}
+
+#[derive(Debug, Deserialize)]
+struct CallbackEnvelopeRequest {
+    requesting_agent_package: AgentPackageName,
+}
+
+impl CallbackEnvelope {
+    fn from_event(event: &ProducedEvent) -> Result<Self> {
+        let message = event.messages.first().ok_or_else(|| {
+            BamlRtError::InvalidArgument("system/callback event has no message".to_string())
+        })?;
+        serde_json::from_value(message.clone()).map_err(|err| {
+            BamlRtError::InvalidArgument(format!(
+                "system/callback event message is not a callback envelope: {err}"
+            ))
+        })
     }
 }
 
@@ -299,6 +339,7 @@ impl CallbackEventProducer {
                     "scheduling_context_id": scheduling_context_str.as_deref(),
                     "scheduling_task_id": scheduling_task_str.as_deref(),
                     "requesting_agent_id": callback.requesting_agent_id.as_deref(),
+                    "requesting_agent_package": callback.requesting_agent_package.as_str(),
                     "requesting_message_id": callback
                         .requesting_message_id
                         .as_ref()

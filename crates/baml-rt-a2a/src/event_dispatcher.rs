@@ -11,13 +11,17 @@
 //! - subscriber delivery failures remain sticky and keep the checkpoint pinned
 //! - events with no matching subscribers are logged and treated as handled so
 //!   the host does not stall an entire source on permanently unconsumed data
+//! - events the producer settles on its own rows ([`EventProducer::settle_event`])
+//!   never pin the checkpoint: a failed one is retried alone, not with its batch
 
 use std::{sync::Arc, time::Instant};
 
-use baml_rt_core::{BamlRtError, EventDeliveryOutcome, ProducedEvent, Result};
+use baml_rt_core::{
+    BamlRtError, EventDeliveryOutcome, ProducedEvent, PublishAttempt, Result,
+    matching_subscriber_routes,
+};
 use baml_rt_observability::metrics;
-use baml_rt_tools::{EventProducer, ProducerCheckpoint, ProducerRegistry};
-use baml_tools_system::callback_producer::CALLBACK_SOURCE_KIND;
+use baml_rt_tools::{EventProducer, EventSettlement, ProducerCheckpoint, ProducerRegistry};
 use tracing::{debug, warn};
 
 use crate::{AgentRegistry, RegistryDispatchPort};
@@ -76,7 +80,18 @@ impl EventDispatcher {
     /// Same as [`Self::deliver_event`], optionally attributing OTLP metrics to a bounded `producer_key`.
     pub async fn deliver_event_with_producer_key(
         &self,
+        event: ProducedEvent,
+        producer_key: Option<&str>,
+    ) -> Result<EventDeliveryOutcome> {
+        self.deliver(event, None, producer_key).await
+    }
+
+    /// Deliver one event to its subscribers, narrowed by `producer` when the event came
+    /// from one.
+    async fn deliver(
+        &self,
         mut event: ProducedEvent,
+        producer: Option<&dyn EventProducer>,
         producer_key: Option<&str>,
     ) -> Result<EventDeliveryOutcome> {
         if event.producer_key.is_none() {
@@ -84,14 +99,22 @@ impl EventDispatcher {
         }
         let published = event.as_published_event();
         let entries = self.registry.list_agents();
+        let matched = matching_subscriber_routes(&entries, &published);
+        let targets = match producer {
+            Some(producer) => producer.select_targets(&event, matched),
+            None => matched,
+        };
         let port = RegistryDispatchPort::new(self.registry.as_ref());
-        let outcome = self.publish_service.publish(&entries, event, &port).await?;
+        let outcome = self
+            .publish_service
+            .publish_to_targets(&targets, event, &port, PublishAttempt::First)
+            .await?;
         if outcome.subscribers_matched == 0 {
             warn!(
                 schema = %published.schema_version,
                 source_kind = %published.source_kind,
                 source_key = %published.source_key,
-                "no subscribed agents matched produced event; advancing checkpoint"
+                "no subscribed agents matched produced event"
             );
             metrics::record_event_dispatch_no_subscribers(producer_key.unwrap_or("unknown"));
             return Ok(outcome);
@@ -105,12 +128,8 @@ impl EventDispatcher {
         }
 
         if let Some(pk) = producer_key {
-            let outcome_label = if outcome.failures.is_empty() {
-                if outcome.subscribers_accepted == outcome.subscribers_matched {
-                    "all_accepted"
-                } else {
-                    "partial_rejection"
-                }
+            let outcome_label = if outcome.all_accepted() {
+                "all_accepted"
             } else {
                 "partial_rejection"
             };
@@ -124,6 +143,33 @@ impl EventDispatcher {
         Ok(outcome)
     }
 
+    /// Deliver one polled event and let its producer settle it.
+    ///
+    /// A settlement error leaves the producer's row unsettled, so the event is emitted again
+    /// (at-least-once). It stays the producer's to settle: it never pins the checkpoint of a
+    /// producer that settles its own rows.
+    async fn deliver_polled(
+        &self,
+        producer: &dyn EventProducer,
+        event: ProducedEvent,
+        key: &str,
+    ) -> Result<(EventDeliveryOutcome, EventSettlement)> {
+        let settled_event = event.clone();
+        let outcome = self.deliver(event, Some(producer), Some(key)).await?;
+        let settlement = match producer.settle_event(&settled_event, &outcome).await {
+            Ok(settlement) => settlement,
+            Err(err) => {
+                warn!(
+                    producer_key = %key,
+                    error = %err,
+                    "producer failed to settle delivered event; it will be emitted again"
+                );
+                EventSettlement::ByProducer
+            }
+        };
+        Ok((outcome, settlement))
+    }
+
     /// Poll all registered producers and deliver their events.
     ///
     /// Returns one `(producer_key, Result<EventDeliveryOutcome>)` per producer.
@@ -131,7 +177,7 @@ impl EventDispatcher {
     /// - `Err` means the poll failed or delivery hit a hard failure.
     /// - `Ok(outcome)` with non-empty `outcome.failures` means some subscribers
     ///   rejected or errored (partial failure). The checkpoint is **not** advanced
-    ///   in this case — only a fully clean delivery advances the cursor.
+    ///   in this case, unless every failed event was settled by its producer.
     pub async fn poll_and_deliver(
         &mut self,
     ) -> Vec<(
@@ -193,11 +239,7 @@ impl EventDispatcher {
                 failures: Vec::new(),
             };
             let mut short_circuit: Option<(BamlRtError, &'static str)> = None;
-            // `CallbackEventProducer` checkpoint payload reconciles rows as delivered on the next
-            // poll. Advancing after a zero-subscriber "delivery" would mark callbacks delivered
-            // without `handle_dispatch` ever running.
-            let system_callback_producer_key = CALLBACK_SOURCE_KIND;
-            let mut system_callback_blocked_on_zero_subscribers = false;
+            let mut checkpoint_pinned = false;
 
             let declared_kinds = producer.source_kinds();
             for event in events {
@@ -219,14 +261,11 @@ impl EventDispatcher {
                     short_circuit = Some((err, "validation_error"));
                     break;
                 }
-                match self
-                    .deliver_event_with_producer_key(event, Some(key.as_str()))
-                    .await
-                {
-                    Ok(outcome) => {
-                        if key == system_callback_producer_key && outcome.subscribers_matched == 0 {
-                            system_callback_blocked_on_zero_subscribers = true;
-                        }
+                match self.deliver_polled(producer.as_ref(), event, &key).await {
+                    Ok((outcome, settlement)) => {
+                        // Only an event left to the checkpoint holds it back on failure.
+                        checkpoint_pinned |= settlement == EventSettlement::ByCheckpoint
+                            && !outcome.failures.is_empty();
                         aggregate.subscribers_matched += outcome.subscribers_matched;
                         aggregate.subscribers_accepted += outcome.subscribers_accepted;
                         aggregate.acceptances.extend(outcome.acceptances);
@@ -248,35 +287,21 @@ impl EventDispatcher {
                 metrics::record_event_poll_producer(&key, kind, producer_start.elapsed(), 0);
                 results.push((key, Err(err)));
             } else {
-                // Only advance cursor if every event was delivered without failures.
-                if aggregate.failures.is_empty() && !system_callback_blocked_on_zero_subscribers {
+                // Advance unless an event left to the checkpoint failed delivery.
+                if !checkpoint_pinned {
                     self.producers.advance_checkpoint(&key, poll_checkpoint);
-                    metrics::record_event_poll_producer(
-                        &key,
-                        "success",
-                        producer_start.elapsed(),
-                        batch_len,
-                    );
-                } else if !aggregate.failures.is_empty() {
-                    metrics::record_event_poll_producer(
-                        &key,
-                        "partial_rejection",
-                        producer_start.elapsed(),
-                        batch_len,
-                    );
-                } else {
-                    warn!(
-                        producer_key = %key,
-                        "system/callback produced events but no agent subscription matched; \
-                         not advancing checkpoint (callbacks must not be reconciled as delivered)"
-                    );
-                    metrics::record_event_poll_producer(
-                        &key,
-                        "callback_no_subscribers",
-                        producer_start.elapsed(),
-                        batch_len,
-                    );
                 }
+                let outcome_label = if aggregate.failures.is_empty() {
+                    "success"
+                } else {
+                    "partial_rejection"
+                };
+                metrics::record_event_poll_producer(
+                    &key,
+                    outcome_label,
+                    producer_start.elapsed(),
+                    batch_len,
+                );
                 results.push((key, Ok(aggregate)));
             }
         }

@@ -59,7 +59,7 @@ pub fn system_callback_metadata() -> ToolFunctionMetadata {
     TypeBasedMetadataBuilder::<(), CallbackToolInput, CallbackToolOutput>::new(
         name,
         class_name,
-        "Schedules or cancels durable host-side callback events. Use this to ask the host to emit a future `system.callback.v1` dispatch on a stable source key through the normal event-delivery path.".to_string(),
+        "Schedules or cancels durable host-side callback events. Once `afterMs` has passed, the host dispatches a `system.callback.v1` event on the given source key to this agent only, and only if this agent's manifest subscriptions match that key. `afterMs` is a minimum delay. To wake other agents, emit an event with `system/emit_event` when the callback arrives.".to_string(),
     )
     .with_tags(vec![
         "system".to_string(),

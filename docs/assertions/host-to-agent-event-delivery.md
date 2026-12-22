@@ -126,6 +126,27 @@ Self-delivery exclusion does not stop a cycle between two agents (A emits to B, 
 - **Dispatch honours the Execution Lease and Revision Pinning.** Before `onDispatch` runs, for every source kind, the host admits the Context's pinned Revision for the subscriber and claims the `(Context, Agent)` Execution Lease, as conversational turns and Delegation do. When another boot holds the pair, the dispatch does not run here and counts as a delivery failure, so it is retried.
 - **No retry bound.** A subscriber that never accepts is retried on every sweep for as long as it is deployed and subscribed. Backoff, attempt limits and a dead-letter state are not implemented.
 
+## Scheduled Callbacks (`system/callback`)
+
+An agent calls `system/callback` during a turn to have the host dispatch a `system.callback.v1` event to it later. Each callback is one row in the runner state store, and that row is the source of truth for scheduling and delivery.
+
+### Delivery
+
+- **Only the scheduling agent receives it.** The row records the Agent Package that scheduled the callback, and only that agent is dispatched, provided its own manifest subscriptions match the callback's `sourceKey`. Another agent's subscription matching the same key does not receive it. To wake other agents, emit an event with `system/emit_event` when the callback arrives: that is the fan-out path, with a Task and a delivery record per subscriber.
+- **Settled per callback.** Once the agent accepts the dispatch, its row is marked delivered. One callback that fails or is rejected never causes others due in the same poll to be dispatched again. Each poll takes never-emitted callbacks first, then those retried least recently, so callbacks that keep failing cannot take every slot of a poll.
+- **At-least-once.** A callback the agent rejects (`accepted: false`) or fails stays pending and is dispatched again on the next cycle of the producer poll loop (`--event-poll-interval-secs`, 1 s when unset), until it is accepted. A redelivery carries the same `task_id` and `message_id` (`system/callback:<callbackId>`), so handlers must be idempotent.
+- **No agent to receive it.** When the scheduling agent is not deployed, or its subscriptions no longer match the key, the callback stays pending and is retried, so it survives a redeploy. Once it is 24 hours past its due time, it is marked `undeliverable` and no longer retried. The `baml_rt.system_callback.settled_total` counter reports every outcome.
+- **`afterMs` is a minimum delay.** A callback fires no earlier than `afterMs`. How much later depends on the poll interval and on what else the poll loop is delivering; issue #131 tracks bounding that.
+
+### Recurring jobs
+
+There is no recurring schedule. A recurring job is a callback whose handler schedules the next one:
+
+- **Make the reschedule idempotent.** Reschedule with a stable `dedupeKey` (for example the job name). A redelivered occurrence then dedupes against the successor it already scheduled instead of adding a second one. Dedupe only compares against callbacks not yet emitted, so the occurrence being handled does not block its own successor.
+- **Avoid drift.** `afterMs` counts from the reschedule call, so a job that always passes its period drifts by its handling time and poll lateness on every occurrence. Compute the next delay from the delivered `scheduled_for_unix_ms` instead: `scheduled_for_unix_ms + period - now`.
+- **`--max-hops` does not bound it.** Each callback dispatch starts a new chain at `hopCount` `0` (see [Causation metadata and `hopCount`](#causation-metadata-and-hopcount)), so a self-rescheduling handler runs until it stops itself.
+- **Stopping the job.** Cancel the pending successor with `op: "cancel"` and its `sourceKey` + `dedupeKey` (or its `callbackId`). An occurrence that is already due can no longer be cancelled, so give the handler its own stop condition as well.
+
 ## Dispatch Protocol
 
 The host delivers events to agents via `AgentDispatchRequest`:

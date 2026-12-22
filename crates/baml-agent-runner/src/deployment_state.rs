@@ -71,11 +71,14 @@ const SCHEMA_QUERIES: &[&str] = &[
     "DEFINE FIELD IF NOT EXISTS scheduled_for_unix_ms ON scheduled_callbacks TYPE int",
     "DEFINE FIELD IF NOT EXISTS requested_at_unix_ms ON scheduled_callbacks TYPE int",
     "DEFINE FIELD IF NOT EXISTS emitted_at_unix_ms ON scheduled_callbacks TYPE option<int>",
+    "DEFINE FIELD IF NOT EXISTS last_emitted_at_unix_ms ON scheduled_callbacks TYPE option<int>",
     "DEFINE FIELD IF NOT EXISTS delivered_at_unix_ms ON scheduled_callbacks TYPE option<int>",
     "DEFINE FIELD IF NOT EXISTS cancelled_at_unix_ms ON scheduled_callbacks TYPE option<int>",
     "DEFINE FIELD IF NOT EXISTS context_id ON scheduled_callbacks TYPE option<string>",
     "DEFINE FIELD IF NOT EXISTS task_id ON scheduled_callbacks TYPE option<string>",
     "DEFINE FIELD IF NOT EXISTS requesting_agent_id ON scheduled_callbacks TYPE option<string>",
+    "DEFINE FIELD IF NOT EXISTS requesting_agent_package ON scheduled_callbacks TYPE option<string>",
+    "DEFINE FIELD IF NOT EXISTS undeliverable_at_unix_ms ON scheduled_callbacks TYPE option<int>",
     "DEFINE FIELD IF NOT EXISTS requesting_message_id ON scheduled_callbacks TYPE option<string>",
     "DEFINE FIELD IF NOT EXISTS scheduling_context_id ON scheduled_callbacks TYPE option<string>",
     "DEFINE FIELD IF NOT EXISTS scheduling_task_id ON scheduled_callbacks TYPE option<string>",
@@ -165,13 +168,15 @@ impl DeploymentStateStore {
         Ok(())
     }
 
-    /// Full cutover: pending rows without scheduling scope cannot be delivered safely.
+    /// Full cutover: pending rows without scheduling scope, or without the Agent Package
+    /// that scheduled them (the only agent a callback is delivered to), cannot be delivered.
     async fn purge_pre_cutover_pending_callbacks(&self) -> Result<()> {
         let mut resp = self
             .db
             .query(format!(
                 "DELETE FROM {TBL_SCHEDULED_CALLBACKS} WHERE status = 'pending' \
-                 AND (scheduling_context_id IS NONE OR scheduling_task_id IS NONE) RETURN BEFORE"
+                 AND (scheduling_context_id IS NONE OR scheduling_task_id IS NONE \
+                      OR requesting_agent_package IS NONE) RETURN BEFORE"
             ))
             .await
             .map_err(to_write_err)?;
@@ -179,7 +184,7 @@ impl DeploymentStateStore {
         if !rows.is_empty() {
             warn!(
                 removed = rows.len(),
-                "removed pre-cutover pending scheduled_callbacks rows missing scheduling scope"
+                "removed pre-cutover pending scheduled_callbacks rows missing scheduling scope or agent package"
             );
         }
         Ok(())
@@ -601,6 +606,7 @@ impl DeploymentStateStore {
             scheduling_context_id: request.scheduling_context_id.clone(),
             scheduling_task_id: request.scheduling_task_id.clone(),
             requesting_agent_id: request.requesting_agent_id.clone(),
+            requesting_agent_package: request.requesting_agent_package.clone(),
             requesting_message_id: request.requesting_message_id.clone(),
         };
         self.upsert_callback_row(&callback, "pending", None, None, None)
@@ -649,6 +655,7 @@ impl DeploymentStateStore {
             scheduling_context_id: request.scheduling_context_id.clone(),
             scheduling_task_id: request.scheduling_task_id.clone(),
             requesting_agent_id: request.requesting_agent_id.clone(),
+            requesting_agent_package: request.requesting_agent_package.clone(),
             requesting_message_id: request.requesting_message_id.clone(),
         };
         self.upsert_callback_row(&callback, "pending", None, None, None)
@@ -712,10 +719,11 @@ impl DeploymentStateStore {
         let mut resp = self
             .db
             .query(format!(
-                "SELECT callback_id,source_key,dedupe_key,payload_json,scheduled_for_unix_ms,requested_at_unix_ms,context_id,task_id,scheduling_context_id,scheduling_task_id,requesting_agent_id,requesting_message_id \
+                "SELECT callback_id,source_key,dedupe_key,payload_json,scheduled_for_unix_ms,requested_at_unix_ms,context_id,task_id,scheduling_context_id,scheduling_task_id,requesting_agent_id,requesting_agent_package,requesting_message_id,last_emitted_at_unix_ms \
                  FROM {TBL_SCHEDULED_CALLBACKS} \
                  WHERE status = 'pending' AND scheduled_for_unix_ms <= $scheduled_for_unix_ms \
-                 ORDER BY scheduled_for_unix_ms ASC, callback_id ASC LIMIT $limit"
+                 ORDER BY last_emitted_at_unix_ms ASC, scheduled_for_unix_ms ASC, callback_id ASC \
+                 LIMIT $limit"
             ))
             .bind(("scheduled_for_unix_ms", now_unix_ms as i64))
             .bind(("limit", limit as i64))
@@ -761,6 +769,36 @@ impl DeploymentStateStore {
         debug!(
             updated_count,
             requested_count, delivered_at_unix_ms, "runner state marked callbacks delivered"
+        );
+        Ok(())
+    }
+
+    pub async fn mark_callbacks_undeliverable(
+        &self,
+        callback_ids: &[String],
+        undeliverable_at_unix_ms: u64,
+    ) -> Result<()> {
+        if callback_ids.is_empty() {
+            return Ok(());
+        }
+        let mut resp = self
+            .db
+            .query(format!(
+                "UPDATE {TBL_SCHEDULED_CALLBACKS} SET \
+                    status = 'undeliverable', \
+                    undeliverable_at_unix_ms = $undeliverable_at_unix_ms \
+                 WHERE callback_id INSIDE $callback_ids AND status = 'pending'"
+            ))
+            .bind(("callback_ids", callback_ids.to_vec()))
+            .bind(("undeliverable_at_unix_ms", undeliverable_at_unix_ms as i64))
+            .await
+            .map_err(to_write_err)?;
+        let updated_rows: Vec<serde_json::Value> = resp.take(0).map_err(to_read_err)?;
+        debug!(
+            updated_count = updated_rows.len(),
+            requested_count = callback_ids.len(),
+            undeliverable_at_unix_ms,
+            "runner state marked callbacks undeliverable"
         );
         Ok(())
     }
@@ -828,6 +866,19 @@ impl DeploymentStateStore {
                 .await
                 .map_err(to_write_err)?;
         }
+        if !eligible_ids.is_empty() {
+            self.db
+                .query(format!(
+                    "UPDATE {TBL_SCHEDULED_CALLBACKS} SET \
+                        last_emitted_at_unix_ms = $emitted_at_unix_ms \
+                     WHERE callback_id INSIDE $callback_ids \
+                       AND status = 'pending'"
+                ))
+                .bind(("callback_ids", eligible_ids.clone()))
+                .bind(("emitted_at_unix_ms", emitted_at_unix_ms as i64))
+                .await
+                .map_err(to_write_err)?;
+        }
         if eligible_ids.len() < callback_ids.len() {
             debug!(
                 requested_count = callback_ids.len(),
@@ -845,7 +896,7 @@ impl DeploymentStateStore {
         let mut resp = self
             .db
             .query(format!(
-                "SELECT callback_id,source_key,dedupe_key,payload_json,scheduled_for_unix_ms,requested_at_unix_ms,context_id,task_id,scheduling_context_id,scheduling_task_id,requesting_agent_id,requesting_message_id \
+                "SELECT callback_id,source_key,dedupe_key,payload_json,scheduled_for_unix_ms,requested_at_unix_ms,context_id,task_id,scheduling_context_id,scheduling_task_id,requesting_agent_id,requesting_agent_package,requesting_message_id \
                  FROM {TBL_SCHEDULED_CALLBACKS} \
                  WHERE callback_id = $callback_id AND status = 'pending' AND emitted_at_unix_ms = NONE LIMIT 1"
             ))
@@ -864,7 +915,7 @@ impl DeploymentStateStore {
         let mut resp = self
             .db
             .query(format!(
-                "SELECT callback_id,source_key,dedupe_key,payload_json,scheduled_for_unix_ms,requested_at_unix_ms,context_id,task_id,scheduling_context_id,scheduling_task_id,requesting_agent_id,requesting_message_id \
+                "SELECT callback_id,source_key,dedupe_key,payload_json,scheduled_for_unix_ms,requested_at_unix_ms,context_id,task_id,scheduling_context_id,scheduling_task_id,requesting_agent_id,requesting_agent_package,requesting_message_id \
                  FROM {TBL_SCHEDULED_CALLBACKS} \
                  WHERE source_key = $source_key AND dedupe_key = $dedupe_key AND status = 'pending' AND emitted_at_unix_ms = NONE LIMIT 1"
             ))
@@ -905,6 +956,7 @@ impl DeploymentStateStore {
                     scheduling_context_id = $scheduling_context_id, \
                     scheduling_task_id = $scheduling_task_id, \
                     requesting_agent_id = $requesting_agent_id, \
+                    requesting_agent_package = $requesting_agent_package, \
                     requesting_message_id = $requesting_message_id \
                  WHERE callback_id = $callback_id"
             ))
@@ -959,6 +1011,10 @@ impl DeploymentStateStore {
                     .map(|value| value.as_str().to_string()),
             ))
             .bind(("requesting_agent_id", callback.requesting_agent_id.clone()))
+            .bind((
+                "requesting_agent_package",
+                callback.requesting_agent_package.as_str().to_string(),
+            ))
             .bind((
                 "requesting_message_id",
                 callback
@@ -1066,6 +1122,7 @@ fn parse_callback_row(row: serde_json::Value) -> Result<StoredCallback> {
         scheduling_task_id: Option<String>,
         #[serde(default)]
         requesting_agent_id: Option<String>,
+        requesting_agent_package: String,
         #[serde(default)]
         requesting_message_id: Option<String>,
     }
@@ -1097,6 +1154,13 @@ fn parse_callback_row(row: serde_json::Value) -> Result<StoredCallback> {
             baml_rt_core::ids::TaskId::from_external(baml_rt_core::ids::ExternalId::new(value))
         }),
         requesting_agent_id: parsed.requesting_agent_id,
+        requesting_agent_package: AgentPackageName::parse(&parsed.requesting_agent_package)
+            .ok_or_else(|| {
+                BamlRtError::InvalidArgument(format!(
+                    "invalid callback requesting_agent_package from state DB: {}",
+                    parsed.requesting_agent_package
+                ))
+            })?,
         requesting_message_id: parsed
             .requesting_message_id
             .map(baml_rt_core::ids::MessageId::from),
@@ -1204,6 +1268,18 @@ impl CallbackStore for DeploymentStateStore {
     ) -> Result<()> {
         DeploymentStateStore::mark_callbacks_delivered(self, callback_ids, delivered_at_unix_ms)
             .await
+    }
+    async fn mark_callbacks_undeliverable(
+        &self,
+        callback_ids: &[String],
+        undeliverable_at_unix_ms: u64,
+    ) -> Result<()> {
+        DeploymentStateStore::mark_callbacks_undeliverable(
+            self,
+            callback_ids,
+            undeliverable_at_unix_ms,
+        )
+        .await
     }
 }
 
@@ -1459,6 +1535,7 @@ mod tests {
                 scheduling_context_id: Some(sched_ctx),
                 scheduling_task_id: Some(sched_task),
                 requesting_agent_id: Some("agent-immediate".into()),
+                requesting_agent_package: AgentPackageName::parse("coordinator-agent").unwrap(),
                 requesting_message_id: None,
             })
             .await
@@ -1493,6 +1570,7 @@ mod tests {
                 scheduling_context_id: Some(ContextId::new(12, 2)),
                 scheduling_task_id: Some(TaskId::from_external(ExternalId::new("task-99"))),
                 requesting_agent_id: Some("agent-42".to_string()),
+                requesting_agent_package: AgentPackageName::parse("coordinator-agent").unwrap(),
                 requesting_message_id: Some(MessageId::from("msg-77")),
             })
             .await
@@ -1509,6 +1587,7 @@ mod tests {
                 scheduling_context_id: Some(ContextId::new(12, 2)),
                 scheduling_task_id: Some(TaskId::from_external(ExternalId::new("task-99"))),
                 requesting_agent_id: Some("agent-42".to_string()),
+                requesting_agent_package: AgentPackageName::parse("coordinator-agent").unwrap(),
                 requesting_message_id: Some(MessageId::from("msg-78")),
             })
             .await
@@ -1523,6 +1602,10 @@ mod tests {
         assert_eq!(due[0].callback_id, scheduled.callback.callback_id);
         assert_eq!(due[0].source_key, "coordinator-agent:resume");
         assert_eq!(due[0].requesting_agent_id.as_deref(), Some("agent-42"));
+        assert_eq!(
+            due[0].requesting_agent_package.as_str(),
+            "coordinator-agent"
+        );
         assert_eq!(
             due[0].context_id.as_ref().map(|c| c.as_str()),
             Some("ctx-12-2")
@@ -1549,6 +1632,102 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn due_callbacks_list_never_emitted_before_retried() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let store = DeploymentStateStore::open(&dir.path().join("state.db"))
+            .await
+            .unwrap();
+        let mut ids = Vec::new();
+        for (label, due_at) in [("retried", 10), ("fresh", 20)] {
+            let task_id = TaskId::from_external(ExternalId::new(format!("task-{label}")));
+            let scheduled = store
+                .schedule_callback(&ScheduleCallbackRequest {
+                    source_key: format!("coordinator-agent:{label}"),
+                    dedupe_key: None,
+                    payload: serde_json::json!({}),
+                    scheduled_for_unix_ms: due_at,
+                    requested_at_unix_ms: 5,
+                    context_id: Some(ContextId::new(12, 4)),
+                    task_id: Some(task_id.clone()),
+                    scheduling_context_id: Some(ContextId::new(12, 4)),
+                    scheduling_task_id: Some(task_id),
+                    requesting_agent_id: None,
+                    requesting_agent_package: AgentPackageName::parse("coordinator-agent").unwrap(),
+                    requesting_message_id: None,
+                })
+                .await
+                .unwrap();
+            ids.push(scheduled.callback.callback_id);
+        }
+        // The earlier callback was emitted and is still pending, as after a failed delivery.
+        store
+            .mark_callbacks_emitted(std::slice::from_ref(&ids[0]), 100)
+            .await
+            .unwrap();
+
+        let due = store.list_due_callbacks(1_000, 1).await.unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(
+            due[0].callback_id, ids[1],
+            "a never-emitted callback goes first"
+        );
+    }
+
+    #[tokio::test]
+    async fn undeliverable_callbacks_leave_the_due_list() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let store = DeploymentStateStore::open(&dir.path().join("state.db"))
+            .await
+            .unwrap();
+        let scheduled = store
+            .schedule_callback(&ScheduleCallbackRequest {
+                source_key: "gone-agent:timer".to_string(),
+                dedupe_key: None,
+                payload: serde_json::json!({}),
+                scheduled_for_unix_ms: 10,
+                requested_at_unix_ms: 5,
+                context_id: Some(ContextId::new(12, 3)),
+                task_id: Some(TaskId::from_external(ExternalId::new("task-gone"))),
+                scheduling_context_id: Some(ContextId::new(12, 3)),
+                scheduling_task_id: Some(TaskId::from_external(ExternalId::new("task-gone"))),
+                requesting_agent_id: None,
+                requesting_agent_package: AgentPackageName::parse("gone-agent").unwrap(),
+                requesting_message_id: None,
+            })
+            .await
+            .unwrap();
+        let callback_ids = std::slice::from_ref(&scheduled.callback.callback_id);
+
+        store
+            .mark_callbacks_undeliverable(callback_ids, 20)
+            .await
+            .unwrap();
+
+        assert!(
+            store
+                .list_due_callbacks(1_000, 10)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        // Terminal: a later delivery mark does not resurrect it.
+        store
+            .mark_callbacks_delivered(callback_ids, 30)
+            .await
+            .unwrap();
+        let mut resp = store
+            .db
+            .query(format!(
+                "SELECT status FROM {TBL_SCHEDULED_CALLBACKS} WHERE callback_id = $callback_id"
+            ))
+            .bind(("callback_id", scheduled.callback.callback_id.clone()))
+            .await
+            .unwrap();
+        let rows: Vec<serde_json::Value> = resp.take(0).unwrap();
+        assert_eq!(rows[0]["status"], "undeliverable");
+    }
+
+    #[tokio::test]
     async fn emitted_callbacks_do_not_block_rescheduling_same_dedupe_key() {
         let store = DeploymentStateStore::open_in_memory().await.unwrap();
         let first = store
@@ -1563,6 +1742,7 @@ mod tests {
                 scheduling_context_id: Some(ContextId::new(99, 1)),
                 scheduling_task_id: Some(TaskId::from_external(ExternalId::new("sched-agent-42"))),
                 requesting_agent_id: Some("agent-42".to_string()),
+                requesting_agent_package: AgentPackageName::parse("coordinator-agent").unwrap(),
                 requesting_message_id: None,
             })
             .await
@@ -1590,6 +1770,7 @@ mod tests {
                 scheduling_context_id: Some(ContextId::new(99, 1)),
                 scheduling_task_id: Some(TaskId::from_external(ExternalId::new("sched-agent-42"))),
                 requesting_agent_id: Some("agent-42".to_string()),
+                requesting_agent_package: AgentPackageName::parse("coordinator-agent").unwrap(),
                 requesting_message_id: None,
             })
             .await

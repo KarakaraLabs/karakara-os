@@ -6,10 +6,7 @@ use std::{
     collections::HashMap,
     fs,
     path::PathBuf,
-    sync::{
-        Arc, OnceLock,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::{Arc, OnceLock, atomic::Ordering},
 };
 
 use async_trait::async_trait;
@@ -20,13 +17,14 @@ use baml_rt::{
 };
 use baml_rt_core::{
     A2aRequestHandler, A2aStreamChunk, A2aWireRequest, AgentDiscoveryEntry, AgentLister,
-    BamlRtError, BusStream, ContextId, DISPATCH_METADATA_SCHEDULING_CONTEXT_ID,
-    DISPATCH_METADATA_SCHEDULING_TASK_ID, Result,
+    AgentPackageName, BamlRtError, BusStream, ContextId, DISPATCH_METADATA_SCHEDULING_CONTEXT_ID,
+    DISPATCH_METADATA_SCHEDULING_TASK_ID, EventDeliveryOutcome, Result,
     context::{self, InvocationScope},
     ids::{AgentId, ExternalId, MessageId, TaskId, UuidId},
 };
 use baml_rt_tools::{
-    EventProducerBuildContext, ProducerCheckpoint, SessionPlanTypeName, ToolRegistry, ToolStep,
+    EventProducerBuildContext, EventSettlement, ProducerCheckpoint, SessionPlanTypeName,
+    ToolRegistry, ToolStep,
 };
 use baml_tools_system::{
     CallbackToolInput, SystemBundle,
@@ -38,13 +36,14 @@ use baml_tools_system::{
         build_callback_event_producers,
     },
     callback_store::{
-        CallbackStore, CancelCallbackSelector, ScheduleCallbackRequest, ScheduleCallbackResult,
-        StoredCallback, clear_callback_store, install_callback_store,
+        CallbackStore, ScheduleCallbackRequest, StoredCallback, clear_callback_store,
+        install_callback_store,
     },
     metadata::system_callback_metadata,
 };
 use futures_util::stream;
 use serde_json::{Value, json};
+use test_support::callback_store::MemoryCallbackStore;
 
 struct MockA2aHandler;
 
@@ -93,7 +92,22 @@ fn test_registry() -> Arc<ToolRegistry> {
             Arc::new(MockA2aHandler),
         ))
         .unwrap();
+    registry.set_agent_package(test_agent_package());
     registry
+}
+
+/// Delivery outcome of a callback its scheduling agent accepted.
+fn accepted_outcome() -> EventDeliveryOutcome {
+    EventDeliveryOutcome {
+        subscribers_matched: 1,
+        subscribers_accepted: 1,
+        acceptances: Vec::new(),
+        failures: Vec::new(),
+    }
+}
+
+fn test_agent_package() -> AgentPackageName {
+    AgentPackageName::parse("callback-test-agent").unwrap()
 }
 
 async fn invoke_callback_tool(
@@ -251,34 +265,6 @@ impl LLMInterceptor for StubCallbackPlanInterceptor {
     }
 }
 
-#[derive(Clone)]
-struct MemoryCallbackStore {
-    next_id: Arc<AtomicU64>,
-    rows: Arc<tokio::sync::Mutex<Vec<MemoryCallbackRow>>>,
-}
-
-#[derive(Clone)]
-struct MemoryCallbackRow {
-    callback: StoredCallback,
-    status: &'static str,
-    emitted_at_unix_ms: Option<u64>,
-}
-
-impl Default for MemoryCallbackStore {
-    fn default() -> Self {
-        Self {
-            next_id: Arc::new(AtomicU64::new(1)),
-            rows: Arc::new(tokio::sync::Mutex::new(Vec::new())),
-        }
-    }
-}
-
-impl MemoryCallbackStore {
-    async fn snapshot(&self) -> Vec<MemoryCallbackRow> {
-        self.rows.lock().await.clone()
-    }
-}
-
 struct ToggleDeliveryGate {
     allow: Arc<std::sync::atomic::AtomicBool>,
 }
@@ -287,143 +273,6 @@ struct ToggleDeliveryGate {
 impl CallbackDeliveryGate for ToggleDeliveryGate {
     async fn can_emit_callback(&self, _callback: &StoredCallback) -> Result<bool> {
         Ok(self.allow.load(Ordering::Relaxed))
-    }
-}
-
-#[async_trait]
-impl CallbackStore for MemoryCallbackStore {
-    async fn schedule_callback(
-        &self,
-        request: ScheduleCallbackRequest,
-    ) -> Result<ScheduleCallbackResult> {
-        let mut rows = self.rows.lock().await;
-        if let Some(dedupe_key) = &request.dedupe_key
-            && let Some(existing) = rows.iter().find(|row| {
-                row.status == "pending"
-                    && row.emitted_at_unix_ms.is_none()
-                    && row.callback.source_key == request.source_key
-                    && row.callback.dedupe_key.as_deref() == Some(dedupe_key.as_str())
-            })
-        {
-            return Ok(ScheduleCallbackResult {
-                callback: existing.callback.clone(),
-                created: false,
-            });
-        }
-
-        let callback = StoredCallback {
-            callback_id: format!("cb-{}", self.next_id.fetch_add(1, Ordering::Relaxed)),
-            source_key: request.source_key,
-            dedupe_key: request.dedupe_key,
-            payload: request.payload,
-            scheduled_for_unix_ms: request.scheduled_for_unix_ms,
-            requested_at_unix_ms: request.requested_at_unix_ms,
-            context_id: request.context_id,
-            task_id: request.task_id,
-            scheduling_context_id: request.scheduling_context_id,
-            scheduling_task_id: request.scheduling_task_id,
-            requesting_agent_id: request.requesting_agent_id,
-            requesting_message_id: request.requesting_message_id,
-        };
-        rows.push(MemoryCallbackRow {
-            callback: callback.clone(),
-            status: "pending",
-            emitted_at_unix_ms: None,
-        });
-        Ok(ScheduleCallbackResult {
-            callback,
-            created: true,
-        })
-    }
-
-    async fn cancel_callback(
-        &self,
-        selector: CancelCallbackSelector,
-    ) -> Result<Option<StoredCallback>> {
-        let mut rows = self.rows.lock().await;
-        let found = rows.iter_mut().find(|row| {
-            if row.status != "pending" {
-                return false;
-            }
-            if row.emitted_at_unix_ms.is_some() {
-                return false;
-            }
-            match &selector {
-                CancelCallbackSelector::CallbackId(callback_id) => {
-                    row.callback.callback_id == *callback_id
-                }
-                CancelCallbackSelector::DedupeKey {
-                    source_key,
-                    dedupe_key,
-                } => {
-                    row.callback.source_key == *source_key
-                        && row.callback.dedupe_key.as_deref() == Some(dedupe_key.as_str())
-                }
-            }
-        });
-        match found {
-            Some(row) => {
-                row.status = "cancelled";
-                Ok(Some(row.callback.clone()))
-            }
-            None => Ok(None),
-        }
-    }
-
-    async fn list_due_callbacks(
-        &self,
-        now_unix_ms: u64,
-        limit: usize,
-    ) -> Result<Vec<StoredCallback>> {
-        let mut callbacks = self
-            .rows
-            .lock()
-            .await
-            .iter()
-            .filter(|row| {
-                row.status == "pending" && row.callback.scheduled_for_unix_ms <= now_unix_ms
-            })
-            .map(|row| row.callback.clone())
-            .collect::<Vec<_>>();
-        callbacks.sort_by(|left, right| {
-            left.scheduled_for_unix_ms
-                .cmp(&right.scheduled_for_unix_ms)
-                .then_with(|| left.callback_id.cmp(&right.callback_id))
-        });
-        callbacks.truncate(limit);
-        Ok(callbacks)
-    }
-
-    async fn mark_callbacks_emitted(
-        &self,
-        callback_ids: &[String],
-        emitted_at_unix_ms: u64,
-    ) -> Result<Vec<String>> {
-        let mut rows = self.rows.lock().await;
-        let mut emitted_ids = Vec::new();
-        for row in rows.iter_mut() {
-            if row.status == "pending" && callback_ids.contains(&row.callback.callback_id) {
-                if row.emitted_at_unix_ms.is_none() {
-                    row.emitted_at_unix_ms = Some(emitted_at_unix_ms);
-                }
-                emitted_ids.push(row.callback.callback_id.clone());
-            }
-        }
-        Ok(emitted_ids)
-    }
-
-    async fn mark_callbacks_delivered(
-        &self,
-        callback_ids: &[String],
-        _delivered_at_unix_ms: u64,
-    ) -> Result<()> {
-        let mut rows = self.rows.lock().await;
-        for row in rows.iter_mut() {
-            if row.status == "pending" && callback_ids.contains(&row.callback.callback_id) {
-                row.status = "delivered";
-            }
-        }
-        Ok(())
     }
 }
 
@@ -544,6 +393,11 @@ async fn callback_tool_schedules_and_dedupes_against_pending_rows() {
         rows[0].callback.requesting_agent_id.as_deref(),
         Some(agent_id.as_str())
     );
+    assert_eq!(
+        rows[0].callback.requesting_agent_package,
+        test_agent_package(),
+        "the callback is addressed to the agent that scheduled it"
+    );
 
     clear_callback_store();
 }
@@ -659,6 +513,9 @@ async fn callback_plan_from_baml_invocation_executes_wrapped_payloads() {
             Arc::new(MockA2aHandler),
         ))
         .expect("register system bundle");
+    manager
+        .tool_registry()
+        .set_agent_package(test_agent_package());
     manager
         .register_llm_interceptor(StubCallbackPlanInterceptor)
         .await;
@@ -1025,6 +882,41 @@ async fn callback_tool_schedule_requires_active_task_scope() {
 }
 
 #[tokio::test]
+async fn callback_tool_schedule_requires_agent_package() {
+    let _suite_guard = suite_lock().lock().await;
+    clear_callback_store();
+    install_callback_store(Arc::new(MemoryCallbackStore::default()));
+
+    let registry = Arc::new(ToolRegistry::new());
+    registry
+        .register_bundle(SystemBundle::new(
+            Arc::new(EmptyAgentList),
+            registry.clone(),
+            Arc::new(MockA2aHandler),
+        ))
+        .unwrap();
+
+    let step = invoke_callback_tool(
+        registry.as_ref(),
+        &test_context_id(),
+        &test_agent_id(),
+        Some(&test_task_id()),
+        json!({
+            "op": "schedule",
+            "afterMs": 250,
+            "sourceKey": "coordinator-agent:follow-up",
+            "payload": { "kind": "reminder" }
+        }),
+    )
+    .await;
+    assert!(expect_error_message(step).ends_with(
+        "system/callback schedule requires a deployed agent package to deliver the callback to"
+    ));
+
+    clear_callback_store();
+}
+
+#[tokio::test]
 async fn callback_tool_cancel_returns_false_for_nonexistent_id() {
     let _suite_guard = suite_lock().lock().await;
     clear_callback_store();
@@ -1262,6 +1154,7 @@ async fn callback_producer_errors_on_invalid_stored_source_key() {
             scheduling_context_id: Some(test_context_id()),
             scheduling_task_id: Some(test_task_id()),
             requesting_agent_id: None,
+            requesting_agent_package: test_agent_package(),
             requesting_message_id: None,
         })
         .await
@@ -1317,6 +1210,7 @@ async fn callback_producer_defers_until_delivery_gate_opens() {
             scheduling_context_id: Some(test_context_id()),
             scheduling_task_id: Some(test_task_id()),
             requesting_agent_id: Some(test_agent_id().as_str().to_string()),
+            requesting_agent_package: test_agent_package(),
             requesting_message_id: None,
         })
         .await
@@ -1365,7 +1259,7 @@ async fn callback_producer_defers_until_delivery_gate_opens() {
 }
 
 #[tokio::test]
-async fn callback_producer_polls_and_reconciles_delivery() {
+async fn callback_producer_polls_and_settles_delivery() {
     let _suite_guard = suite_lock().lock().await;
     clear_callback_store();
     let store = Arc::new(MemoryCallbackStore::default());
@@ -1383,6 +1277,7 @@ async fn callback_producer_polls_and_reconciles_delivery() {
             scheduling_context_id: Some(ContextId::new(50, 4)),
             scheduling_task_id: Some(TaskId::from_external(ExternalId::new("task-resume-1"))),
             requesting_agent_id: Some("agent-123".to_string()),
+            requesting_agent_package: test_agent_package(),
             requesting_message_id: Some(MessageId::from("msg-123")),
         })
         .await
@@ -1461,135 +1356,25 @@ async fn callback_producer_polls_and_reconciles_delivery() {
         meta[DISPATCH_METADATA_SCHEDULING_TASK_ID].as_str(),
         Some("task-resume-1")
     );
-    assert!(first_poll.checkpoint.value().is_some());
-    assert_eq!(
-        serde_json::from_str::<Value>(first_poll.checkpoint.value().unwrap()).unwrap(),
-        json!({
-            "delivered_callback_ids": [scheduled.callback.callback_id]
-        })
+    assert!(
+        first_poll.checkpoint.value().is_none(),
+        "callbacks are settled on their own rows, not through the checkpoint"
     );
+
+    // An accepted delivery settles that row alone.
+    let settlement = producers[0]
+        .settle_event(&first_poll.events[0], &accepted_outcome())
+        .await
+        .unwrap();
+    assert_eq!(settlement, EventSettlement::ByProducer);
     assert_eq!(
-        store
-            .snapshot()
-            .await
-            .into_iter()
-            .filter(|row| row.status == "pending" && row.emitted_at_unix_ms.is_some())
-            .count(),
-        1
+        store.status(&scheduled.callback.callback_id).await,
+        Some("delivered")
     );
 
     let second_poll = producers[0].poll(&first_poll.checkpoint).await.unwrap();
     assert!(second_poll.events.is_empty());
-    assert_eq!(
-        serde_json::from_str::<Value>(second_poll.checkpoint.value().unwrap()).unwrap(),
-        json!({
-            "delivered_callback_ids": []
-        })
-    );
-    assert_eq!(
-        store
-            .snapshot()
-            .await
-            .into_iter()
-            .filter(|row| row.status == "delivered")
-            .count(),
-        1
-    );
-
-    let third_poll = producers[0].poll(&second_poll.checkpoint).await.unwrap();
-    assert!(third_poll.events.is_empty());
-    assert!(third_poll.checkpoint.value().is_none());
-
-    clear_callback_store();
-}
-
-#[tokio::test]
-async fn callback_producer_reconciles_after_simulated_restart() {
-    let _suite_guard = suite_lock().lock().await;
-    clear_callback_store();
-    let store = Arc::new(MemoryCallbackStore::default());
-    install_callback_store(store.clone());
-
-    let scheduled = store
-        .schedule_callback(ScheduleCallbackRequest {
-            source_key: "coordinator-agent:resume".to_string(),
-            dedupe_key: None,
-            payload: json!({"goal": "resume"}),
-            scheduled_for_unix_ms: 0,
-            requested_at_unix_ms: 0,
-            context_id: Some(ContextId::new(50, 4)),
-            task_id: None,
-            scheduling_context_id: Some(ContextId::new(50, 4)),
-            scheduling_task_id: Some(TaskId::from_external(ExternalId::new("sched-restart-1"))),
-            requesting_agent_id: None,
-            requesting_message_id: None,
-        })
-        .await
-        .unwrap();
-
-    // First producer polls and returns events + checkpoint.
-    let first_producers = build_callback_event_producers(EventProducerBuildContext {
-        metadata: system_callback_metadata(),
-        config: None,
-        persisted_checkpoints: Arc::new(HashMap::new()),
-        ingress_store: None,
-    })
-    .await
-    .unwrap();
-    let first_poll = first_producers[0]
-        .poll(&ProducerCheckpoint::none())
-        .await
-        .unwrap();
-    assert_eq!(first_poll.events.len(), 1);
-    assert_eq!(
-        first_poll.events[0].messages[0]["callback_id"].as_str(),
-        Some(scheduled.callback.callback_id.as_str())
-    );
-
-    // Simulate crash: checkpoint was persisted but mark_callbacks_delivered
-    // never ran because the host died before the next poll. The callback is
-    // still "pending" in the store.
-    assert_eq!(
-        store
-            .snapshot()
-            .await
-            .into_iter()
-            .filter(|row| row.status == "pending")
-            .count(),
-        1
-    );
-
-    // Build a fresh producer (simulating process restart) and pass the
-    // persisted checkpoint from the prior run to the first poll.
-    let restart_producers = build_callback_event_producers(EventProducerBuildContext {
-        metadata: system_callback_metadata(),
-        config: None,
-        persisted_checkpoints: Arc::new(HashMap::new()),
-        ingress_store: None,
-    })
-    .await
-    .unwrap();
-    let restart_poll = restart_producers[0]
-        .poll(&first_poll.checkpoint)
-        .await
-        .unwrap();
-
-    // The reconciliation path should have marked the callback delivered,
-    // and since there are no new due callbacks the poll returns empty.
-    assert!(
-        restart_poll.events.is_empty(),
-        "no new events expected after reconciliation"
-    );
-    assert_eq!(
-        store
-            .snapshot()
-            .await
-            .into_iter()
-            .filter(|row| row.status == "delivered")
-            .count(),
-        1,
-        "reconciliation should have marked the callback delivered"
-    );
+    assert!(second_poll.checkpoint.value().is_none());
 
     clear_callback_store();
 }
@@ -1613,6 +1398,7 @@ async fn callback_producer_redelivers_pending_rows_when_checkpoint_is_missing() 
             scheduling_context_id: Some(test_context_id()),
             scheduling_task_id: Some(test_task_id()),
             requesting_agent_id: Some("agent-123".to_string()),
+            requesting_agent_package: test_agent_package(),
             requesting_message_id: None,
         })
         .await
@@ -1674,6 +1460,7 @@ async fn callback_producer_respects_max_poll_limit() {
                     "bulk-sched-{i}"
                 )))),
                 requesting_agent_id: None,
+                requesting_agent_package: test_agent_package(),
                 requesting_message_id: None,
             })
             .await
@@ -1699,7 +1486,13 @@ async fn callback_producer_respects_max_poll_limit() {
         "first poll should return at most MAX_CALLBACKS_PER_POLL events"
     );
 
-    // Mark the first batch delivered, then poll again for the remainder.
+    // Settle the first batch as delivered, then poll again for the remainder.
+    for event in &first_poll.events {
+        producers[0]
+            .settle_event(event, &accepted_outcome())
+            .await
+            .unwrap();
+    }
     let second_poll = producers[0].poll(&first_poll.checkpoint).await.unwrap();
     assert_eq!(
         second_poll.events.len(),

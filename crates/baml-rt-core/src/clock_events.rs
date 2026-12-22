@@ -49,6 +49,7 @@ pub const SYSTEM_CALLBACK_DUE_POLL: &str = "system_callback_due_poll";
 pub const SYSTEM_CALLBACK_EMIT: &str = "system_callback_emit";
 pub const SYSTEM_CALLBACK_MARK_EMITTED: &str = "system_callback_mark_emitted";
 pub const SYSTEM_CALLBACK_SCHEDULE: &str = "system_callback_schedule";
+pub const SYSTEM_CALLBACK_SETTLE: &str = "system_callback_settle";
 pub const TASK_DAEMON_BATCH: &str = "task_daemon_batch";
 pub const TASK_DAEMON_PUBLISH: &str = "task_daemon_publish";
 pub const HOST_INGRESS_POLL_USER: &str = "host_ingress_poll_user";

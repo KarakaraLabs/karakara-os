@@ -105,6 +105,13 @@ async fn schedule_callback(
         )
     })?;
     let scheduling_context_id = session_ctx.context_id.clone();
+    // A callback is delivered only to the agent that scheduled it, so it needs an address.
+    let requesting_agent_package = session_ctx.agent_package.clone().ok_or_else(|| {
+        BamlRtError::InvalidArgument(
+            "system/callback schedule requires a deployed agent package to deliver the callback to"
+                .to_string(),
+        )
+    })?;
 
     let (context_id, task_id) = match input.continuation.unwrap_or_default() {
         CallbackContinuationMode::Detached => (
@@ -135,6 +142,7 @@ async fn schedule_callback(
         scheduling_context_id: Some(scheduling_context_id.clone()),
         scheduling_task_id: Some(scheduling_task_id.clone()),
         requesting_agent_id: Some(session_ctx.agent_id.as_str().to_string()),
+        requesting_agent_package,
         requesting_message_id: None,
     };
 

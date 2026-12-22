@@ -163,6 +163,15 @@ pub struct EventDeliveryOutcome {
     pub failures: Vec<(AgentRouteKey, SubscriberDeliveryFailure)>,
 }
 
+impl EventDeliveryOutcome {
+    /// At least one subscriber matched, and every matched subscriber accepted.
+    pub fn all_accepted(&self) -> bool {
+        self.subscribers_matched > 0
+            && self.failures.is_empty()
+            && self.subscribers_accepted == self.subscribers_matched
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;

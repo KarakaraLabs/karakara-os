@@ -63,8 +63,8 @@ pub use bundles::{BundleRegistrar, BundleType, Support};
 pub use config_resolver::ConfigResolver;
 pub use event_producer::{
     EventProducer, EventProducerBuildContext, EventProducerBuildFuture, EventProducerProvider,
-    ProducerCheckpoint, ProducerPoll, ProducerRegistry, load_configured_event_producers,
-    load_configured_event_producers_with_checkpoints,
+    EventSettlement, ProducerCheckpoint, ProducerPoll, ProducerRegistry,
+    load_configured_event_producers, load_configured_event_producers_with_checkpoints,
 };
 pub use event_source_type::{
     EventSourceTypeDescriptor, EventSourceTypeDescriptorProvider,

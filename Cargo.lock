@@ -2201,6 +2201,7 @@ dependencies = [
  "baml-rt",
  "baml-rt-conversation",
  "baml-rt-core",
+ "baml-rt-observability",
  "baml-rt-provenance",
  "baml-rt-tools",
  "baml-tools-calculator",
