@@ -29,15 +29,15 @@ type ToolChoice = WeatherTool | CalculatorTool
 
 // Function that returns which tool to call
 function ChooseTool(user_message: string) -> ToolChoice {
-  client OpenRouterGPT
-  prompt #"
-    The user said: {{ user_message }}
+  client: OpenRouterGPT()
+  prompt: `
+    The user said: ${user_message}
 
     Determine which tool they need.
 
-    {{ ctx.output_format }}
+    ${ctx.output_format()}
 
-    {{ _.role('user') }}
-    {{ user_message }}
-  "#
+    ${role("user")}
+    ${user_message}
+  `
 }

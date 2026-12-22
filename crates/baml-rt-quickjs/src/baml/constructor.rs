@@ -19,43 +19,8 @@ impl BamlRuntimeManager {
         })
     }
 
-    /// Resolve all known LLM secret keys from the resolver as a HashMap for BAML's env_vars.
-    /// BAML schemas reference secrets as `api_key env.X`; BAML resolves these from env_vars
-    /// passed to `BamlRuntime::from_directory`. By resolving via fnox here, we avoid
-    /// depending on std::env::var — the fnox resolver is the single source of truth.
-    ///
-    /// Additionally injects the test-model knob (`BAML_TEST_MODEL`) so BAML
-    /// `client` blocks can reference it as `model env.BAML_TEST_MODEL`. The
-    /// value comes from `baml_rt_llm_config::test_model_default()`, which
-    /// reads the OS env with the historical-fallback literal as a default.
-    /// Unlike the LLM API keys, this is a config knob rather than a secret —
-    /// the fnox resolver is consulted only to keep behaviour symmetric with
-    /// the rest of the env_vars map; OS env takes precedence either way via
-    /// `test_model_default`. See issue #429.
-    pub(in crate::baml) fn resolve_secrets_as_env_vars(
-        &self,
-    ) -> std::collections::HashMap<String, String> {
-        let mut env_vars = std::collections::HashMap::new();
-        // Test-model knob: always present so BAML's `env.BAML_TEST_MODEL`
-        // references resolve even when no LLM secret resolver is wired (e.g.
-        // unit-test paths that mock the LLM call but still parse BAML).
-        env_vars.insert(
-            "BAML_TEST_MODEL".to_string(),
-            baml_rt_llm_config::test_model_default(),
-        );
-        if let Some(resolver) = &self.state.llm_secret_resolver {
-            for key in crate::llm_client_registry::LLM_SECRET_KEYS {
-                if let Some((value, _)) = resolver.resolve_llm_api_key("default", key) {
-                    env_vars.insert((*key).to_string(), value);
-                }
-            }
-        }
-        env_vars
-    }
-
-    /// Set the LLM secret resolver for ClientRegistry-based API key injection.
-    /// When set, API keys are resolved via the resolver (e.g. fnox + llm mapping) and
-    /// passed to BAML as ClientRegistry, not env vars. May be called before or after load_schema.
+    /// Set the resolver behind `env.X` references to LLM API keys in BAML source. BAML never
+    /// reads the process environment. May be called before or after load_schema.
     pub fn set_llm_secret_resolver(&mut self, resolver: Arc<dyn LlmSecretResolver>) {
         self.state.llm_secret_resolver = Some(resolver.clone());
         if let Some(executor) = self.state.executor.as_mut() {
@@ -73,8 +38,8 @@ impl BamlRuntimeManager {
     }
 
     /// Set the LLM client resolver for per-agent/per-prompt model overrides.
-    /// When set, `execute_function` resolves which client to use from the host config
-    /// instead of defaulting to the first BAML IR client. May be called before or after load_schema.
+    /// A client it resolves replaces the one the BAML function declares, for that call only.
+    /// May be called before or after load_schema.
     pub fn set_llm_client_resolver(
         &mut self,
         resolver: Arc<dyn baml_rt_llm_config::LlmClientResolver>,
@@ -82,17 +47,6 @@ impl BamlRuntimeManager {
         self.state.llm_client_resolver = Some(resolver.clone());
         if let Some(executor) = self.state.executor.as_mut() {
             executor.set_llm_client_resolver(resolver);
-        }
-    }
-
-    /// Set last-resort platform LLM fallback for functions with no BAML client config.
-    pub fn set_llm_fallback_client_resolver(
-        &mut self,
-        resolver: Arc<dyn baml_rt_llm_config::LlmClientResolver>,
-    ) {
-        self.state.llm_fallback_client_resolver = Some(resolver.clone());
-        if let Some(executor) = self.state.executor.as_mut() {
-            executor.set_llm_fallback_client_resolver(resolver);
         }
     }
 

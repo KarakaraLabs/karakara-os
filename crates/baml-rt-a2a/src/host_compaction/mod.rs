@@ -13,7 +13,7 @@ use baml_rt_provenance::{
     CompactionPrefixInput, CompactionSummarizeError, CompactionSummaryAudience,
     ConversationCompactionSummarizer, HOST_COMPACTION_BAML_FUNCTION, finalize_compaction_summary,
 };
-use baml_rt_quickjs::{BamlRuntimeManager, llm_client_registry::LlmSecretResolver};
+use baml_rt_quickjs::{BamlRuntimeManager, llm_secrets::LlmSecretResolver};
 use serde_json::{Value, json};
 use tokio::sync::RwLock;
 

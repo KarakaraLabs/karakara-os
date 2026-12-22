@@ -17,8 +17,8 @@
 //! current builder fails **deterministically** on the first hop with a clear error — there is
 //! no fallback to the base polymorphic function.
 //!
-//! BAML `ctx.tags['session_step_stable_prefix']` is set on every hop (see
-//! `baml_rt_tools::session_ctx_tags` and `BamlRuntimeManager::invoke_function_with_intra`).
+//! The archive grammar is embedded in the generated phase prompts (see
+//! `baml_rt_tools::session_ctx_tags`).
 //!
 //! ## Provenance
 //!

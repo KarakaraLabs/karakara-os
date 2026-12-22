@@ -20,16 +20,16 @@ use baml_rt_core::{
 };
 use serde_json::Value;
 
-/// Stub interceptor: substitutes for ChooseCalcToolStream so no real LLM call is made.
-struct StubChooseCalcToolStreamInterceptor;
+/// Stub interceptor: substitutes for SimpleGreeting so no real LLM call is made.
+struct StubGreetingInterceptor;
 
 #[async_trait::async_trait]
-impl LLMInterceptor for StubChooseCalcToolStreamInterceptor {
+impl LLMInterceptor for StubGreetingInterceptor {
     async fn intercept_llm_call(
         &self,
         context: &LLMCallContext,
     ) -> baml_rt_core::Result<InterceptorDecision> {
-        if context.function_id.prompt_name().as_str() == "ChooseCalcToolStream" {
+        if context.function_id.prompt_name().as_str() == "SimpleGreeting" {
             Ok(InterceptorDecision::Substitute(Value::String("5".into())))
         } else {
             Ok(InterceptorDecision::Allow)
@@ -47,20 +47,17 @@ impl LLMInterceptor for StubChooseCalcToolStreamInterceptor {
 
 #[tokio::test]
 async fn test_js_stream_baml_function() {
-    test_support::common::ensure_fixture_runtime_types();
-
     let mut baml_manager = BamlRuntimeManager::builder().build().unwrap();
 
-    let agent_dir = test_support::common::agent_fixture("stream-baml-tool");
-    if !agent_dir.join("baml_src").exists() {
-        eprintln!("Skipping test: stream-baml-tool fixture not found");
-        return;
-    }
     baml_manager
-        .load_schema(agent_dir.to_str().unwrap())
+        .load_schema(
+            test_support::common::fixture_path("baml_src")
+                .to_str()
+                .unwrap(),
+        )
         .unwrap();
     baml_manager
-        .register_llm_interceptor(StubChooseCalcToolStreamInterceptor)
+        .register_llm_interceptor(StubGreetingInterceptor)
         .await;
 
     let store = test_support::common::test_surreal_store().await;
@@ -75,13 +72,11 @@ async fn test_js_stream_baml_function() {
     let bridge_handle = agent.bridge();
     let mut bridge = bridge_handle.lock().await;
 
-    // Test invoking ChooseCalcToolStream from JavaScript (stream-baml-tool has this function)
     // Use __awaitAndStringify helper to handle async function calls
-    // Note: This will fail without an API key, but we can test the invocation path
     let js_code = r#"
         (function() {
             try {
-                const promise = host.baml.ChooseCalcToolStream({ user_message: "add 2 and 3" });
+                const promise = host.baml.SimpleGreetingStream({ name: "Ada" });
                 return __awaitAndStringify(promise);
             } catch (e) {
                 return JSON.stringify({ success: false, error: e.toString() });
@@ -101,28 +96,9 @@ async fn test_js_stream_baml_function() {
     let json_result = result.expect("JS evaluate should succeed");
     println!("JavaScript streaming execution result: {:?}", json_result);
 
-    if json_result.is_array() {
-        return;
-    }
-    if let Some(s) = json_result.as_str() {
-        // Stub returns "5"; __awaitAndStringify may return the raw string
-        assert_eq!(s, "5", "Stub substitutes with string \"5\"");
-        return;
-    }
-    let obj = json_result
-        .as_object()
-        .expect("Result should be array, string, or object");
-    assert!(
-        obj.contains_key("success") || obj.contains_key("error"),
-        "Result should contain 'success' or 'error' field; got keys: {:?}",
-        obj.keys().collect::<Vec<_>>()
+    assert_eq!(
+        json_result,
+        serde_json::json!(["5"]),
+        "a substituted stream yields the substitute as its only chunk"
     );
-    if let Some(success) = obj.get("success").and_then(|s| s.as_bool())
-        && success
-    {
-        assert!(
-            obj.contains_key("results"),
-            "Success result should contain 'results' array"
-        );
-    }
 }

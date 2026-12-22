@@ -5,23 +5,19 @@
 
 //! BAML function execution engine
 //!
-//! This module executes BAML functions using the compiled IL (Intermediate Language)
-//! from the BAML compiler.
+//! Resolves the client and prompt context of an invocation, lets interceptors see the request
+//! before it is sent, and runs it on the embedded BAML engine.
 
-use std::{collections::HashMap, path::Path, sync::Arc, time::Instant};
+use std::{collections::BTreeMap, path::Path, sync::Arc, time::Instant};
 
 use async_trait::async_trait;
-use baml_rt_core::{
-    BamlFunctionId, BamlRtError, InvocationKind, Outcome, Result, bus::EffectEmitter, context,
-};
+use baml_rt_core::{BamlFunctionId, BamlRtError, Outcome, Result, bus::EffectEmitter, context};
 use baml_rt_interceptor::{InterceptorDecision, InterceptorRegistry};
-use baml_rt_llm_config::LlmClientResolver;
-use baml_rt_tools::prompt_projection::format_conversation_history_transcript;
-use baml_runtime::{
-    BamlRuntime, FunctionResultStream, InternalRuntimeInterface, RuntimeContextManager,
-    client_registry::ClientRegistry, internal::llm_client::LLMResponse,
+use baml_rt_llm_config::{LlmClientResolver, LlmClientSpec};
+use baml_rt_tools::{
+    CONVERSATION_TRANSCRIPT_TAG, TOOL_SCHEMA_PRELUDE_TAG,
+    prompt_projection::format_conversation_history_transcript,
 };
-use baml_types::{BamlMap, BamlValue};
 use serde_json::Value;
 use tokio::{
     sync::Mutex,
@@ -30,10 +26,36 @@ use tokio::{
 
 use crate::{
     baml_collector::{BamlLLMCollector, LLMCompletionHandle},
-    baml_pre_execution::intercept_llm_call_pre_execution,
-    llm_client_registry::{LlmSecretResolver, build_llm_client_registry},
+    baml_engine::{BamlEngine, BamlStream, BoundCall, CallError},
+    baml_pre_execution::{PendingLlmCall, intercept_llm_call_pre_execution},
     llm_json_salvage::try_salvage_json_from_llm_content,
+    llm_secrets::LlmSecretResolver,
 };
+
+/// Parameter that receives the step executor's view of the open tool session.
+const SESSION_CONTEXT_PARAM: &str = "session_context";
+
+/// Host-built prompt inputs.
+///
+/// Each one is passed to a function that declares the parameter of the same name, as
+/// `conversation_transcript: string?` and `tool_schema_prelude: string?`. `None` reaches the
+/// prompt as null: the function opted out in its manifest, or there is nothing to show yet.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PromptContext {
+    pub conversation_transcript: Option<String>,
+    pub tool_schema_prelude: Option<Arc<str>>,
+}
+
+impl PromptContext {
+    /// Render projected conversation lines. No lines means no transcript.
+    pub(crate) fn from_conversation_lines(lines: &[Value]) -> Self {
+        Self {
+            conversation_transcript: (!lines.is_empty())
+                .then(|| format_conversation_history_transcript(lines)),
+            tool_schema_prelude: None,
+        }
+    }
+}
 
 /// Logs a terminal BAML `call_function` failure at ERROR severity (single source for tests).
 pub(crate) fn log_baml_call_function_terminal_error(
@@ -49,15 +71,6 @@ pub(crate) fn log_baml_call_function_terminal_error(
         elapsed_ms,
         "BAML call_function: terminal execution error (not parse-retry)"
     );
-}
-
-fn function_has_baml_client_config(runtime: &BamlRuntime, function_name: &str) -> bool {
-    runtime
-        .ir()
-        .walk_functions()
-        .find(|function| function.name() == function_name)
-        .and_then(|function| function.elem().configs.first())
-        .is_some()
 }
 
 fn planner_state_telemetry(args: &Value) -> Option<(usize, bool, usize, Option<String>)> {
@@ -81,79 +94,101 @@ fn planner_state_telemetry(args: &Value) -> Option<(usize, bool, usize, Option<S
     Some((args_bytes, session_open, payload_bytes, token))
 }
 
-#[expect(
-    dead_code,
-    reason = "reserved for URL normalization when wiring multi-endpoint clients"
-)]
-fn derive_base_url(url: &str) -> Option<String> {
-    for suffix in [
-        "/chat/completions",
-        "/responses",
-        "/v1/messages",
-        "/messages",
-    ] {
-        if let Some(idx) = url.rfind(suffix) {
-            return Some(url[..idx].to_string());
-        }
-    }
-    None
-}
+/// A streaming call that passed interception and is ready to run.
+pub struct BamlStreamInvocation(StreamSource);
 
-/// Build a session-FSM-aware `ClientRegistry` for step-executor calls.
-///
-/// These calls inject `session_context` into the BAML args, which is not a
-/// declared function parameter — so calling `build_request` with those args
-/// fails parameter validation.  Instead we resolve the API key directly via the
-/// `LlmSecretResolver` (config/secret store) and delegate to
-/// `build_llm_client_registry` which already knows how to walk the IR clients.
-///
-/// Returns `Ok(None)` when no resolver is configured or when it cannot resolve
-/// any API key — in that case the caller falls back to the normal BAML client
-/// resolution path (which may use env vars if they are present in the process).
-/// Prefer resolving secrets from the configured store when available.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "builds the session client registry from all resolved config inputs"
-)]
-async fn build_session_fsm_client_registry(
-    runtime: &BamlRuntime,
-    _scope: &context::RuntimeScope,
-    _function_name: &str,
-    args: &Value,
-    _params: &BamlMap<String, BamlValue>,
-    _ctx_manager: &RuntimeContextManager,
-    llm_secret_resolver: Option<&dyn LlmSecretResolver>,
-    _planning_step: Option<(&str, &str)>,
-) -> Result<Option<ClientRegistry>> {
-    if planner_state_telemetry(args).is_none() {
-        return Ok(None);
-    }
-    // Only override the client when the secret resolver has a key — otherwise
-    // fall through to the normal BAML env-var resolution path.
-    Ok(
-        build_llm_client_registry(runtime, llm_secret_resolver, "default")
-            .map_err(|e| BamlRtError::ClientRegistryBuild { source: e })?
-            .into_registry(),
-    )
-}
-
-/// Bundles a BAML streaming invocation: stream, context manager, client registry, and env vars.
-pub struct BamlStreamInvocation {
-    pub stream: FunctionResultStream,
-    pub ctx_manager: RuntimeContextManager,
-    pub client_registry_opt: Option<baml_runtime::client_registry::ClientRegistry>,
-    pub env_vars: HashMap<String, String>,
+enum StreamSource {
+    Model {
+        stream: Box<BamlStream>,
+        collector: Arc<BamlLLMCollector>,
+        start: Instant,
+        scope: context::RuntimeScope,
+    },
+    /// An interceptor answered in place of the model.
+    Substituted(Value),
 }
 
 impl std::fmt::Debug for BamlStreamInvocation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("BamlStreamInvocation")
-            .field("stream", &"<FunctionResultStream>")
-            .field("ctx_manager", &self.ctx_manager)
-            .field("client_registry_opt", &self.client_registry_opt)
-            .field("env_vars", &self.env_vars)
+        let source = match &self.0 {
+            StreamSource::Model { .. } => "Model",
+            StreamSource::Substituted(_) => "Substituted",
+        };
+        f.debug_tuple("BamlStreamInvocation")
+            .field(&source)
             .finish()
     }
+}
+
+impl BamlStreamInvocation {
+    /// Drive the stream to its end, handing each partial value to `on_partial`, and return the
+    /// complete reply. Dropping the future cancels the request.
+    pub async fn run(self, mut on_partial: impl FnMut(Value)) -> Result<Value> {
+        let (mut stream, collector, start, scope) = match self.0 {
+            StreamSource::Substituted(value) => return Ok(value),
+            StreamSource::Model {
+                stream,
+                collector,
+                start,
+                scope,
+            } => (stream, collector, start, scope),
+        };
+        let outcome = async {
+            while let Some(partial) = stream.next().await? {
+                on_partial(partial);
+            }
+            stream.finish().await
+        }
+        .await;
+        match outcome {
+            Ok(value) => {
+                BamlLLMCollector::completion_handle(collector, start, scope, value.clone())
+                    .complete(Outcome::Success, None)
+                    .await;
+                Ok(value)
+            }
+            Err(error) => Err(fail_call(&collector, start, error).await),
+        }
+    }
+}
+
+/// Close the LLM effect as failed and convert the engine error.
+async fn fail_call(collector: &BamlLLMCollector, start: Instant, error: CallError) -> BamlRtError {
+    collector
+        .complete_pending_effects(
+            Outcome::Failure,
+            start.elapsed().as_millis() as u64,
+            None,
+            None,
+        )
+        .await;
+    match error {
+        CallError::Parse { message, .. } => BamlRtError::ParsedResultFailed {
+            source: anyhow::Error::msg(message),
+        },
+        CallError::Failed(source) => BamlRtError::ExecutionFailed { source },
+    }
+}
+
+/// Outcome of preparing a call: send it, or use what an interceptor returned instead.
+enum PreparedCall {
+    Send {
+        call: Box<BoundCall>,
+        collector: Arc<BamlLLMCollector>,
+    },
+    Substituted(Value),
+}
+
+/// What an invocation brings besides its function name and arguments.
+pub struct InvocationInputs<'a> {
+    pub interceptor_registry: Arc<Mutex<InterceptorRegistry>>,
+    /// Active `(plan_id, step_id)`, for provenance.
+    pub planning_step: Option<(String, String)>,
+    pub function_tool_manifest: &'a crate::baml::FunctionToolManifest,
+    /// Already resolved by `BamlRuntimeManager`, which alone knows the package's per-function
+    /// `InvocationContextRequirements`. The executor must not rebuild it: that would bypass
+    /// manifest opt-outs.
+    pub prompt_context: PromptContext,
 }
 
 /// Parse provider `conversation_history_json` payload into a flat line array.
@@ -190,13 +225,13 @@ impl Default for ParseRetryPolicy {
     }
 }
 
-/// BAML execution engine that executes BAML IL
+/// Supplies the conversation history shown to the model.
 #[async_trait]
 pub trait ConversationContextProvider: Send + Sync {
     /// Return conversation-history payload for the current runtime scope.
     ///
-    /// The projection is merged into BAML `ctx.tags` as **`conversation_transcript`** only
-    /// (formatted string). The raw JSON array is used internally to build that transcript.
+    /// The projection reaches BAML only as the formatted **`conversation_transcript`** string.
+    /// The raw JSON array is used internally to build that transcript.
     /// Provider is called with the runtime scope of the current invocation. For resume,
     /// scope must be TaskScoped with the session's `context_id` so history includes
     /// prior turns. Used in both stream and non-stream paths when conversation context
@@ -262,94 +297,72 @@ pub trait ConversationContextProvider: Send + Sync {
     }
 }
 
+/// Runs BAML functions on the embedded engine.
 pub struct BamlExecutor {
-    runtime: Arc<BamlRuntime>,
+    engine: BamlEngine,
     effect_emitter: Option<Arc<dyn EffectEmitter>>,
     conversation_context_provider: Option<Arc<dyn ConversationContextProvider>>,
     parse_retry_policy: ParseRetryPolicy,
-    /// When set, LLM API keys are injected via ClientRegistry (not env vars).
-    llm_secret_resolver: Option<Arc<dyn LlmSecretResolver>>,
-    /// When set, per-agent/per-prompt LLM client overrides are resolved from host config
-    /// instead of using the first BAML IR client as primary.
+    /// Host-configured clients. When one resolves, it replaces the function's own client.
     llm_client_resolver: Option<Arc<dyn LlmClientResolver>>,
-    /// Last-resort platform default for functions without a BAML client config.
-    /// Applied after session/config/IR so schema-declared clients keep priority.
-    llm_fallback_client_resolver: Option<Arc<dyn LlmClientResolver>>,
     /// Deployed agent package stamped on LLM effect metadata for per-agent policy.
     agent_package: Option<Arc<str>>,
 }
 
 impl BamlExecutor {
-    /// Load BAML IL from the compiled output
-    ///
-    /// This loads the BAML runtime from the baml_src directory using from_directory.
-    /// `env_vars` should include resolved LLM secrets (e.g. OPENROUTER_API_KEY) so that
-    /// BAML schema's `api_key env.X` references resolve correctly without relying on
-    /// std::env::var. Pass the result of `BamlRuntimeManager::resolve_secrets_as_env_vars()`.
-    pub fn load_il(baml_src_dir: &Path, env_vars: HashMap<String, String>) -> Result<Self> {
-        tracing::debug!(?baml_src_dir, "Loading BAML runtime from directory");
-
-        let feature_flags = internal_baml_core::feature_flags::FeatureFlags::default();
-
-        let runtime = BamlRuntime::from_directory(baml_src_dir, env_vars, feature_flags)
-            .map_err(|e| BamlRtError::RuntimeLoadFailed { source: e })?;
-
-        Ok(Self::from_runtime(runtime))
+    /// Compile every `.baml` file under `baml_src_dir`.
+    pub fn load_dir(baml_src_dir: &Path) -> Result<Self> {
+        tracing::debug!(?baml_src_dir, "Loading BAML from directory");
+        BamlEngine::load_dir(baml_src_dir)
+            .map(Self::from_engine)
+            .map_err(|source| BamlRtError::RuntimeLoadFailed { source })
     }
 
-    /// Load BAML IL from in-memory source (path -> content), no filesystem access.
-    pub fn load_il_from_content(
-        root_path: &str,
-        files: &HashMap<&str, &str>,
-        env_vars: HashMap<String, String>,
-    ) -> Result<Self> {
+    /// Compile in-memory sources (path -> content), no filesystem access.
+    pub fn load_files(root_path: &str, files: &[(&str, &str)]) -> Result<Self> {
         tracing::debug!(
             root_path,
             file_count = files.len(),
-            "Loading BAML runtime from content"
+            "Loading BAML from content"
         );
-
-        let feature_flags = internal_baml_core::feature_flags::FeatureFlags::default();
-        let runtime = BamlRuntime::from_file_content(root_path, files, env_vars, feature_flags)
-            .map_err(|e| BamlRtError::RuntimeLoadFailed { source: e })?;
-
-        Ok(Self::from_runtime(runtime))
+        let files: BTreeMap<_, _> = files
+            .iter()
+            .map(|(path, source)| (path.into(), (*source).to_string()))
+            .collect();
+        BamlEngine::load(Path::new(root_path), &files)
+            .map(Self::from_engine)
+            .map_err(|source| BamlRtError::RuntimeLoadFailed { source })
     }
 
-    fn from_runtime(runtime: BamlRuntime) -> Self {
+    fn from_engine(engine: BamlEngine) -> Self {
         Self {
-            runtime: Arc::new(runtime),
+            engine,
             effect_emitter: None,
             conversation_context_provider: None,
             parse_retry_policy: ParseRetryPolicy::default(),
-            llm_secret_resolver: None,
             llm_client_resolver: None,
-            llm_fallback_client_resolver: None,
             agent_package: None,
         }
+    }
+
+    /// Whether BAML is recording telemetry. The host never enables it.
+    #[must_use]
+    pub fn is_recording_telemetry(&self) -> bool {
+        self.engine.is_recording_telemetry()
     }
 
     pub fn set_agent_package(&mut self, agent_package: Option<Arc<str>>) {
         self.agent_package = agent_package;
     }
 
-    /// Set the LLM secret resolver for ClientRegistry-based API key injection.
-    /// When set, API keys are resolved via the resolver (e.g. fnox + llm mapping) and
-    /// passed to BAML as ClientRegistry, not env vars.
+    /// Set the resolver behind `env.X` references to LLM API keys in BAML source.
     pub fn set_llm_secret_resolver(&mut self, resolver: Arc<dyn LlmSecretResolver>) {
-        self.llm_secret_resolver = Some(resolver);
+        self.engine.set_secret_resolver(resolver);
     }
 
     /// Set the LLM client resolver for per-agent/per-prompt model overrides.
-    /// When set, `execute_function` uses this to resolve which LLM client (and model)
-    /// to use based on the agent and function name, instead of the IR-walk default.
     pub fn set_llm_client_resolver(&mut self, resolver: Arc<dyn LlmClientResolver>) {
         self.llm_client_resolver = Some(resolver);
-    }
-
-    /// Set last-resort platform LLM fallback for functions with no BAML client config.
-    pub fn set_llm_fallback_client_resolver(&mut self, resolver: Arc<dyn LlmClientResolver>) {
-        self.llm_fallback_client_resolver = Some(resolver);
     }
 
     /// Set the policy for retrying on parse failure (e.g. use `max_attempts: 1` in tests).
@@ -366,7 +379,7 @@ impl BamlExecutor {
         self.effect_emitter.as_ref()
     }
 
-    /// Set a provider that supplies conversation context for template tags.
+    /// Set a provider that supplies conversation history for prompts.
     pub fn set_conversation_context_provider(
         &mut self,
         provider: Arc<dyn ConversationContextProvider>,
@@ -374,213 +387,172 @@ impl BamlExecutor {
         self.conversation_context_provider = Some(provider);
     }
 
-    /// Execute a BAML function using the compiled IL.
-    /// Returns `(value, Some(handle))` on success when the manager will run tool/plan execution;
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "public entrypoint threads the full BAML invocation context"
-    )]
-    /// the manager must call `handle.complete(Success, None)` or `handle.complete(Failure, Some(reason))` after.
+    /// The host-configured client for this call, or `None` to use the function's own.
+    ///
+    /// A broken configuration fails the call. Falling back would send the prompt to a provider
+    /// the operator did not choose.
+    async fn resolve_client(
+        &self,
+        scope: &context::RuntimeScope,
+        function_name: &str,
+    ) -> Result<Option<LlmClientSpec>> {
+        match &self.llm_client_resolver {
+            Some(resolver) => resolver.resolve(scope, function_name).await,
+            None => Ok(None),
+        }
+    }
+
+    /// Add host-built arguments to the ones the function declares a parameter for.
+    fn add_host_args(
+        &self,
+        function_name: &str,
+        args: Value,
+        context: PromptContext,
+    ) -> Result<serde_json::Map<String, Value>> {
+        let Value::Object(mut args) = args else {
+            return Err(BamlRtError::InvalidArgument(
+                "Expected JSON object".to_string(),
+            ));
+        };
+        let host_args = [
+            (
+                CONVERSATION_TRANSCRIPT_TAG,
+                context.conversation_transcript.map(Value::String),
+            ),
+            (
+                TOOL_SCHEMA_PRELUDE_TAG,
+                context
+                    .tool_schema_prelude
+                    .map(|prelude| Value::String(prelude.to_string())),
+            ),
+        ];
+        for (name, value) in host_args {
+            if self.engine.declares_param(function_name, name) {
+                args.insert(name.to_string(), value.unwrap_or(Value::Null));
+            }
+        }
+        // The step executor sends this to every phase function; a prompt may not need it.
+        if !self
+            .engine
+            .declares_param(function_name, SESSION_CONTEXT_PARAM)
+        {
+            args.remove(SESSION_CONTEXT_PARAM);
+        }
+        Ok(args)
+    }
+
+    /// Bind the call, build its request, and let interceptors decide on it.
+    async fn prepare_call(
+        &self,
+        scope: &context::RuntimeScope,
+        function_name: &str,
+        args: Value,
+        inputs: InvocationInputs<'_>,
+    ) -> Result<PreparedCall> {
+        let client = self.resolve_client(scope, function_name).await?;
+        let args = self.add_host_args(function_name, args, inputs.prompt_context)?;
+        let call = self
+            .engine
+            .bind(function_name, args, client.as_ref())
+            .await?;
+        let request = self.engine.preview_request(&call).await.map_err(|source| {
+            BamlRtError::RequestBuildFailed {
+                source: source.into(),
+            }
+        })?;
+        let secret_keys_accessed = match &client {
+            Some(client) => client.secret_keys_accessed.clone(),
+            None => self.engine.declared_secret_keys(),
+        };
+
+        let mut collector = BamlLLMCollector::new(
+            inputs.interceptor_registry.clone(),
+            BamlFunctionId::parse(function_name),
+        );
+        if let Some(emitter) = &self.effect_emitter {
+            collector.set_effect_emitter(Arc::clone(emitter));
+        }
+        let decision = intercept_llm_call_pre_execution(
+            PendingLlmCall {
+                request: &request,
+                scope,
+                function_name,
+                client: client.as_ref(),
+                secret_keys_accessed: &secret_keys_accessed,
+                planning_step: inputs
+                    .planning_step
+                    .as_ref()
+                    .map(|(plan_id, step_id)| (plan_id.as_str(), step_id.as_str())),
+                agent_package: self.agent_package.as_deref(),
+            },
+            &inputs.interceptor_registry,
+            self.effect_emitter.as_ref(),
+            &collector,
+            inputs.function_tool_manifest,
+        )
+        .await;
+        match decision {
+            Ok(InterceptorDecision::Allow | InterceptorDecision::RequireAuthorization(_)) => {
+                Ok(PreparedCall::Send {
+                    call: Box::new(call),
+                    collector: Arc::new(collector),
+                })
+            }
+            Ok(InterceptorDecision::Substitute(value)) => {
+                collector
+                    .complete_pending_effects(Outcome::Success, 0, None, Some(value.clone()))
+                    .await;
+                Ok(PreparedCall::Substituted(value))
+            }
+            Ok(InterceptorDecision::Block(msg)) => {
+                collector
+                    .complete_pending_effects(Outcome::Failure, 0, None, None)
+                    .await;
+                Err(BamlRtError::BamlRuntime(format!(
+                    "LLM call blocked by interceptor: {msg}"
+                )))
+            }
+            Err(e) => {
+                collector
+                    .complete_pending_effects(Outcome::Failure, 0, None, None)
+                    .await;
+                Err(e)
+            }
+        }
+    }
+
+    /// Execute a BAML function and parse the model's reply.
+    ///
+    /// Returns a completion handle when the model was called. The manager must complete it once
+    /// the resulting tool or plan execution is over: that failing is part of the LLM call's
+    /// outcome in the graph (invalid output from the LLM).
     pub async fn execute_function(
         &self,
         scope: &context::RuntimeScope,
         function_name: &str,
         args: Value,
-        interceptor_registry: Option<Arc<Mutex<InterceptorRegistry>>>,
-        planning_step: Option<(String, String)>,
-        function_tool_manifest: &crate::baml::FunctionToolManifest,
-        // Conversation context tags already resolved by [`BamlRuntimeManager`].
-        //
-        // The executor never projects history itself: only the manager knows the
-        // package's per-function `InvocationContextRequirements`, so `None` here means
-        // "this function gets no tags" (opted out, or no provider) and must not be
-        // re-resolved. Re-enabling the old fallback would bypass manifest opt-outs.
-        context_tags: Option<HashMap<String, BamlValue>>,
+        inputs: InvocationInputs<'_>,
     ) -> Result<(Value, Option<LLMCompletionHandle>)> {
-        tracing::debug!(
-            function = function_name,
-            args = ?args,
-            "Executing BAML function from IL"
-        );
-
-        // Convert JSON args to BamlValue map
-        let params = self.json_to_baml_map(&args)?;
-
-        // Build ClientRegistry: prefer config-based resolver (per-agent/per-prompt overrides),
-        // fall back to IR-walk registry (backwards compatible).
-        let scope_id = scope.agent_id().as_str();
-        let config_registry = if let Some(ref resolver) = self.llm_client_resolver {
-            match resolver.resolve(scope, function_name).await {
-                Ok(Some(registry)) => Some(registry),
-                Ok(None) => {
-                    tracing::debug!(
-                        function = function_name,
-                        "LLM client resolver returned None; falling back to IR walk"
-                    );
-                    None
-                }
-                Err(e) => {
-                    tracing::warn!(function = function_name, error = %e, "LLM client resolver failed; falling back to IR walk");
-                    None
-                }
-            }
-        } else {
-            None
+        tracing::debug!(function = function_name, args = ?args, "Executing BAML function");
+        let start = Instant::now();
+        let planner_metrics = planner_state_telemetry(&args);
+        let (call, collector) = match self
+            .prepare_call(scope, function_name, args, inputs)
+            .await?
+        {
+            PreparedCall::Substituted(value) => return Ok((value, None)),
+            PreparedCall::Send { call, collector } => (call, collector),
         };
-        let llm_registry_result = build_llm_client_registry(
-            self.runtime.as_ref(),
-            self.llm_secret_resolver.as_deref(),
-            scope_id,
-        )
-        .map_err(|e| BamlRtError::ClientRegistryBuild { source: e })?;
-        let has_baml_client_config =
-            function_has_baml_client_config(self.runtime.as_ref(), function_name);
-        let fallback_registry = if !has_baml_client_config {
-            if let Some(ref resolver) = self.llm_fallback_client_resolver {
-                match resolver.resolve(scope, function_name).await {
-                    Ok(Some(registry)) => Some(registry),
-                    Ok(None) => None,
-                    Err(e) => {
-                        tracing::warn!(function = function_name, error = %e, "LLM fallback resolver failed");
-                        None
-                    }
-                }
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-        let env_vars = HashMap::new();
-        let tags = None;
-
-        // Track execution start time for effect completion (our clock, not BAML trace)
-        let start_time = Instant::now();
-
-        // Create collector for LLM interception if registry is provided (Arc so we can pass a clone to completion handle).
-        let collector: Option<Arc<BamlLLMCollector>> =
-            interceptor_registry.as_ref().map(|registry| {
-                let mut coll =
-                    BamlLLMCollector::new(registry.clone(), BamlFunctionId::parse(function_name));
-                if let Some(ref emitter) = self.effect_emitter {
-                    coll.set_effect_emitter(emitter.clone());
-                }
-                Arc::new(coll)
-            });
-
-        // Pre-execution interception: intercept LLM calls before they're sent
-        let ctx_manager = self.create_ctx_manager_for_scope(scope, context_tags)?;
-        let planning_step_refs = planning_step
-            .as_ref()
-            .map(|(plan_id, step_id)| (plan_id.as_str(), step_id.as_str()));
-        let session_client_registry = build_session_fsm_client_registry(
-            &self.runtime,
-            scope,
-            function_name,
-            &args,
-            &params,
-            &ctx_manager,
-            self.llm_secret_resolver.as_deref(),
-            planning_step_refs,
-        )
-        .await?;
-        if let Some(ref registry) = interceptor_registry {
-            // `session_context` is a runtime-injected arg for step-executor functions.
-            // Phase prompts may reference FSM facts (e.g. `session_context.session_open`);
-            // legal ops come from narrowed per-phase return types.
-            // Pass the full params (including session_context) into the interceptor probe
-            // so templates match the real `call_function` invocation.
-            let interceptor_params = params.clone();
-            match intercept_llm_call_pre_execution(
-                &self.runtime,
-                scope,
-                function_name,
-                &interceptor_params,
-                &ctx_manager,
-                registry,
-                env_vars.clone(),
-                session_client_registry
-                    .as_ref()
-                    .or(config_registry.as_ref())
-                    .or(llm_registry_result.registry()),
-                llm_registry_result.secret_keys_accessed(),
-                InvocationKind::Invoke,
-                self.effect_emitter.as_ref(),
-                collector.as_ref().map(Arc::as_ref),
-                planning_step_refs,
-                function_tool_manifest,
-                self.agent_package.as_deref(),
-            )
-            .await
-            {
-                Ok(InterceptorDecision::Allow) => {
-                    // Allow the call to proceed
-                }
-                Ok(InterceptorDecision::Block(msg)) => {
-                    if let Some(ref collector) = collector {
-                        collector
-                            .complete_pending_effects(Outcome::Failure, 0, None, None)
-                            .await;
-                    }
-                    return Err(BamlRtError::BamlRuntime(format!(
-                        "LLM call blocked by interceptor: {}",
-                        msg
-                    )));
-                }
-                Ok(InterceptorDecision::Substitute(value)) => {
-                    if let Some(ref collector) = collector {
-                        collector
-                            .complete_pending_effects(
-                                Outcome::Success,
-                                0,
-                                None,
-                                Some(value.clone()),
-                            )
-                            .await;
-                    }
-                    return Ok((value, None));
-                }
-                Ok(InterceptorDecision::RequireAuthorization(_)) => {}
-                Err(e) => {
-                    if let Some(ref collector) = collector {
-                        collector
-                            .complete_pending_effects(Outcome::Failure, 0, None, None)
-                            .await;
-                    }
-                    return Err(e);
-                }
-            }
-        }
-
-        // Wire up the collector to track function execution
-        // Note: We track the function call by passing the collector, but we also need
-        // to manually track the call_id so we can process trace events later
-        let collectors = collector
-            .as_ref()
-            .map(|collector| vec![collector.as_collector()]);
 
         let max_attempts = self.parse_retry_policy.max_attempts.max(1);
-        let delay_ms = self.parse_retry_policy.delay_ms;
-        let mut last_parse_err: Option<anyhow::Error> = None;
-        for attempt in 0..max_attempts {
-            if attempt > 0 {
-                let backoff_ms = delay_ms * attempt as u64;
-                tracing::warn!(
-                    function = function_name,
-                    attempt = attempt + 1,
-                    delay_ms = backoff_ms,
-                    "Parse failed, retrying BAML call"
-                );
-                sleep(Duration::from_millis(backoff_ms)).await;
-            }
-
-            let planner_metrics = planner_state_telemetry(&args);
+        let mut attempt = 1;
+        loop {
             tracing::debug!(
                 function = function_name,
                 context_id = %scope.context_id().as_str(),
                 message_id = %scope.message_id().as_str(),
                 task_id = %scope.task_id_opt().map(|id| id.as_str()).unwrap_or("none"),
-                attempt = attempt + 1,
+                attempt,
                 planner_hop = planner_metrics.is_some(),
                 planner_args_bytes = planner_metrics.as_ref().map(|(bytes, _, _, _)| *bytes),
                 planner_session_open = planner_metrics.as_ref().map(|(_, open, _, _)| *open),
@@ -591,212 +563,112 @@ impl BamlExecutor {
                 "BAML call_function: start"
             );
             let attempt_start = Instant::now();
-            let cancel_tripwire = baml_runtime::TripWire::new(None);
-            // Use collectors only on first attempt to avoid duplicate trace events on retries
-            let attempt_collectors = if attempt == 0 {
-                collectors.clone()
-            } else {
-                None
-            };
-            // Priority: session FSM registry > stored config override > IR-walk/BAML fallback
-            // > platform fallback for functions with no BAML client config.
-            let effective_registry = session_client_registry
-                .as_ref()
-                .or(config_registry.as_ref())
-                .or(llm_registry_result.registry())
-                .or(fallback_registry.as_ref());
-            let (result, _call_id) = self
-                .runtime
-                .call_function(
-                    function_name.to_string(),
-                    &params,
-                    &ctx_manager,
-                    None, // type_builder
-                    effective_registry,
-                    attempt_collectors,
-                    env_vars.clone(),
-                    tags,
-                    cancel_tripwire,
-                )
-                .await;
-
-            if let Err(ref e) = result {
-                log_baml_call_function_terminal_error(
-                    function_name,
-                    e,
-                    attempt_start.elapsed().as_millis() as u64,
-                    start_time.elapsed().as_millis() as u64,
-                );
-                // Complete effect and return immediately; execution errors are not retried
-                if let Some(ref collector) = collector {
-                    collector
-                        .complete_pending_effects(
-                            Outcome::Failure,
-                            start_time.elapsed().as_millis() as u64,
-                            None,
-                            None,
-                        )
-                        .await;
-                }
-            };
-            let function_result = match result {
-                Ok(r) => r,
-                Err(e) => return Err(BamlRtError::ExecutionFailed { source: e }),
-            };
-            let parsed_result = function_result.parsed().as_ref().ok_or_else(|| {
-                BamlRtError::BamlRuntime("Function returned no parsed result".to_string())
-            })?;
-
-            match parsed_result.as_ref() {
-                Ok(parsed) => {
+            let error = match self.engine.call(&call, collector.model_calls()).await {
+                Ok(value) => {
                     tracing::debug!(
                         function = function_name,
                         hop_elapsed_ms = attempt_start.elapsed().as_millis() as u64,
-                        elapsed_ms = start_time.elapsed().as_millis() as u64,
+                        elapsed_ms = start.elapsed().as_millis() as u64,
                         "BAML call_function: ok"
                     );
-                    // Defer LLM completion until after tool plan execution: plan extraction/execution
-                    // failure is part of the LLM call outcome in the graph (invalid output from the LLM).
-                    let json_value = serde_json::to_value(parsed.serialize_partial())
-                        .map_err(BamlRtError::Json)?;
-
-                    // All tool/session-plan execution deferred to invoke_function's
-                    // execute_tool_from_baml_result_or_value — the single canonical path.
-                    let handle = collector.as_ref().map(|c| {
-                        BamlLLMCollector::completion_handle(
-                            c.clone(),
-                            start_time,
-                            scope.clone(),
-                            json_value.clone(),
-                        )
-                    });
-                    return Ok((json_value, handle));
+                    return Ok(self.completed(value, collector, start, scope));
                 }
-                Err(e) => {
-                    let parse_msg = e.to_string();
-                    last_parse_err = Some(anyhow::Error::msg(parse_msg.clone()));
-                    if parse_msg.contains("MathOperation")
-                        && let LLMResponse::Success(response) = function_result.llm_response()
-                        && let Some(json_value) =
-                            try_salvage_json_from_llm_content(&response.content)
-                    {
-                        tracing::warn!(
-                            function = function_name,
-                            "Recovered session-plan JSON from LLM text after MathOperation parse failure"
-                        );
-                        let handle = collector.as_ref().map(|c| {
-                            BamlLLMCollector::completion_handle(
-                                c.clone(),
-                                start_time,
-                                scope.clone(),
-                                json_value.clone(),
-                            )
-                        });
-                        return Ok((json_value, handle));
-                    }
-                    if attempt + 1 >= max_attempts {
-                        if let Some(ref collector) = collector {
-                            collector
-                                .complete_pending_effects(
-                                    Outcome::Failure,
-                                    start_time.elapsed().as_millis() as u64,
-                                    None,
-                                    None,
-                                )
-                                .await;
-                        }
-                        return Err(BamlRtError::ParsedResultFailed {
-                            source: last_parse_err.expect(
-                                "last_parse_err set in Err branch when max_attempts exhausted",
-                            ),
-                        });
-                    }
+                Err(error) => error,
+            };
+            let CallError::Parse { raw_output, .. } = &error else {
+                if let CallError::Failed(source) = &error {
+                    log_baml_call_function_terminal_error(
+                        function_name,
+                        source,
+                        attempt_start.elapsed().as_millis() as u64,
+                        start.elapsed().as_millis() as u64,
+                    );
                 }
+                return Err(fail_call(&collector, start, error).await);
+            };
+            if let Some(value) = self.salvage(function_name, raw_output).await {
+                return Ok(self.completed(value, collector, start, scope));
             }
+            if attempt >= max_attempts {
+                return Err(fail_call(&collector, start, error).await);
+            }
+            let backoff_ms = self.parse_retry_policy.delay_ms * u64::from(attempt);
+            attempt += 1;
+            tracing::warn!(
+                function = function_name,
+                attempt,
+                delay_ms = backoff_ms,
+                "Parse failed, retrying BAML call"
+            );
+            sleep(Duration::from_millis(backoff_ms)).await;
         }
-
-        // Unreachable (loop returns on success or last attempt), but satisfy type checker
-        Err(BamlRtError::ParsedResultFailed {
-            source: last_parse_err.unwrap_or_else(|| anyhow::Error::msg("Parse failed")),
-        })
     }
 
-    /// Execute a BAML function with streaming support
-    ///
-    /// Returns a [`BamlStreamInvocation`] bundling stream, context manager, client registry, and env vars.
-    /// Run it with `invocation.stream.run(..., &invocation.ctx_manager, None, invocation.client_registry_opt.as_ref(), invocation.env_vars)`.
-    /// Pass `context_tags` (e.g. from `build_conversation_context_tags`) for resume so BAML sees prior turns.
-    pub fn execute_function_stream(
+    fn completed(
+        &self,
+        value: Value,
+        collector: Arc<BamlLLMCollector>,
+        start: Instant,
+        scope: &context::RuntimeScope,
+    ) -> (Value, Option<LLMCompletionHandle>) {
+        let handle =
+            BamlLLMCollector::completion_handle(collector, start, scope.clone(), value.clone());
+        (value, Some(handle))
+    }
+
+    /// Normalize known enum mistakes in a reply that did not parse, then parse it again.
+    async fn salvage(&self, function_name: &str, raw_output: &str) -> Option<Value> {
+        // Salvage keeps one object, which would silently truncate a list.
+        if raw_output.find('[') < raw_output.find('{') && raw_output.contains('[') {
+            return None;
+        }
+        let salvaged = try_salvage_json_from_llm_content(raw_output)?;
+        let value = match self
+            .engine
+            .parse(function_name, &salvaged.to_string())
+            .await
+        {
+            Ok(value) => value,
+            Err(e) => {
+                tracing::debug!(function = function_name, error = %e, "Salvaged JSON did not parse");
+                return None;
+            }
+        };
+        tracing::warn!(
+            function = function_name,
+            "Recovered JSON from LLM text after a parse failure"
+        );
+        Some(value)
+    }
+
+    /// Open a streaming call. Interceptors see it before it is sent, like any other call.
+    pub async fn execute_function_stream(
         &self,
         scope: &context::RuntimeScope,
         function_name: &str,
         args: Value,
-        context_tags: Option<HashMap<String, BamlValue>>,
+        inputs: InvocationInputs<'_>,
     ) -> Result<BamlStreamInvocation> {
-        tracing::debug!(
-            function = function_name,
-            args = ?args,
-            has_context_tags = context_tags.as_ref().map_or(0, |m| m.len()) > 0,
-            "Starting streaming execution of BAML function"
-        );
-
-        // Convert JSON args to BamlValue map
-        let params = self.json_to_baml_map(&args)?;
-        let ctx_manager = self.create_ctx_manager_for_scope(scope, context_tags)?;
-
-        // Build ClientRegistry from resolver; LLM keys are never passed via env vars.
-        let scope_id = scope.agent_id().as_str();
-        let llm_registry_result = build_llm_client_registry(
-            self.runtime.as_ref(),
-            self.llm_secret_resolver.as_deref(),
-            scope_id,
-        )
-        .map_err(|e| BamlRtError::ClientRegistryBuild { source: e })?;
-        let client_registry_opt = llm_registry_result.into_registry();
-        let env_vars = HashMap::new();
-        let tags = None;
-        let cancel_tripwire = baml_runtime::TripWire::new(None);
-
-        let stream = self
-            .runtime
-            .stream_function(
-                function_name.to_string(),
-                &params,
-                &ctx_manager,
-                None, // type_builder
-                client_registry_opt.as_ref(),
-                None, // collectors
-                env_vars.clone(),
-                cancel_tripwire,
-                tags,
-            )
-            .map_err(|e| BamlRtError::FunctionStreamCreation { source: e })?;
-
-        Ok(BamlStreamInvocation {
-            stream,
-            ctx_manager,
-            client_registry_opt,
-            env_vars,
-        })
-    }
-
-    /// Create a context manager tied to an explicit runtime scope.
-    /// We pass BamlValue::Null for the "language"
-    pub fn create_ctx_manager_for_scope(
-        &self,
-        scope: &context::RuntimeScope,
-        extra_tags: Option<HashMap<String, BamlValue>>,
-    ) -> Result<RuntimeContextManager> {
-        let _ = scope; // scope used only for extra_tags from conversation context
-        let ctx_manager = self.runtime.create_ctx_manager(BamlValue::Null, None);
-
-        if let Some(tags) = extra_tags
-            && !tags.is_empty()
+        tracing::debug!(function = function_name, args = ?args, "Starting BAML stream");
+        let start = Instant::now();
+        let (call, collector) = match self
+            .prepare_call(scope, function_name, args, inputs)
+            .await?
         {
-            ctx_manager.upsert_tags(tags);
+            PreparedCall::Substituted(value) => {
+                return Ok(BamlStreamInvocation(StreamSource::Substituted(value)));
+            }
+            PreparedCall::Send { call, collector } => (call, collector),
+        };
+        match self.engine.stream(&call, collector.model_calls()).await {
+            Ok(stream) => Ok(BamlStreamInvocation(StreamSource::Model {
+                stream: Box::new(stream),
+                collector,
+                start,
+                scope: scope.clone(),
+            })),
+            Err(error) => Err(fail_call(&collector, start, error).await),
         }
-
-        Ok(ctx_manager)
     }
 
     pub(crate) async fn provider_conversation_history_lines_for_llm(
@@ -838,91 +710,9 @@ impl BamlExecutor {
             .await
     }
 
-    /// Build `ctx.tags` from a merged projected line list (transcript only — canonical BAML history).
-    pub(crate) fn tags_from_merged_conversation_lines(
-        &self,
-        lines: Vec<Value>,
-    ) -> Result<Option<HashMap<String, BamlValue>>> {
-        if lines.is_empty() {
-            return Ok(None);
-        }
-        let mut tags = HashMap::new();
-        let transcript = format_conversation_history_transcript(&lines);
-        tags.insert(
-            "conversation_transcript".to_string(),
-            self.json_to_baml_value(&Value::String(transcript))?,
-        );
-        Ok(Some(tags))
-    }
-
-    /// Build conversation-history tags for the given scope (used by stream path for resume).
-    /// Returns None if no provider is set or provider returns empty. The manager-facing
-    /// For step-executor hops, use the manager’s `invoke_function_with_intra` path instead.
-    pub async fn build_conversation_context_tags(
-        &self,
-        scope: &context::RuntimeScope,
-        function_name: &str,
-    ) -> Result<Option<HashMap<String, BamlValue>>> {
-        let lines = self
-            .provider_conversation_history_lines_for_llm(scope, function_name)
-            .await?;
-        self.tags_from_merged_conversation_lines(lines)
-    }
-
-    /// List all available function names from the loaded BAML runtime
+    /// Names of the LLM functions the program declares.
     pub fn list_functions(&self) -> Vec<String> {
-        self.runtime
-            .function_names()
-            .map(|s| s.to_string())
-            .collect()
-    }
-
-    /// Convert JSON Value to BamlMap<String, BamlValue>
-    fn json_to_baml_map(&self, value: &Value) -> Result<baml_types::BamlMap<String, BamlValue>> {
-        let obj = value
-            .as_object()
-            .ok_or_else(|| BamlRtError::InvalidArgument("Expected JSON object".to_string()))?;
-
-        let mut map = baml_types::BamlMap::new();
-        for (k, v) in obj {
-            map.insert(k.clone(), self.json_to_baml_value(v)?);
-        }
-        Ok(map)
-    }
-
-    /// Convert JSON Value to BamlValue
-    fn json_to_baml_value(&self, value: &Value) -> Result<BamlValue> {
-        match value {
-            Value::String(s) => Ok(BamlValue::String(s.clone())),
-            Value::Number(n) => {
-                if let Some(i) = n.as_i64() {
-                    Ok(BamlValue::Int(i))
-                } else if let Some(f) = n.as_f64() {
-                    Ok(BamlValue::Float(f))
-                } else {
-                    Err(BamlRtError::TypeConversion(format!(
-                        "Invalid number: {}",
-                        n
-                    )))
-                }
-            }
-            Value::Bool(b) => Ok(BamlValue::Bool(*b)),
-            Value::Array(arr) => {
-                let mut vec = Vec::new();
-                for item in arr {
-                    vec.push(self.json_to_baml_value(item)?);
-                }
-                Ok(BamlValue::List(vec))
-            }
-            Value::Object(obj) => {
-                let mut map = baml_types::BamlMap::new();
-                for (k, v) in obj {
-                    map.insert(k.clone(), self.json_to_baml_value(v)?);
-                }
-                Ok(BamlValue::Map(map))
-            }
-            Value::Null => Ok(BamlValue::Null),
-        }
+        self.engine.function_names().map(str::to_string).collect()
     }
 }
 

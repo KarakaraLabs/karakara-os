@@ -13,7 +13,7 @@ Run the standalone Karakara OS platform (`karak serve` + built Vue operator Web 
 
 ```mermaid
 flowchart TD
-  CLI["crates/xtask<br/>(just container-up / cargo xtask)"] -->|"1. podman / docker build"| S1["Stage 1: builder (rust:1.86-bookworm)<br/>cargo build --release -p karakara-os (lld + cache mounts)"]
+  CLI["crates/xtask<br/>(just container-up / cargo xtask)"] -->|"1. podman / docker build"| S1["Stage 1: builder (rust:1.100-bookworm)<br/>cargo build --release -p karakara-os (lld + cache mounts)"]
   CLI -->|"parallel stage"| S2["Stage 2: web-builder (node:22-bookworm-slim)<br/>npm ci / npm install && npx vite build"]
   S1 -->|"karak binary"| S3["Stage 3: runtime (debian:bookworm-slim, UID 1000)<br/>karak serve --serve-http 0.0.0.0:18080 --web-dir /app/web/dist"]
   S2 -->|"web/dist"| S3

@@ -38,10 +38,10 @@ pub struct ManifestDiscovery {
 /// cannot widen its own context. Absent entries keep both parts, which is the historical behavior.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InvocationContextRequirements {
-    /// Project conversation history into `ctx.tags['conversation_transcript']`.
+    /// Project conversation history into the `conversation_transcript` argument.
     #[serde(default = "default_true")]
     pub conversation_history: bool,
-    /// Inject `ctx.tags['tool_schema_prelude']` (the rendered tool/operation catalog).
+    /// Pass the `tool_schema_prelude` argument (the rendered tool/operation catalog).
     #[serde(default = "default_true")]
     pub tool_schema_prelude: bool,
 }

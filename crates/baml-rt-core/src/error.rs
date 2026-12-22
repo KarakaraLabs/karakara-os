@@ -351,9 +351,9 @@ pub enum BamlRtError {
         source: Box<dyn std::error::Error + Send + Sync>,
     },
 
-    /// Failed to build LLM client registry (e.g. from secret resolver + IR)
-    #[error("Failed to build LLM client registry")]
-    ClientRegistryBuild {
+    /// Failed to build the LLM client for a call (e.g. invalid configured options)
+    #[error("Failed to build LLM client")]
+    LlmClientBuild {
         #[source]
         source: AnyhowError,
     },
@@ -361,13 +361,6 @@ pub enum BamlRtError {
     /// Failed to load BAML runtime
     #[error("Failed to load BAML runtime")]
     RuntimeLoadFailed {
-        #[source]
-        source: AnyhowError,
-    },
-
-    /// Failed to create BAML function result stream
-    #[error("Failed to create stream")]
-    FunctionStreamCreation {
         #[source]
         source: AnyhowError,
     },
@@ -514,9 +507,8 @@ pub fn baml_error_disposition(err: &BamlRtError) -> ErrorDisposition {
         | BamlRtError::ProvenanceContextRead { .. }
         | BamlRtError::ClusterHeartbeat { .. } => ErrorDisposition::HostRetriable,
         BamlRtError::RequestBuildFailed { .. } => ErrorDisposition::LlmCorrectable,
-        BamlRtError::ClientRegistryBuild { .. }
+        BamlRtError::LlmClientBuild { .. }
         | BamlRtError::RuntimeLoadFailed { .. }
-        | BamlRtError::FunctionStreamCreation { .. }
         | BamlRtError::BamlRuntime(_)
         | BamlRtError::Initialization(_)
         | BamlRtError::Configuration(_)

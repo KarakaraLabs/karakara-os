@@ -5,23 +5,20 @@
 
 //! Step-executor hop graph deltas: **provenance-backed** `conversation_context` line changes
 //! (strict prefix extension or set-delta) for composing merged lines that become
-//! `ctx.tags['conversation_transcript']`, using a loop-local `Vec<serde_json::Value>` that augments
+//! the `conversation_transcript` argument, using a loop-local `Vec<serde_json::Value>` that augments
 //! the provider when the graph
 //! lags a hop. No second copy of history on [`BamlRuntimeState`].
 
-use std::{
-    collections::{HashMap, HashSet},
-    sync::Arc,
-};
+use std::{collections::HashSet, sync::Arc};
 
 use baml_rt_core::{Result, context};
 use baml_rt_provenance::DEFAULT_LLM_CONTEXT_ITEM_CAP;
 use baml_rt_tools::prompt_projection::ProjectedConversationRow;
-use baml_types::BamlValue;
 use serde_json::Value;
 use tokio::sync::RwLock;
 
 use super::BamlRuntimeManager;
+use crate::baml_execution::PromptContext;
 
 /// New projected rows for this hop, compared by durable `activity_anchor` identity.
 ///
@@ -133,22 +130,22 @@ impl BamlRuntimeManager {
         Ok(Value::Array(merged))
     }
 
-    /// BAML conversation tags (transcript): graph provider + optional loop-local supplement
-    /// (no duplicate `Value` lines vs the provider slice; same merge as
-    /// `append_intra_lines_to_provider_then_cap` in this module). The catalog injection comes
-    /// from the shared [`Self::enrich_with_tool_schema_prelude`] helper, so plain and
-    /// step-executor invocations produce byte-identical `tool_schema_prelude` tags.
-    pub(in crate::baml) async fn build_conversation_context_tags_with_intra(
+    /// Prompt inputs from the graph provider plus an optional loop-local supplement (no duplicate
+    /// `Value` lines vs the provider slice; same merge as
+    /// `append_intra_lines_to_provider_then_cap` in this module).
+    pub(in crate::baml) async fn build_prompt_context_with_intra(
         &self,
         scope: &context::RuntimeScope,
         function_name: &str,
         step_intra_supplement: &[Value],
-    ) -> Result<Option<HashMap<String, BamlValue>>> {
+    ) -> Result<PromptContext> {
         let Some(ref exec) = self.state.executor else {
-            return Ok(None);
+            return Ok(PromptContext::default());
         };
-        let requirements = self.invocation_context_requirements(function_name);
-        let prov = if requirements.conversation_history {
+        let prov = if self
+            .invocation_context_requirements(function_name)
+            .conversation_history
+        {
             exec.provider_conversation_history_lines_for_llm(scope, function_name)
                 .await?
         } else {
@@ -156,9 +153,10 @@ impl BamlRuntimeManager {
         };
         let merged =
             append_intra_lines_to_provider_then_cap(prov, step_intra_supplement.iter().cloned());
-        let mut tags = exec.tags_from_merged_conversation_lines(merged)?;
-        self.enrich_with_tool_schema_prelude(function_name, &mut tags);
-        Ok(tags)
+        Ok(PromptContext {
+            tool_schema_prelude: self.tool_schema_prelude_for(function_name),
+            ..PromptContext::from_conversation_lines(&merged)
+        })
     }
 
     /// Complete projected graph rows with durable identities for the identity-based

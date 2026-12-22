@@ -2,36 +2,30 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-//! BAML Collector implementation for LLM call interception
+//! Completes the LLM effect of one BAML invocation and notifies interceptors.
 //!
-//! This module implements a collector that hooks into BAML's execution lifecycle
-//! to intercept LLM calls and route them through our interceptor system.
-//!
-//! BAML Collector implementation for LLM call interception
-//!
-//! This module implements a collector that hooks into BAML's execution lifecycle
-//! to intercept LLM calls and route them through our interceptor system.
+//! BAML reports each provider request it made as a [`ModelCall`](crate::baml_engine::ModelCall).
+//! The collector turns those into token usage for the effect and into
+//! `on_llm_call_complete` notifications.
 
 use std::{sync::Arc, time::Instant};
 
 use baml_rt_core::{
-    BamlFunctionId, Outcome, Result,
+    BamlFunctionId, Outcome,
     bus::{EffectEmitter, EffectStartToken, LlmKind, LlmUsage},
     context,
     ids::ContextId,
 };
 use baml_rt_interceptor::{InterceptorRegistry, LLMCallContext};
 use baml_rt_tools::flatten_chat_completion_request_for_display;
-use baml_runtime::tracingv2::storage::storage::Collector;
 use serde_json::json;
 use tokio::sync::Mutex;
 
-/// BAML collector wrapper that tracks LLM calls via trace events
-///
-/// This wraps BAML's Collector to track function execution and extract
-/// LLM call information from trace events for interceptor notifications.
+use crate::baml_engine::{ModelCall, ModelCallLog};
+
+/// Tracks the provider requests and the pending LLM effect of one BAML invocation.
 pub struct BamlLLMCollector {
-    inner: Arc<Collector>,
+    model_calls: Arc<ModelCallLog>,
     interceptor_registry: Arc<Mutex<InterceptorRegistry>>,
     function_id: BamlFunctionId,
     effect_emitter: Option<Arc<dyn EffectEmitter>>,
@@ -41,10 +35,8 @@ pub struct BamlLLMCollector {
 
 /// Handle to complete the LLM effect after tool/plan execution (e.g. so plan extraction failure emits PromptRejected).
 ///
-/// Also fires `process_trace_events` so registered interceptors receive the
-/// `on_llm_call_complete` notification. The deferred path in `execute_function`
-/// skips `process_trace_events` to avoid premature notification; by the time the
-/// manager calls `complete()` the outcome is known and it is safe to notify.
+/// Also notifies registered interceptors through `on_llm_call_complete`. `execute_function`
+/// leaves that to this handle: by the time the manager calls `complete()` the outcome is known.
 pub struct LLMCompletionHandle {
     collector: Arc<BamlLLMCollector>,
     start: Instant,
@@ -57,15 +49,9 @@ impl LLMCompletionHandle {
     /// When outcome is Failure, pass rejection_reason (e.g. plan extraction error) to emit PromptRejected in provenance.
     pub async fn complete(self, outcome: Outcome, rejection_reason: Option<String>) {
         tracing::debug!("LLM completion: begin");
-        let trace_started = Instant::now();
-        // Notify interceptors (reads BAML trace; independent of the effect system).
-        if let Err(e) = self.collector.process_trace_events(&self.scope).await {
-            tracing::warn!(
-                error = ?e,
-                "LLMCompletionHandle: failed to process trace events for interceptor notification"
-            );
-        }
-        let trace_ms = trace_started.elapsed().as_millis() as u64;
+        let notify_started = Instant::now();
+        self.collector.notify_interceptors(&self.scope).await;
+        let notify_ms = notify_started.elapsed().as_millis() as u64;
         let elapsed_ms = self.start.elapsed().as_millis() as u64;
         let effects_started = Instant::now();
         self.collector
@@ -77,7 +63,7 @@ impl LLMCompletionHandle {
             )
             .await;
         tracing::debug!(
-            trace_ms,
+            notify_ms,
             effects_ms = effects_started.elapsed().as_millis() as u64,
             "LLM completion: end"
         );
@@ -139,12 +125,8 @@ impl BamlLLMCollector {
         interceptor_registry: Arc<Mutex<InterceptorRegistry>>,
         function_id: BamlFunctionId,
     ) -> Self {
-        let inner = Arc::new(Collector::new(Some(format!(
-            "llm_interceptor_{}",
-            function_id.full_name()
-        ))));
         Self {
-            inner,
+            model_calls: Arc::new(ModelCallLog::default()),
             interceptor_registry,
             function_id,
             effect_emitter: None,
@@ -160,7 +142,7 @@ impl BamlLLMCollector {
     /// Store an effect token for later completion (type-safe start/complete pairing).
     ///
     /// This allows the token to be passed from pre-execution interception to
-    /// post-execution completion. Completion is never tied to BAML trace.
+    /// post-execution completion.
     pub async fn store_effect_token(
         &self,
         _context_id: ContextId,
@@ -171,8 +153,7 @@ impl BamlLLMCollector {
     }
 
     /// Complete all pending LLM effects using our token(s), clock, and outcome.
-    /// Does not read BAML trace. Call this after call_function returns (success or failure).
-    /// Trace is still used separately for provenance and interceptor notification.
+    /// Call this after the BAML call returns (success or failure).
     /// When outcome is Failure, pass `rejection_reason` (e.g. plan extraction error) to emit PromptRejected.
     pub async fn complete_pending_effects(
         &self,
@@ -185,7 +166,7 @@ impl BamlLLMCollector {
             Some(e) => e.clone(),
             None => return,
         };
-        let usage = self.extract_usage_from_trace();
+        let usage = total_usage(&self.model_calls.calls());
         let tokens: Vec<EffectStartToken<LlmKind>> = {
             let mut guard = self.effect_tokens.lock().await;
             std::mem::take(&mut *guard)
@@ -224,93 +205,37 @@ impl BamlLLMCollector {
         }
     }
 
-    /// Get a reference to the inner BAML Collector
-    pub fn as_collector(&self) -> Arc<Collector> {
-        self.inner.clone()
+    /// Where BAML reports this invocation's provider requests.
+    pub(crate) fn model_calls(&self) -> &Arc<ModelCallLog> {
+        &self.model_calls
     }
 
-    /// Process trace events to extract LLM call information and notify interceptors
-    ///
-    /// This should be called after function execution to process collected trace events.
-    /// Scope is explicit and must match the invocation scope for the function call.
-    ///
-    /// Note: This uses the last function log tracked by the collector.
-    pub async fn process_trace_events(&self, scope: &context::RuntimeScope) -> Result<()> {
-        // Get the last function log tracked by this collector
-        // The collector tracks function IDs as they're executed when passed to call_function
-        let mut function_log = match self.inner.last_function_log() {
-            Some(log) => log,
-            None => {
-                // No function log found - this is fine, just means no LLM calls were made
-                // or the function didn't trigger any LLM calls
-                return Ok(());
-            }
-        };
-
-        // Extract LLM calls from the function log
-        let llm_calls = function_log.calls();
-
-        // Process each LLM call for provenance and interceptor notification only.
-        // Effect completion is done by complete_pending_effects(); we do not touch effect_tokens here.
-        for call_kind in llm_calls {
-            if let Some(llm_call) = call_kind.as_request() {
-                let context = self.extract_context_from_llm_call(llm_call, scope);
-                let duration_ms = llm_call.timing.duration_ms.unwrap_or(0) as u64;
-                let result: Result<serde_json::Value> =
-                    Ok(serde_json::to_value(llm_call).unwrap_or_else(|_| json!({})));
-                let registry = self.interceptor_registry.lock().await;
-                registry
-                    .notify_llm_call_complete(&context, &result, duration_ms)
-                    .await;
-            }
-            // TODO: Handle stream calls (call_kind.as_stream())
+    /// Notify interceptors of every provider request this invocation made.
+    /// Effects are completed separately, by [`Self::complete_pending_effects`].
+    async fn notify_interceptors(&self, scope: &context::RuntimeScope) {
+        for call in self.model_calls.calls() {
+            let context = self.completed_call_context(&call, scope);
+            let registry = self.interceptor_registry.lock().await;
+            registry
+                .notify_llm_call_complete(&context, &Ok(call.event), call.duration_ms)
+                .await;
         }
-
-        Ok(())
     }
 
-    fn extract_usage_from_trace(&self) -> Option<LlmUsage> {
-        let mut function_log = self.inner.last_function_log()?;
-        let mut latest_known: Option<LlmUsage> = None;
-        for call_kind in function_log.calls() {
-            if let Some(llm_call) = call_kind.as_request() {
-                let usage_value = serde_json::to_value(&llm_call.usage).ok()?;
-                if let Some(parsed) = parse_llm_usage(&usage_value) {
-                    latest_known = Some(parsed);
-                }
-            }
-        }
-        latest_known
-    }
-
-    /// Extract LLM call context from an LLMCall
-    fn extract_context_from_llm_call(
+    fn completed_call_context(
         &self,
-        call: &baml_runtime::tracingv2::storage::storage::LLMCall,
+        call: &ModelCall,
         scope: &context::RuntimeScope,
     ) -> LLMCallContext {
-        // Extract client/provider from the call
-        let client = call.client_name.clone();
-        let model = call.provider.clone(); // provider is the model/provider name
-
-        // Extract prompt/messages from the request; flatten `content: [{type:text,...}]` to
-        // `content: "…"` for interceptors/telemetry (same token payload; readable JSON).
-        let prompt = if let Some(ref http_request) = call.request {
-            let raw = serde_json::to_value(http_request.as_ref()).unwrap_or_else(|_| json!({}));
-            flatten_chat_completion_request_for_display(&raw)
-        } else {
-            json!({})
-        };
-
         LLMCallContext {
-            client,
-            model,
+            client: call.provider.clone(),
+            model: call.model.clone().unwrap_or_default(),
             function_id: self.function_id.clone(),
             runtime_scope: scope.clone(),
-            prompt,
+            // Flatten `content: [{type:text,...}]` to `content: "…"` for readable telemetry.
+            prompt: flatten_chat_completion_request_for_display(&call.request),
             metadata: json!({
-                "usage": call.usage,
-                "selected": call.selected,
+                "usage": call.event.get("usage"),
                 "agent_id": scope.agent_id().as_str(),
                 "message_id": scope.message_id().as_str(),
                 "task_id": scope.task_id_opt().map(|id| id.as_str()),
@@ -319,56 +244,35 @@ impl BamlLLMCollector {
     }
 }
 
-fn parse_llm_usage(usage: &serde_json::Value) -> Option<LlmUsage> {
-    if usage.is_null() {
-        return None;
-    }
-    let prompt_tokens = usage
-        .get("prompt_tokens")
-        .and_then(parse_u64_value)
-        .or_else(|| usage.get("input_tokens").and_then(parse_u64_value));
-    let completion_tokens = usage
-        .get("completion_tokens")
-        .and_then(parse_u64_value)
-        .or_else(|| usage.get("output_tokens").and_then(parse_u64_value));
-    let total_tokens = usage.get("total_tokens").and_then(parse_u64_value);
-    let cached_input_tokens = usage
-        .get("cached_input_tokens")
-        .and_then(parse_u64_value)
-        .or_else(|| {
-            usage
-                .get("input_tokens_details")
-                .and_then(serde_json::Value::as_object)
-                .and_then(|details| details.get("cached_tokens"))
-                .and_then(parse_u64_value)
+/// Tokens billed across every request of an invocation, including parse retries.
+/// `None` when no request reported usage.
+fn total_usage(calls: &[ModelCall]) -> Option<LlmUsage> {
+    calls
+        .iter()
+        .filter_map(|call| call.usage.clone())
+        .reduce(|total, next| match (total, next) {
+            (
+                LlmUsage::Known {
+                    prompt_tokens: p1,
+                    completion_tokens: c1,
+                    total_tokens: t1,
+                    cached_input_tokens: k1,
+                },
+                LlmUsage::Known {
+                    prompt_tokens: p2,
+                    completion_tokens: c2,
+                    total_tokens: t2,
+                    cached_input_tokens: k2,
+                },
+            ) => LlmUsage::Known {
+                prompt_tokens: p1.saturating_add(p2),
+                completion_tokens: c1.saturating_add(c2),
+                total_tokens: t1.saturating_add(t2),
+                cached_input_tokens: match (k1, k2) {
+                    (None, None) => None,
+                    (a, b) => Some(a.unwrap_or(0).saturating_add(b.unwrap_or(0))),
+                },
+            },
+            (total, _) => total,
         })
-        .or_else(|| {
-            usage
-                .get("prompt_tokens_details")
-                .and_then(serde_json::Value::as_object)
-                .and_then(|details| details.get("cached_tokens"))
-                .and_then(parse_u64_value)
-        });
-    match (prompt_tokens, completion_tokens, total_tokens) {
-        (Some(prompt), Some(completion), Some(total)) => Some(LlmUsage::Known {
-            prompt_tokens: prompt,
-            completion_tokens: completion,
-            total_tokens: total,
-            cached_input_tokens,
-        }),
-        (Some(prompt), Some(completion), None) => Some(LlmUsage::Known {
-            prompt_tokens: prompt,
-            completion_tokens: completion,
-            total_tokens: prompt.saturating_add(completion),
-            cached_input_tokens,
-        }),
-        _ => None,
-    }
-}
-
-fn parse_u64_value(value: &serde_json::Value) -> Option<u64> {
-    value
-        .as_u64()
-        .or_else(|| value.as_i64().and_then(|v| u64::try_from(v).ok()))
-        .or_else(|| value.as_str().and_then(|s| s.parse::<u64>().ok()))
 }

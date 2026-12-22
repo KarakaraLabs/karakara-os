@@ -8,23 +8,19 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use baml_rt_core::{Result, context};
-use baml_runtime::client_registry::ClientRegistry;
 
-use crate::{
-    config::LlmClientConfig, registry_builder::build_client_registry,
-    secret_resolver::SecretResolver,
-};
+use crate::{client_spec::LlmClientSpec, config::LlmClientConfig, secret_resolver::SecretResolver};
 
-/// Resolves ClientRegistry for a BAML invocation from scope and function name.
-/// When config is used, BAML's client Default is overridden; model selection is host-controlled.
+/// Resolves the LLM client for a BAML invocation from scope and function name.
+/// The resolved client overrides the one the BAML function declares.
 #[async_trait]
 pub trait LlmClientResolver: Send + Sync {
-    /// Resolve ClientRegistry for this invocation. None = use BAML built-in (no overlay).
+    /// Resolve the client for this invocation. `None` keeps the declared client.
     async fn resolve(
         &self,
         scope: &context::RuntimeScope,
         function_name: &str,
-    ) -> Result<Option<ClientRegistry>>;
+    ) -> Result<Option<LlmClientSpec>>;
 }
 
 /// Static resolver: uses config overrides (agent package, agent_function) and default.
@@ -59,7 +55,7 @@ impl LlmClientResolver for StaticResolver {
         &self,
         _scope: &context::RuntimeScope,
         function_name: &str,
-    ) -> Result<Option<ClientRegistry>> {
+    ) -> Result<Option<LlmClientSpec>> {
         let primary = self
             .config
             .resolve(self.agent_package.as_deref(), function_name);
@@ -73,16 +69,9 @@ impl LlmClientResolver for StaticResolver {
                  available clients: {available:?}"
             )));
         }
-        let effective = primary.to_string();
-        let registry = build_client_registry(
-            self.config.as_ref(),
-            &effective,
-            self.secret_resolver.as_ref(),
-        )
-        .map_err(|e| {
-            baml_rt_core::BamlRtError::InvalidArgument(format!("LLM registry build: {e}"))
-        })?;
-        Ok(Some(registry))
+        LlmClientSpec::from_config(self.config.as_ref(), primary, self.secret_resolver.as_ref())
+            .map(Some)
+            .map_err(|source| baml_rt_core::BamlRtError::LlmClientBuild { source })
     }
 }
 
@@ -102,9 +91,10 @@ mod tests {
     };
 
     #[tokio::test]
-    async fn static_resolver_returns_registry_for_default_client() {
+    async fn static_resolver_returns_default_client() {
         let mut options = HashMap::new();
         options.insert("model".to_string(), "openai/gpt-4o-mini".to_string());
+        options.insert("api_key".to_string(), "sk-test".to_string());
         let client = ClientDef {
             name: "Default".to_string(),
             provider: crate::config::LlmProvider::Openrouter,
@@ -113,26 +103,27 @@ mod tests {
         };
         let mut clients = HashMap::new();
         clients.insert("Default".to_string(), client);
-        let config = LlmClientConfig {
+        let mut config = LlmClientConfig {
             default: "Default".to_string(),
             clients,
             ..Default::default()
         };
+        config.normalize();
         let resolver = StaticResolver::new(Arc::new(config), Arc::new(EmptySecretResolver));
         let scope = RuntimeScope::message_scope(
             ContextId::new(1, 1),
             AgentId::from_uuid(UuidId::parse_str("00000000-0000-0000-0000-000000000001").unwrap()),
             MessageId::from("msg-1"),
         );
-        let registry_opt = resolver.resolve(&scope, "AddNumbers").await.unwrap();
-        assert!(registry_opt.is_some());
-        assert!(!registry_opt.unwrap().is_empty());
+        let client = resolver.resolve(&scope, "AddNumbers").await.unwrap();
+        assert_eq!(client.expect("client").name, "Default");
     }
 
     #[tokio::test]
     async fn static_resolver_uses_agent_package_override_key() {
         let mut options = HashMap::new();
         options.insert("model".to_string(), "openai/gpt-4o-mini".to_string());
+        options.insert("api_key".to_string(), "sk-test".to_string());
         let default_client = ClientDef {
             name: "Default".to_string(),
             provider: crate::config::LlmProvider::Openrouter,
@@ -152,12 +143,13 @@ mod tests {
         overrides
             .agent
             .insert("my-agent".to_string(), "Override".to_string());
-        let config = LlmClientConfig {
+        let mut config = LlmClientConfig {
             default: "Default".to_string(),
             clients,
             overrides,
             ..Default::default()
         };
+        config.normalize();
         let resolver = StaticResolver::with_agent_package(
             Arc::new(config),
             Arc::new(EmptySecretResolver),
@@ -168,12 +160,8 @@ mod tests {
             AgentId::from_uuid(UuidId::parse_str("00000000-0000-0000-0000-000000000001").unwrap()),
             MessageId::from("msg-1"),
         );
-        let registry = resolver
-            .resolve(&scope, "AddNumbers")
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(!registry.is_empty());
+        let client = resolver.resolve(&scope, "AddNumbers").await.unwrap();
+        assert_eq!(client.expect("client").name, "Override");
     }
 
     #[tokio::test]
@@ -192,12 +180,13 @@ mod tests {
         overrides
             .agent
             .insert("my-agent".to_string(), "MissingClient".to_string());
-        let config = LlmClientConfig {
+        let mut config = LlmClientConfig {
             default: "Default".to_string(),
             clients,
             overrides,
             ..Default::default()
         };
+        config.normalize();
         let resolver = StaticResolver::with_agent_package(
             Arc::new(config),
             Arc::new(EmptySecretResolver),
