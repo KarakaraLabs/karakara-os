@@ -61,7 +61,7 @@ async fn test_normalize_event_snapshot_for_tool_call_started() {
         "used_roles_sorted": used_roles,
         "derived_relation_count": normalized.derived_relations.len(),
     });
-    insta::assert_json_snapshot!("tool_call_started_normalized_summary", summary);
+    test_support::assert_json_value_snapshot!("tool_call_started_normalized_summary", summary);
 
     let store = build_isolated_store("normalize-event").await;
     store.add_event(event).await.expect("persist event");

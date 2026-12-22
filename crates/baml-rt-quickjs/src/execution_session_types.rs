@@ -253,7 +253,7 @@ mod tests {
             })
             .unwrap(),
         );
-        insta::assert_json_snapshot!("execution_session_commands@wire", commands);
+        test_support::assert_json_value_snapshot!("execution_session_commands@wire", commands);
     }
 
     #[test]

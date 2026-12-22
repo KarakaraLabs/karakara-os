@@ -318,5 +318,5 @@ async fn step_executor_intra_turn_merged_conversation_grows_per_llm_hop() {
 
     let report =
         json!({ "per_llm_merged_conversation_history": per_llm, "step_count": out.steps.len() });
-    insta::assert_json_snapshot!(&redact_stochastic_strings(&report));
+    test_support::assert_json_value_snapshot!(&redact_stochastic_strings(&report));
 }
