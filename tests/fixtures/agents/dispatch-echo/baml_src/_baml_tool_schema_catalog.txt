@@ -4,7 +4,7 @@ Tool metadata selects availability only; field shapes and nested types come from
 Available tool types for this agent:
 
 tool system/callback
-  purpose: Schedules or cancels durable host-side callback events. Use this to ask the host to emit a future `system.callback.v1` dispatch on a stable source key through the normal event-delivery path.
+  purpose: Schedules or cancels durable host-side callback events. Once `afterMs` has passed, the host dispatches a `system.callback.v1` event on the given source key to this agent only, and only if this agent's manifest subscriptions match that key. `afterMs` is a minimum delay. To wake other agents, emit an event with `system/emit_event` when the callback arrives.
   open: None
   send: CallbackToolInput
   capability: OneShot

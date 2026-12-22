@@ -342,6 +342,7 @@ impl AgentPackage {
             ),
         }
         runtime_manager.set_tool_outbound_contract(self.manifest.emits().to_vec());
+        runtime_manager.set_tool_subscriptions(self.manifest.subscriptions().to_vec());
 
         info!(
             agent = %self.manifest.name,

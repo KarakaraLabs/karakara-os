@@ -30,6 +30,9 @@ pub struct SystemCallbackDispatchRequest {
     pub scheduling_task_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requesting_agent_id: Option<String>,
+    /// Agent Package that scheduled the callback: the only agent it is delivered to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requesting_agent_package: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requesting_message_id: Option<String>,
 }

@@ -53,6 +53,12 @@ impl BamlRuntimeManager {
         self.state.tool_registry.set_outbound_contract(emits);
     }
 
+    /// Bind the Subscriptions (manifest `discovery.subscriptions`) of the agent this runtime
+    /// serves, for host tools that address the caller's own events.
+    pub fn set_tool_subscriptions(&self, subscriptions: Vec<baml_rt_core::EventSubscription>) {
+        self.state.tool_registry.set_subscriptions(subscriptions);
+    }
+
     pub async fn open_tool_session(
         &self,
         scope: &context::RuntimeScope,

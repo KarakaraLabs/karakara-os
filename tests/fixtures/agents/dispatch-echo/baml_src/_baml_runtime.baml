@@ -219,7 +219,7 @@ class DiscoverToolsSendInput {
 /// Tool card for system/callback: metadata for polymorphic Open selection.
 class SystemCallbackToolCard {
   tool_name "system/callback"
-  description "Schedules or cancels durable host-side callback events. Use this to ask the host to emit a future `system.callback.v1` dispatch on a stable source key through the normal event-delivery path."
+  description "Schedules or cancels durable host-side callback events. Once `afterMs` has passed, the host dispatches a `system.callback.v1` event on the given source key to this agent only, and only if this agent's manifest subscriptions match that key. `afterMs` is a minimum delay. To wake other agents, emit an event with `system/emit_event` when the callback arrives."
   session_policy "Strict"
   capability "OneShot"
   invocation_mode "single_shot"

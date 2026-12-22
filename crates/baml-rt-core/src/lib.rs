@@ -70,8 +70,8 @@ pub use bus::{
     ToolEffectMetadata, ToolKind, bus_stream_channel,
 };
 pub use callback_store::{
-    CallbackDeliveryGate, CallbackStore, CancelCallbackSelector, ScheduleCallbackRequest,
-    ScheduleCallbackResult, StoredCallback, callback_store_not_installed,
+    CallbackDeliveryGate, CallbackDeliveryVerdict, CallbackStore, CancelCallbackSelector,
+    ScheduleCallbackRequest, ScheduleCallbackResult, StoredCallback, callback_store_not_installed,
 };
 pub use context::{
     InvocationContext, InvocationScope, OutcomeInvocationContext, RequestScope, RuntimeScope,

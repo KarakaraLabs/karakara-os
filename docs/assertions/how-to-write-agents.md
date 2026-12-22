@@ -72,6 +72,16 @@ An agent emits a typed domain event with `system/emit_event` and declares it in 
 - **Chains are bounded.** An event you emit while handling one carries `hopCount + 1`, also from inside `withTask`. Past the runner's `max_hops` (default 16) `system/emit_event` fails. Treat that error as the end of the chain, not as something to retry.
 - **You never receive your own events.** For a deliberate follow-up to yourself, use `system/callback`.
 
+### Timers with `system/callback`
+
+`system/callback` schedules a `system.callback.v1` dispatch back to your own agent after `afterMs`. The full contract is in [host-to-agent-event-delivery.md](./host-to-agent-event-delivery.md#scheduled-callbacks-systemcallback).
+
+- **It comes back to you only.** List the callback's `sourceKey` in your own `discovery.subscriptions` (for example `source_key_prefixes: ["my-agent:callback:"]`); scheduling a key you do not subscribe to fails. Other agents subscribed to the same key do not receive it. To wake them, emit an event with `system/emit_event` from your callback handler.
+- **It does not survive a behavior change.** Deploying a revision that changes your code, BAML, tools or subscriptions drops the callbacks the previous revision scheduled, and undeploying drops them all. Schedule again from the new revision if the timer still matters.
+- **It arrives at least once.** Rejecting or throwing makes the host dispatch it again until you accept, with the same `task_id` and `message_id`, so make the handler idempotent.
+- **`afterMs` is a minimum delay**, not a deadline.
+- **Recurring jobs reschedule themselves.** Use a stable `dedupeKey` so a redelivery does not schedule a second successor, and derive the next delay from the delivered `scheduled_for_unix_ms` to avoid drift. `max_hops` does not stop such a loop, so give it its own stop condition.
+
 ---
 
 ## 3. BAML host tools: allowlist, session plans, and calling from TypeScript

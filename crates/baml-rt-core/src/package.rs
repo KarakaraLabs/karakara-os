@@ -99,6 +99,13 @@ impl AgentManifest {
             .as_ref()
             .map_or(&[], |discovery| discovery.emits.as_slice())
     }
+
+    /// The event Subscriptions `discovery.subscriptions` declares, empty when none.
+    pub fn subscriptions(&self) -> &[crate::EventSubscription] {
+        self.discovery
+            .as_ref()
+            .map_or(&[], |discovery| discovery.subscriptions.as_slice())
+    }
 }
 
 #[cfg(test)]

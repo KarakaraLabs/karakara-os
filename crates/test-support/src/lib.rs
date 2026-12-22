@@ -6,6 +6,7 @@
 
 #![recursion_limit = "256"]
 
+pub mod callback_store;
 pub mod common;
 pub mod external_tools_v2;
 pub mod incident_fixtures;
