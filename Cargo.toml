@@ -233,6 +233,44 @@ strip = true
 opt-level = 0
 debug = "line-tables-only"
 
+# Compile the BAML v1 compiler/VM and Salsa at opt-level = 2 in dev/test builds.
+# At opt-level = 0, compiling BAML from source takes ~40 CPU-seconds per agent load,
+# starving multi-agent test suites on 4-vCPU CI runners.
+[profile.dev.package.salsa]
+opt-level = 2
+[profile.dev.package.baml_syntax]
+opt-level = 2
+[profile.dev.package.baml_parser]
+opt-level = 2
+[profile.dev.package.baml_compiler2_ast]
+opt-level = 2
+[profile.dev.package.baml_compiler2_hir]
+opt-level = 2
+[profile.dev.package.baml_compiler2_hir_ty]
+opt-level = 2
+[profile.dev.package.baml_compiler2_mir]
+opt-level = 2
+[profile.dev.package.baml_compiler2_emit]
+opt-level = 2
+[profile.dev.package.baml_compiler_diagnostics]
+opt-level = 2
+[profile.dev.package.baml_db]
+opt-level = 2
+[profile.dev.package.baml_linker]
+opt-level = 2
+[profile.dev.package.baml_mir_linker]
+opt-level = 2
+[profile.dev.package.bex_project]
+opt-level = 2
+[profile.dev.package.bex_vm]
+opt-level = 2
+[profile.dev.package.bex_engine]
+opt-level = 2
+[profile.dev.package.bex_heap]
+opt-level = 2
+[profile.dev.package.bex_sap]
+opt-level = 2
+
 [profile.test]
 opt-level = 0
 debug = "line-tables-only"
