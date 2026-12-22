@@ -9,16 +9,18 @@
 //! every graph-owned symbol appears exactly once.
 
 use std::{
-    collections::HashMap,
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
     process::Command,
-    sync::Arc,
 };
 
 use baml_rt_builder::builder::{
-    baml_signature_gen::extract_baml_signatures, tool_schema_graph::ToolSchemaGraph,
-    ts_gen::render_ts_declarations, write_canonical_tsconfig,
+    baml_ir::{BamlIr, BamlType},
+    baml_signature_gen::extract_baml_signatures_from_dir,
+    tool_schema_graph::ToolSchemaGraph,
+    ts_gen::render_ts_declarations,
+    write_canonical_tsconfig,
 };
 use baml_rt_tools::{
     OpaqueJson, ToolBackend, ToolOrigin,
@@ -26,8 +28,6 @@ use baml_rt_tools::{
     tools::{ToolFunctionMetadata, ToolName},
 };
 use baml_tools_system::metadata::system_callback_metadata;
-use baml_types::ir_type::TypeNonStreaming;
-use internal_baml_core::{feature_flags::FeatureFlags, ir::ir_hasher::IRSignature};
 use serde_json::{Value, json};
 
 #[test]
@@ -92,13 +92,8 @@ fn mixed_origin_typescript_authority() {
     let tools = vec![static_tool, external, mcp_typed, mcp_opaque];
     let graph = ToolSchemaGraph::from_tools(&tools).expect("lower mixed-origin schemas");
 
-    let runtime = baml_runtime::BamlRuntime::from_directory(
-        &temp.path().join("baml_src"),
-        HashMap::<String, String>::new(),
-        FeatureFlags::default(),
-    )
-    .expect("compile mixed-origin BAML");
-    let mut ir = extract_baml_signatures(&runtime).expect("extract mixed-origin IR");
+    let mut ir = extract_baml_signatures_from_dir(&temp.path().join("baml_src"))
+        .expect("extract mixed-origin IR");
     // BAML identifiers cannot contain hyphens, so simulate the graph-original symbol reaching the
     // IR. This is the shape the TypeScript renderer must remap end to end.
     rename_ir_symbol(&mut ir, "Foo_Bar", "Foo-Bar");
@@ -186,14 +181,13 @@ fn mixed_origin_typescript_authority() {
     // Authored BAML that shadows a non-prelude runtime symbol is a hard conflict, not a silent
     // IR drop that retypes the function with the unrelated runtime declaration.
     let authored_ir = compile_ir_source(
-        r##"
-client AuthoredClient {
-  provider openai-generic
-  options {
-    model "gpt-4o-mini"
-    base_url "https://example.invalid"
-    api_key "test"
-  }
+        r#"
+function AuthoredClient() -> ai.Client {
+  openai.ChatClient.new(
+    model = "gpt-4o-mini",
+    base_url = "https://example.invalid",
+    api_key = "test",
+  )
 }
 
 class Message {
@@ -201,10 +195,10 @@ class Message {
 }
 
 function UseMessage(message: Message) -> string {
-  client AuthoredClient
-  prompt #"{{ message }}"#
+  client: AuthoredClient()
+  prompt: `${message}`
 }
-"##,
+"#,
     );
     let error = render_ts_declarations(
         &authored_ir,
@@ -225,75 +219,59 @@ function UseMessage(message: Message) -> string {
     run_tsc(temp.path());
 }
 
-fn rename_ir_symbol(ir: &mut IRSignature, from: &str, to: &str) {
-    if let Some(class) = ir.classes.remove(from) {
+fn rename_ir_symbol(ir: &mut BamlIr, from: &str, to: &str) {
+    if let Some(mut class) = ir.classes.remove(from) {
+        class.name = to.to_string();
         ir.classes.insert(to.to_string(), class);
     }
-    if let Some(enumeration) = ir.enums.remove(from) {
+    if let Some(mut enumeration) = ir.enums.remove(from) {
+        enumeration.name = to.to_string();
         ir.enums.insert(to.to_string(), enumeration);
     }
-    if let Some(alias) = ir.type_aliases.remove(from) {
+    if let Some(mut alias) = ir.type_aliases.remove(from) {
+        alias.name = to.to_string();
         ir.type_aliases.insert(to.to_string(), alias);
     }
     for class in ir.classes.values_mut() {
-        for (_, field_type) in Arc::make_mut(&mut class.1.fields).iter_mut() {
-            rename_ir_type(Arc::make_mut(field_type), from, to);
+        for field in &mut class.fields {
+            rename_ir_type(&mut field.ty, from, to);
         }
     }
     for alias in ir.type_aliases.values_mut() {
-        rename_ir_type(Arc::make_mut(&mut alias.field_type), from, to);
+        rename_ir_type(&mut alias.ty, from, to);
     }
     for function in ir.functions.values_mut() {
-        for (_, input_type) in Arc::make_mut(&mut function.inputs).iter_mut() {
+        for (_, input_type) in &mut function.inputs {
             rename_ir_type(input_type, from, to);
         }
-        rename_ir_type(Arc::make_mut(&mut function.output), from, to);
+        rename_ir_type(&mut function.output, from, to);
     }
 }
 
-fn rename_ir_type(ty: &mut TypeNonStreaming, from: &str, to: &str) {
+fn rename_ir_type(ty: &mut BamlType, from: &str, to: &str) {
     match ty {
-        TypeNonStreaming::Class { name, .. }
-        | TypeNonStreaming::Enum { name, .. }
-        | TypeNonStreaming::RecursiveTypeAlias { name, .. } => {
+        BamlType::Class(name) | BamlType::Enum(name) | BamlType::TypeAlias(name) => {
             if name == from {
                 *name = to.to_string();
             }
         }
-        TypeNonStreaming::List(inner, _) => rename_ir_type(inner, from, to),
-        TypeNonStreaming::Map(key, value, _) => {
+        BamlType::List(inner) | BamlType::Optional(inner) => rename_ir_type(inner, from, to),
+        BamlType::Map(key, value) => {
             rename_ir_type(key, from, to);
             rename_ir_type(value, from, to);
         }
-        TypeNonStreaming::Tuple(items, _) => {
+        BamlType::Tuple(items) | BamlType::Union(items) => {
             for item in items {
                 rename_ir_type(item, from, to);
             }
         }
-        TypeNonStreaming::Arrow(arrow, _) => {
-            for param in &mut arrow.param_types {
-                rename_ir_type(param, from, to);
-            }
-            rename_ir_type(&mut arrow.return_type, from, to);
-        }
-        // The fixture only uses direct class references; unions require private-union access.
-        TypeNonStreaming::Union(..) => {}
-        TypeNonStreaming::Top(_)
-        | TypeNonStreaming::Primitive(_, _)
-        | TypeNonStreaming::Literal(_, _) => {}
+        BamlType::Primitive(_) | BamlType::Literal(_) | BamlType::Json => {}
     }
 }
 
-fn compile_ir_source(baml: &str) -> internal_baml_core::ir::ir_hasher::IRSignature {
-    let files = HashMap::from([("authored.baml".to_string(), baml.to_string())]);
-    let runtime = baml_runtime::BamlRuntime::from_file_content(
-        "test",
-        &files,
-        HashMap::<String, String>::new(),
-        FeatureFlags::default(),
-    )
-    .expect("compile authored BAML");
-    extract_baml_signatures(&runtime).expect("extract authored IR")
+fn compile_ir_source(baml: &str) -> BamlIr {
+    let files = BTreeMap::from([(PathBuf::from("authored.baml"), baml.to_string())]);
+    BamlIr::from_files(Path::new("test"), &files).expect("compile authored BAML")
 }
 
 fn external_tool(

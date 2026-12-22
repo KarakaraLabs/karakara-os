@@ -138,7 +138,6 @@ class CallbackScheduleInput {
   dedupeKey (string | null)? @description("Optional idempotency key scoped to the sourceKey. A pending callback with the same sourceKey + dedupeKey is reused instead of creating another row.")
   continuation (CallbackContinuationMode | null)? @description("Optional continuation policy. Omit it for a detached callback. Use `resume_current_task` to re-enter the current task later in the same context after the current turn has quiesced.")
   op "schedule"
-  @@dynamic
 }
 
 class CallbackCancelInput {
@@ -146,7 +145,6 @@ class CallbackCancelInput {
   sourceKey (string | null)? @description("Source key for dedupe-key cancellation. Required when cancelling by dedupeKey.")
   dedupeKey (string | null)? @description("Optional dedupe key to cancel instead of a callback id. Requires sourceKey.")
   op "cancel"
-  @@dynamic
 }
 
 type CallbackToolInput = CallbackScheduleInput | CallbackCancelInput
@@ -161,7 +159,6 @@ class CallbackScheduledOutput {
   schedulingContextId (string | null)?
   schedulingTaskId (string | null)?
   outcome "scheduled"
-  @@dynamic
 }
 
 class CallbackCancelledOutput {
@@ -170,7 +167,6 @@ class CallbackCancelledOutput {
   sourceKey (string | null)?
   dedupeKey (string | null)?
   outcome "cancelled"
-  @@dynamic
 }
 
 type CallbackToolOutput = CallbackScheduledOutput | CallbackCancelledOutput
@@ -181,7 +177,6 @@ class ToolDiscoveryRecordDto {
   description string
   tags string[]
   eventSources string[]?
-  @@dynamic
 }
 
 type HistoryContextSessionOp = "SearchRead" | "PageRead"
@@ -195,25 +190,21 @@ class HistoryContextV1 {
   truncated bool?
   cursor (string | null)?
   payload (map<string, OpaqueJson> | null)?
-  @@dynamic
 }
 
 class DiscoverToolsNextOutput {
   tools ToolDiscoveryRecordDto[]
   done bool
   historyContext (HistoryContextV1 | null)?
-  @@dynamic
 }
 
 class DiscoverToolsOpenInput {
   reason (string | null)?
-  @@dynamic
 }
 
 class DiscoverToolsSendInput {
   query (string | null)?
   limit (int | null)?
-  @@dynamic
 }
 
 /// Tool card for system/callback: metadata for polymorphic Open selection.

@@ -61,8 +61,10 @@ tool_name: "support/calculate";
 input: CalculatorInput;
  }
 
-export interface SupportCalculateSessionPlan { step: SupportCalculateOpenStep | SupportCalculateSendStep | SupportCalculateSearchReadStep | SupportCalculatePageReadStep | SupportCalculateFinishStep | SupportCalculateAbortStep;
+export interface SupportCalculateSessionPlan { step: SupportCalculateSessionStep;
  }
+
+export type SupportCalculateSessionStep = SupportCalculateOpenStep | SupportCalculateSendStep | SupportCalculateSearchReadStep | SupportCalculatePageReadStep | SupportCalculateFinishStep | SupportCalculateAbortStep;
 
 
 /** BAML functions: call these through the invocation your entrypoint receives (e.g. await ctx.baml.MyFunction(args)), so the call belongs to that invocation. */

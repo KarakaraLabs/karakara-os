@@ -9,8 +9,6 @@ use syn::{Attribute, Expr, ExprLit, Lit, Meta, MetaNameValue};
 /// Container-level (struct/enum) attributes from `#[baml(...)]`.
 #[derive(Debug, Default)]
 pub(crate) struct ContainerAttrs {
-    /// `#[baml(dynamic)]` → BAML `@@dynamic`
-    pub dynamic: bool,
     /// `#[baml(union)]` → generate `type Foo = A | B` instead of `enum Foo`
     pub union: bool,
 }
@@ -105,15 +103,11 @@ pub(crate) fn parse_container_attrs(attrs: &[Attribute]) -> syn::Result<Containe
             continue;
         }
         attr.parse_nested_meta(|meta| {
-            if meta.path.is_ident("dynamic") {
-                result.dynamic = true;
-                return Ok(());
-            }
             if meta.path.is_ident("union") {
                 result.union = true;
                 return Ok(());
             }
-            Err(meta.error("unknown baml container attribute; expected `dynamic` or `union`"))
+            Err(meta.error("unknown baml container attribute; expected `union`"))
         })?;
     }
 

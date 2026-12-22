@@ -6,9 +6,23 @@
 
 /** Types for BAML function arguments and return values (classes, enums, aliases). */
 
+export interface ArchiveLedgerEntry { archive_ref: string;
+header: string;
+ }
+
 export interface ArchivePageReadInput { archive_ref: string;
 offset: number | null;
 limit: number | null;
+ }
+
+export interface ArchiveReceipt { archive_ref: string;
+tool_name: string;
+action_identity: string;
+line_count: number;
+byte_count: number;
+size_display: string;
+completion: string;
+search_hints: string[] | null;
  }
 
 export interface ArchiveSearchReadInput { archive_ref: string;
@@ -82,6 +96,18 @@ export interface InternalA2aTarget {
 export interface OpaqueJson { opaque_json: string;
  }
 
+export interface SessionContext { contract_version: string;
+session_open: boolean;
+status: string;
+last_receipt: ArchiveReceipt | null;
+last_step_op: string | null;
+last_step_status: string | null;
+last_archive_ref: string | null;
+last_output_header: string | null;
+last_completion: string | null;
+archives: ArchiveLedgerEntry[] | null;
+ }
+
 export interface SystemInternalA2aAbortStep { op: "Abort";
  }
 
@@ -106,8 +132,10 @@ tool_name: "system/internal_a2a";
 input: InternalA2aSendInput;
  }
 
-export interface SystemInternalA2aSessionPlan { step: SystemInternalA2aOpenStep | SystemInternalA2aSendStep | SystemInternalA2aSearchReadStep | SystemInternalA2aPageReadStep | SystemInternalA2aFinishStep | SystemInternalA2aAbortStep;
+export interface SystemInternalA2aSessionPlan { step: SystemInternalA2aSessionStep;
  }
+
+export type SystemInternalA2aSessionStep = SystemInternalA2aOpenStep | SystemInternalA2aSendStep | SystemInternalA2aSearchReadStep | SystemInternalA2aPageReadStep | SystemInternalA2aFinishStep | SystemInternalA2aAbortStep;
 
 
 /** BAML functions: call these through the invocation your entrypoint receives (e.g. await ctx.baml.MyFunction(args)), so the call belongs to that invocation. */
@@ -116,7 +144,7 @@ export interface BamlFunctions {
 
 ArgumentReply(args: { other_message: string }): Promise<string>;
 
-CleeseSendToChapman(args: { first_line: string }): Promise<SystemInternalA2aSessionPlan>;
+CleeseSendToChapman(args: { first_line: string; session_context: SessionContext | null }): Promise<SystemInternalA2aSessionPlan>;
 
 }
 

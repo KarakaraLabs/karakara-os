@@ -135,19 +135,16 @@ class Expression {
   left int @description("Left-hand integer operand.")
   operation MathOperation @description("Arithmetic operation to apply.")
   right int @description("Right-hand integer operand. Must not be 0 when operation is Divide.")
-  @@dynamic
 }
 
 class CalculatorInput {
   expression Expression @description("The binary expression to evaluate.")
-  @@dynamic
 }
 
 class CalculatorOutput {
   expression string
   result float
   formatted string
-  @@dynamic
 }
 
 /// Tool card for support/calculate: metadata for polymorphic Open selection.
@@ -206,136 +203,139 @@ class SupportCalculateSessionPlan {
 /// Entry step executor: stable prefix, transcript, task body, compact contract, and phase policy.
 function ChooseCalcTool__entry(
   user_message: string,
-  session_context: SessionContext?
+  session_context: SessionContext?,
+  conversation_transcript: string?,
+  tool_schema_prelude: string?
 ) -> ArchivePageReadStep | ArchiveSearchReadStep | ReadOnlyFinishStep | SupportCalculateSendStep {
 
-  client DefaultClient
-  prompt #"Archive refs: `@N` names a visible tool-result handle, not its content. Read archive content with SearchRead or PageRead before relying on it; `@N:L` / `@N:L1-L2` address lines inside an archive.
-History refs: `#N` numbers lines in Session history.
+  client: DefaultClient()
+  prompt: `Archive refs: \`@N\` names a visible tool-result handle, not its content. Read archive content with SearchRead or PageRead before relying on it; \`@N:L\` / \`@N:L1-L2\` address lines inside an archive.
+History refs: \`#N\` numbers lines in Session history.
 
-{% if ctx.tags['tool_schema_prelude'] %}
+${if let _prelude: string = tool_schema_prelude { `
 Tool and operation types:
-{{ ctx.tags['tool_schema_prelude'] }}
+${_prelude}
 
-{% endif %}
-{% if ctx.tags['conversation_transcript'] %}
+` } else { "" }}
+${if let _transcript: string = conversation_transcript { `
 Session history:
-{{ ctx.tags['conversation_transcript'] }}
-{% endif %}
-{% if session_context.last_receipt %}
+${_transcript}
+` } else { "" }}
+${if let _sc: SessionContext = session_context { `${if let _receipt: ArchiveReceipt = _sc.last_receipt { `
 Completed tool result:
-{{ session_context.last_receipt.archive_ref }} · {{ session_context.last_receipt.tool_name }}:{{ session_context.last_receipt.action_identity }} · {{ session_context.last_receipt.line_count }}L · {{ session_context.last_receipt.size_display }} · {{ session_context.last_receipt.completion }}
+${_receipt.archive_ref} · ${_receipt.tool_name}:${_receipt.action_identity} · ${_receipt.line_count}L · ${_receipt.size_display} · ${_receipt.completion}
 Result body is archived and is not visible yet.
-{% if session_context.last_receipt.search_hints %}Search hints: {{ session_context.last_receipt.search_hints | join(', ') }}
-{% endif %}Next: SearchRead using this archive ref with a concrete filter, PageRead using this archive ref with a small limit, or finish. Do not repeat the completed Send.
-{% endif %}
-{% if session_context.archives %}Recent archives:
-{% for archive in session_context.archives %}{{ archive.archive_ref }} · {{ archive.header }}
-{% endfor %}{% endif %}
+${if let _hints: string[] = _receipt.search_hints { if (_hints.length() > 0) { `Search hints: ${_hints.join(", ")}
+` } else { "" } } else { "" }}Next: SearchRead using this archive ref with a concrete filter, PageRead using this archive ref with a small limit, or finish. Do not repeat the completed Send.
+` } else { "" }}${if let _archives: ArchiveLedgerEntry[] = _sc.archives { if (_archives.length() > 0) { `Recent archives:
+${for (let _archive in _archives)}${_archive.archive_ref} · ${_archive.header}
+${endfor}` } else { "" } } else { "" }}` } else { "" }}
 Current step instructions:
 
-Evaluate this calculation: {{ user_message }}
+Evaluate this calculation: ${user_message}
 
-Return exactly one JSON object of type `ArchivePageReadStep | ArchiveSearchReadStep | ReadOnlyFinishStep | SupportCalculateSendStep`.
+Return exactly one JSON object of type \`ArchivePageReadStep | ArchiveSearchReadStep | ReadOnlyFinishStep | SupportCalculateSendStep\`.
 
-Use `op` as the discriminator: "PageRead" | "ReadOnlyFinish" | "SearchRead" | "Send".
-SupportCalculateSendStep Send: set `input.expression.operation` to exactly one JSON string token: "*" | "+" | "-" | "/" — never an object or sentence.
+Use \`op\` as the discriminator: "PageRead" | "ReadOnlyFinish" | "SearchRead" | "Send".
+SupportCalculateSendStep Send: set \`input.expression.operation\` to exactly one JSON string token: "*" | "+" | "-" | "/" — never an object or sentence.
 Do not add text before or after the JSON object.
 
 Phase policy:
 - Derived state rule: eligible one-shot tools may emit Send directly (runtime auto-opens and auto-finishes); Open remains valid during migration. Finish and Abort are excluded on entry.
-"#
+`
 
 }
 
 /// Active step executor: stable prefix, transcript, task body, compact contract, and phase policy.
 function ChooseCalcTool__active__support_calculate(
   user_message: string,
-  session_context: SessionContext?
+  session_context: SessionContext?,
+  conversation_transcript: string?,
+  tool_schema_prelude: string?
 ) -> SupportCalculateSendStep | SupportCalculateSearchReadStep | SupportCalculatePageReadStep | SupportCalculateFinishStep | SupportCalculateAbortStep {
 
-  client DefaultClient
-  prompt #"Archive refs: `@N` names a visible tool-result handle, not its content. Read archive content with SearchRead or PageRead before relying on it; `@N:L` / `@N:L1-L2` address lines inside an archive.
-History refs: `#N` numbers lines in Session history.
+  client: DefaultClient()
+  prompt: `Archive refs: \`@N\` names a visible tool-result handle, not its content. Read archive content with SearchRead or PageRead before relying on it; \`@N:L\` / \`@N:L1-L2\` address lines inside an archive.
+History refs: \`#N\` numbers lines in Session history.
 
-{% if ctx.tags['tool_schema_prelude'] %}
+${if let _prelude: string = tool_schema_prelude { `
 Tool and operation types:
-{{ ctx.tags['tool_schema_prelude'] }}
+${_prelude}
 
-{% endif %}
-{% if ctx.tags['conversation_transcript'] %}
+` } else { "" }}
+${if let _transcript: string = conversation_transcript { `
 Session history:
-{{ ctx.tags['conversation_transcript'] }}
-{% endif %}
-{% if session_context.last_receipt %}
+${_transcript}
+` } else { "" }}
+${if let _sc: SessionContext = session_context { `${if let _receipt: ArchiveReceipt = _sc.last_receipt { `
 Completed tool result:
-{{ session_context.last_receipt.archive_ref }} · {{ session_context.last_receipt.tool_name }}:{{ session_context.last_receipt.action_identity }} · {{ session_context.last_receipt.line_count }}L · {{ session_context.last_receipt.size_display }} · {{ session_context.last_receipt.completion }}
+${_receipt.archive_ref} · ${_receipt.tool_name}:${_receipt.action_identity} · ${_receipt.line_count}L · ${_receipt.size_display} · ${_receipt.completion}
 Result body is archived and is not visible yet.
-{% if session_context.last_receipt.search_hints %}Search hints: {{ session_context.last_receipt.search_hints | join(', ') }}
-{% endif %}Next: SearchRead using this archive ref with a concrete filter, PageRead using this archive ref with a small limit, or finish. Do not repeat the completed Send.
-{% endif %}
-{% if session_context.archives %}Recent archives:
-{% for archive in session_context.archives %}{{ archive.archive_ref }} · {{ archive.header }}
-{% endfor %}{% endif %}
+${if let _hints: string[] = _receipt.search_hints { if (_hints.length() > 0) { `Search hints: ${_hints.join(", ")}
+` } else { "" } } else { "" }}Next: SearchRead using this archive ref with a concrete filter, PageRead using this archive ref with a small limit, or finish. Do not repeat the completed Send.
+` } else { "" }}${if let _archives: ArchiveLedgerEntry[] = _sc.archives { if (_archives.length() > 0) { `Recent archives:
+${for (let _archive in _archives)}${_archive.archive_ref} · ${_archive.header}
+${endfor}` } else { "" } } else { "" }}` } else { "" }}
 Current step instructions:
 
-Evaluate this calculation: {{ user_message }}
+Evaluate this calculation: ${user_message}
 
-Return exactly one JSON object of type `SupportCalculateAbortStep | SupportCalculateFinishStep | SupportCalculatePageReadStep | SupportCalculateSearchReadStep | SupportCalculateSendStep`.
+Return exactly one JSON object of type \`SupportCalculateAbortStep | SupportCalculateFinishStep | SupportCalculatePageReadStep | SupportCalculateSearchReadStep | SupportCalculateSendStep\`.
 
-Use `op` as the discriminator: "Abort" | "Finish" | "PageRead" | "SearchRead" | "Send".
-SupportCalculateSendStep Send: set `input.expression.operation` to exactly one JSON string token: "*" | "+" | "-" | "/" — never an object or sentence.
+Use \`op\` as the discriminator: "Abort" | "Finish" | "PageRead" | "SearchRead" | "Send".
+SupportCalculateSendStep Send: set \`input.expression.operation\` to exactly one JSON string token: "*" | "+" | "-" | "/" — never an object or sentence.
 Do not add text before or after the JSON object.
 
 Phase policy:
-- Derived state rule: this active return union has no `Open` variant.
+- Derived state rule: this active return union has no \`Open\` variant.
 - After Send completes with status done, the next hop is a consume phase.
-"#
+`
 
 }
 
 /// Result-consumption executor: archive reads or terminal synthesis after Send.
 function ChooseCalcTool__consume__support_calculate(
   user_message: string,
-  session_context: SessionContext?
+  session_context: SessionContext?,
+  conversation_transcript: string?,
+  tool_schema_prelude: string?
 ) -> ReadOnlyFinishStep | SupportCalculatePageReadStep | SupportCalculateSearchReadStep {
 
-  client DefaultClient
-  prompt #"Archive refs: `@N` names a visible tool-result handle, not its content. Read archive content with SearchRead or PageRead before relying on it; `@N:L` / `@N:L1-L2` address lines inside an archive.
-History refs: `#N` numbers lines in Session history.
+  client: DefaultClient()
+  prompt: `Archive refs: \`@N\` names a visible tool-result handle, not its content. Read archive content with SearchRead or PageRead before relying on it; \`@N:L\` / \`@N:L1-L2\` address lines inside an archive.
+History refs: \`#N\` numbers lines in Session history.
 
-{% if ctx.tags['tool_schema_prelude'] %}
+${if let _prelude: string = tool_schema_prelude { `
 Tool and operation types:
-{{ ctx.tags['tool_schema_prelude'] }}
+${_prelude}
 
-{% endif %}
-{% if ctx.tags['conversation_transcript'] %}
+` } else { "" }}
+${if let _transcript: string = conversation_transcript { `
 Session history:
-{{ ctx.tags['conversation_transcript'] }}
-{% endif %}
-{% if session_context.last_receipt %}
+${_transcript}
+` } else { "" }}
+${if let _sc: SessionContext = session_context { `${if let _receipt: ArchiveReceipt = _sc.last_receipt { `
 Completed tool result:
-{{ session_context.last_receipt.archive_ref }} · {{ session_context.last_receipt.tool_name }}:{{ session_context.last_receipt.action_identity }} · {{ session_context.last_receipt.line_count }}L · {{ session_context.last_receipt.size_display }} · {{ session_context.last_receipt.completion }}
+${_receipt.archive_ref} · ${_receipt.tool_name}:${_receipt.action_identity} · ${_receipt.line_count}L · ${_receipt.size_display} · ${_receipt.completion}
 Result body is archived and is not visible yet.
-{% if session_context.last_receipt.search_hints %}Search hints: {{ session_context.last_receipt.search_hints | join(', ') }}
-{% endif %}Next: SearchRead using this archive ref with a concrete filter, PageRead using this archive ref with a small limit, or finish. Do not repeat the completed Send.
-{% endif %}
-{% if session_context.archives %}Recent archives:
-{% for archive in session_context.archives %}{{ archive.archive_ref }} · {{ archive.header }}
-{% endfor %}{% endif %}
+${if let _hints: string[] = _receipt.search_hints { if (_hints.length() > 0) { `Search hints: ${_hints.join(", ")}
+` } else { "" } } else { "" }}Next: SearchRead using this archive ref with a concrete filter, PageRead using this archive ref with a small limit, or finish. Do not repeat the completed Send.
+` } else { "" }}${if let _archives: ArchiveLedgerEntry[] = _sc.archives { if (_archives.length() > 0) { `Recent archives:
+${for (let _archive in _archives)}${_archive.archive_ref} · ${_archive.header}
+${endfor}` } else { "" } } else { "" }}` } else { "" }}
 Current step instructions:
 
-Evaluate this calculation: {{ user_message }}
+Evaluate this calculation: ${user_message}
 
-Return exactly one JSON object of type `ReadOnlyFinishStep | SupportCalculatePageReadStep | SupportCalculateSearchReadStep`.
+Return exactly one JSON object of type \`ReadOnlyFinishStep | SupportCalculatePageReadStep | SupportCalculateSearchReadStep\`.
 
-Use `op` as the discriminator: "PageRead" | "ReadOnlyFinish" | "SearchRead".
+Use \`op\` as the discriminator: "PageRead" | "ReadOnlyFinish" | "SearchRead".
 Do not add text before or after the JSON object.
 
 Phase policy:
-- Derived state rule: this is a result-consumption phase and excludes `Send` and `Open`.
+- Derived state rule: this is a result-consumption phase and excludes \`Send\` and \`Open\`.
 - Use PageRead or SearchRead with the completed archive receipt when result lines are needed.
 - Otherwise emit a terminal response to explicitly consume the receipt.
-"#
+`
 
 }

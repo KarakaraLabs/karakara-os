@@ -18,7 +18,7 @@ It focuses on:
   see `docs/assertions/citable-history-and-checked-citations.md`.
 - Keep planning intent-focused, not FSM-mechanics-focused.
 - Let runtime + generated session schemas enforce step shape and allowed operations.
-- Treat **conversation context** as graph-backed, append-only projection into `ctx.tags` (see backend section below).
+- Treat **conversation context** as graph-backed, append-only projection into the host-injected `conversation_transcript` parameter (see backend section below).
 - Minimize prompt volatility before the model reaches the dynamic parts.
 - Keep one reasoning locus: per-step `reason` only (avoid duplicated top-level reasoning fields).
 
@@ -45,9 +45,9 @@ Why this works:
 ### What prompts should do
 
 - State the business goal in plain terms (for example: identify agents that satisfy intent).
-- Provide stable output contract via `{{ ctx.output_format }}`.
+- Provide stable output contract via `${ctx.output_format()}`.
 - Provide compact dynamic inputs (`inferred_intent`, `session_context`, etc.).
-- Inject history **only** as `{{ ctx.tags['conversation_transcript'] }}` — semantics and backend wiring are defined **only** in [Conversation context projection (backend)](#conversation-context-projection-backend).
+- Inject history **only** via the `conversation_transcript: string?` parameter — semantics and backend wiring are defined **only** in [Conversation context projection (backend)](#conversation-context-projection-backend).
 - Avoid instructing internal runtime mechanics that are already enforced by schema/FSM.
 
 ### What prompts should not do
@@ -62,21 +62,21 @@ Why this works:
 For Step Executor prompts, prefer this ordering:
 
 1. **Static goal block** (least volatile).
-2. `{{ ctx.output_format }}` (stable contract text; high prefix reuse).
+2. `${ctx.output_format()}` (stable contract text; high prefix reuse).
 3. **Small dynamic control fields** (for example `inferred_intent`, `session_context.session_open`).
-4. **Volatile tail — canonical history:** `{{ ctx.tags['conversation_transcript'] }}` last.
+4. **Volatile tail — canonical history:** `conversation_transcript` last.
 
 Canonical skeleton:
 
 ```baml
-prompt #"
+prompt: `
   Goal: <business outcome, no FSM lecture>
-  {{ ctx.output_format }}
-  Inferred intent: {{ inferred_intent }}
-  Session open: {{ session_context.session_open }}
+  ${ctx.output_format()}
+  Inferred intent: ${inferred_intent}
+  Session open: ${session_context.session_open}
 
-  {{ ctx.tags['conversation_transcript'] }}
-"#
+  ${if let _transcript: string = conversation_transcript { _transcript } else { "" }}
+`
 ```
 
 Notes:
@@ -113,7 +113,7 @@ function delegationGoal(plan: StructuredPlan, step: PlanStep): string {
 }
 ```
 
-Reuse the [Session Prompt Template Ordering](#session-prompt-template-ordering-cache-oriented) skeleton above; replace the goal line with `Goal: {{ goal_text }}`. If `goal_text` varies too much and hurts cache prefix reuse, keep a static `Goal:` sentence and move the specific target/intent to separate dynamic lines after `ctx.output_format`.
+Reuse the [Session Prompt Template Ordering](#session-prompt-template-ordering-cache-oriented) skeleton above; replace the goal line with `Goal: ${goal_text}`. If `goal_text` varies too much and hurts cache prefix reuse, keep a static `Goal:` sentence and move the specific target/intent to separate dynamic lines after `${ctx.output_format()}`.
 
 ## Session Step Contract Guidance
 
@@ -210,7 +210,7 @@ Why this is "iterative" but stable:
 
 ## Conversation context projection (backend)
 
-**Normative (prompt authors):** `conversation_transcript` is the **only** history the host passes to BAML. It is a formatted string (`role: content` per row, blank line between rows) built by `format_conversation_history_transcript` in `baml-rt-tools/prompt_projection.rs` from the merged projected line list. The runtime passes it as the `conversation_transcript` argument to a function that declares it (`PromptContext` in `baml_execution.rs`). There is **no** `ctx.tags['conversation_history']` array for prompts. Compaction and caps run before formatting (`project_prompt_context`, `ToolHandler::compact_result`). There is no `ctx.tags['event_log']` in this runner.
+**Normative (prompt authors):** `conversation_transcript` is the **only** history the host passes to BAML. It is a formatted string (`role: content` per row, blank line between rows) built by `format_conversation_history_transcript` in `baml-rt-tools/prompt_projection.rs` from the merged projected line list. The runtime passes it as the `conversation_transcript` argument to a function that declares it (`PromptContext` in `baml_execution.rs`). There is **no** `conversation_history` array and no `event_log` argument for prompts (and BAML v1 has no `ctx.tags`). Compaction and caps run before formatting (`project_prompt_context`, `ToolHandler::compact_result`).
 
 This section is primarily Rust/runtime tooling; the bullets below are for implementers.
 
@@ -262,7 +262,7 @@ struct MyNextOutput {
 ## Review Checklist
 
 - Goal text describes user/business outcome, not FSM machinery.
-- `ctx.output_format` appears before highly volatile fields.
+- `${ctx.output_format()}` appears before highly volatile fields.
 - Session prompt includes `session_context` (FSM facts) and **exactly one** history injection — `conversation_transcript` (see [Conversation context projection (backend)](#conversation-context-projection-backend)).
 - No `status_token`/legacy aliases in prompt inputs.
 - No duplicated top-level and step-level reason fields.

@@ -94,8 +94,10 @@ tool_name: "system/discover_tools";
 input: DiscoverToolsSendInput;
  }
 
-export interface SystemDiscoverToolsSessionPlan { step: SystemDiscoverToolsOpenStep | SystemDiscoverToolsSendStep | SystemDiscoverToolsSearchReadStep | SystemDiscoverToolsPageReadStep | SystemDiscoverToolsFinishStep | SystemDiscoverToolsAbortStep;
+export interface SystemDiscoverToolsSessionPlan { step: SystemDiscoverToolsSessionStep;
  }
+
+export type SystemDiscoverToolsSessionStep = SystemDiscoverToolsOpenStep | SystemDiscoverToolsSendStep | SystemDiscoverToolsSearchReadStep | SystemDiscoverToolsPageReadStep | SystemDiscoverToolsFinishStep | SystemDiscoverToolsAbortStep;
 
 export interface ToolDiscoveryRecordDto {
   name: string;

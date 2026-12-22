@@ -138,7 +138,6 @@ fn doc_comment_on_struct() {
 
 /// A ClickUp-like tool input
 #[derive(BamlType)]
-#[baml(dynamic)]
 struct AnnotatedInput {
     pub action: String,
     #[baml(description = "Required for certain actions.")]
@@ -157,7 +156,6 @@ fn struct_with_attributes() {
       action string
       team_id string? @description("Required for certain actions.")
       task_id string? @alias("task_identifier")
-      @@dynamic
     }
     "#);
 }

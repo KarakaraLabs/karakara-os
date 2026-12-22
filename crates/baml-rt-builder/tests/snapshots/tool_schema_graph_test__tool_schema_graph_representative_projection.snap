@@ -1,5 +1,6 @@
 ---
 source: crates/baml-rt-builder/tests/tool_schema_graph_test.rs
+assertion_line: 92
 expression: "format!(\"== graph projection ==\\n{}\\n== rendered BAML ==\\n{}\",\nproject_graph(&graph), rendered.trim_end())"
 ---
 == graph projection ==
@@ -57,7 +58,6 @@ class RepresentativeToolOutput {
 class Address {
   city string
   lines string[]
-  @@dynamic
 }
 
 type RequestKind = "create" | "update"
@@ -65,7 +65,6 @@ type RequestKind = "create" | "update"
 class NestedRequest {
   address Address
   kind RequestKind
-  @@dynamic
 }
 
 class RepresentativeToolInput {
@@ -76,5 +75,4 @@ class RepresentativeToolInput {
   addresses Address[]
   content (RepresentativeToolInputContent | RepresentativeToolInputContent[])?
   opaque_payload OpaqueJson @description("Opaque JSON transport value. Direct host callers may send raw JSON; generated BAML callers should use the OpaqueJson wrapper.")
-  @@dynamic
 }

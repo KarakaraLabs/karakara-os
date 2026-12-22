@@ -31,24 +31,24 @@ class SlackStructuredPlan {
   plan_steps SlackPlanStep[] @description("Ordered steps: at least one slack-retrieve, then exactly one slack-synthesize as the LAST step. Extra slack-retrieve rows only when separate API passes are needed. Never plan writes, posts, edits, or DMs.")
 }
 
-function InferSlackIntent() -> NeedClarification | NotRelevant | SlackIntent {
-  client DefaultClient
-  prompt #"Archive refs: `@N` names a visible tool-result handle, not its content. Read archive content with SearchRead or PageRead before relying on it; `@N:L` / `@N:L1-L2` address lines inside an archive.
-History refs: `#N` numbers lines in Session history.
+function InferSlackIntent(
+  conversation_transcript: string?,
+  tool_schema_prelude: string?,
+) -> NeedClarification | NotRelevant | SlackIntent {
+  client: DefaultClient()
+  prompt: `Archive refs: \`@N\` names a visible tool-result handle, not its content. Read archive content with SearchRead or PageRead before relying on it; \`@N:L\` / \`@N:L1-L2\` address lines inside an archive.
+History refs: \`#N\` numbers lines in Session history.
 
-{% if ctx.tags['tool_schema_prelude'] %}
+${if let _prelude: string = tool_schema_prelude { `
 Tool and operation types:
-{{ ctx.tags['tool_schema_prelude'] }}
+${_prelude}
 
-{% endif %}
-{% if ctx.tags['conversation_transcript'] %}
+` } else { "" }}
+${if let _transcript: string = conversation_transcript { `
 Session history:
-{{ ctx.tags['conversation_transcript'] }}
-{% endif %}
+${_transcript}
+` } else { "" }}
 Current step instructions:
-
-Archive refs: `@N` names a visible tool-result handle, not evidence by itself. Read archive content with SearchRead or PageRead before citing `@N:L` or `@N:L1-L2`.
-Evidence refs: use `#N` for transcript evidence already visible in Session history, `@N:L` / `@N:L1-L2` for materialized archive lines, and prefix `!` for counter-evidence.
 
 You classify messages for a read-only Slack assistant (history, threads, search, summaries, action items).
     Do NOT call tools or invent channel IDs — only classify.
@@ -64,40 +64,41 @@ You classify messages for a read-only Slack assistant (history, threads, search,
 
     Classify from Session history above (host ingress poll and per-unit Slack lines).
 
-{{ ctx.output_format }}
+${ctx.output_format()}
 
 Return exactly one JSON object.
-Select the object shape with discriminator `kind`:
-- `kind: "clarify"` -> NeedClarification
-- `kind: "not_relevant"` -> NotRelevant
-- `kind: "intent"` -> SlackIntent
-Set `kind` exactly. Do not mix fields from different object shapes.
+Select the object shape with discriminator \`kind\`:
+- \`kind: "clarify"\` -> NeedClarification
+- \`kind: "not_relevant"\` -> NotRelevant
+- \`kind: "intent"\` -> SlackIntent
+Set \`kind\` exactly. Do not mix fields from different object shapes.
 Do not add text before or after the JSON object.
-"#
+`
 }
 
-/// Phase 2 — Plan read-only Slack work. Contract is entirely in `SlackStructuredPlan` / `SlackPlanStep` field descriptions and `{{ ctx.output_format }}` — do not duplicate schema rules in prose here.
-function PlanSlackWork(intent: string) -> SlackStructuredPlan {
-  client DefaultClient
-  prompt #"Archive refs: `@N` names a visible tool-result handle, not its content. Read archive content with SearchRead or PageRead before relying on it; `@N:L` / `@N:L1-L2` address lines inside an archive.
-History refs: `#N` numbers lines in Session history.
+/// Phase 2 — Plan read-only Slack work. Contract is entirely in `SlackStructuredPlan` / `SlackPlanStep` field descriptions and `${ctx.output_format()}` — do not duplicate schema rules in prose here.
+function PlanSlackWork(
+  intent: string,
+  conversation_transcript: string?,
+  tool_schema_prelude: string?,
+) -> SlackStructuredPlan {
+  client: DefaultClient()
+  prompt: `Archive refs: \`@N\` names a visible tool-result handle, not its content. Read archive content with SearchRead or PageRead before relying on it; \`@N:L\` / \`@N:L1-L2\` address lines inside an archive.
+History refs: \`#N\` numbers lines in Session history.
 
-{% if ctx.tags['tool_schema_prelude'] %}
+${if let _prelude: string = tool_schema_prelude { `
 Tool and operation types:
-{{ ctx.tags['tool_schema_prelude'] }}
+${_prelude}
 
-{% endif %}
-{% if ctx.tags['conversation_transcript'] %}
+` } else { "" }}
+${if let _transcript: string = conversation_transcript { `
 Session history:
-{{ ctx.tags['conversation_transcript'] }}
-{% endif %}
+${_transcript}
+` } else { "" }}
 Current step instructions:
 
-Archive refs: `@N` names a visible tool-result handle, not evidence by itself. Read archive content with SearchRead or PageRead before citing `@N:L` or `@N:L1-L2`.
-Evidence refs: use `#N` for transcript evidence already visible in Session history, `@N:L` / `@N:L1-L2` for materialized archive lines, and prefix `!` for counter-evidence.
-
 You are the planner for a read-only Slack workspace assistant.
-    Validated intent: {{ intent }}
+    Validated intent: ${intent}
     Plan only — do NOT call tools or fetch data.
 
     Output SlackStructuredPlan (not StandardStructuredPlan):
@@ -119,11 +120,11 @@ You are the planner for a read-only Slack workspace assistant.
     - Multiple slack-retrieve steps only when separate API passes are needed.
     - Never plan writes, posts, edits, or DMs.
 
-{{ ctx.output_format }}
+${ctx.output_format()}
 
-Return exactly one `SlackStructuredPlan` JSON object.
+Return exactly one \`SlackStructuredPlan\` JSON object.
 Do not add text before or after the JSON object.
-"#
+`
 }
 
 class ReadOnlyResponse {
@@ -137,11 +138,11 @@ function ChooseSlackAction(
   goal: string,
   step_description: string,
 ) -> ReadOnlyResponse | SupportSlackSessionPlan {
-  client DefaultClient
-  prompt #"
+  client: DefaultClient()
+  prompt: `
     You execute ONE retrieve step of a read-only Slack plan (support/slack session FSM).
-    Overall goal: {{ goal }}
-    This step: {{ step_description }}
+    Overall goal: ${goal}
+    This step: ${step_description}
 
     Domain rules:
     - Emit the minimal SlackInput for this step only — do not chain extra discovery calls.
@@ -154,56 +155,53 @@ function ChooseSlackAction(
     - Reuse channel_id, thread_ts, and cursors from session history when already visible.
 
     When this retrieve step is complete without further tool work, return ReadOnlyResponse instead of a session step.
-  "#
+  `
 }
 
 /// Final user-facing reply from retrieved Slack evidence (session history carries tool results).
 function ReactToSlackResults(
   goal: string,
   user_message: string,
+  conversation_transcript: string?,
+  tool_schema_prelude: string?,
 ) -> StructuredReply {
-  client DefaultClient
-  prompt #"Archive refs: `@N` names a visible tool-result handle, not its content. Read archive content with SearchRead or PageRead before relying on it; `@N:L` / `@N:L1-L2` address lines inside an archive.
-History refs: `#N` numbers lines in Session history.
+  client: DefaultClient()
+  prompt: `Archive refs: \`@N\` names a visible tool-result handle, not its content. Read archive content with SearchRead or PageRead before relying on it; \`@N:L\` / \`@N:L1-L2\` address lines inside an archive.
+History refs: \`#N\` numbers lines in Session history.
 
-{% if ctx.tags['tool_schema_prelude'] %}
+${if let _prelude: string = tool_schema_prelude { `
 Tool and operation types:
-{{ ctx.tags['tool_schema_prelude'] }}
+${_prelude}
 
-{% endif %}
-{% if ctx.tags['conversation_transcript'] %}
+` } else { "" }}
+${if let _transcript: string = conversation_transcript { `
 Session history:
-{{ ctx.tags['conversation_transcript'] }}
-{% endif %}
+${_transcript}
+` } else { "" }}
 Current step instructions:
-
-Archive refs: `@N` names a visible tool-result handle, not evidence by itself. Read archive content with SearchRead or PageRead before citing `@N:L` or `@N:L1-L2`.
-Evidence refs: use `#N` for transcript evidence already visible in Session history, `@N:L` / `@N:L1-L2` for materialized archive lines, and prefix `!` for counter-evidence.
 
 You answer using read-only Slack data already in the session history (tool results, archives).
     Match the output schema exactly (StructuredReply: parts).
 
-    User message: {{ user_message }}
-    Goal: {{ goal }}
+    User message: ${user_message}
+    Goal: ${goal}
 
     Be faithful to retrieved content; if data is missing, say what was not found and what the user should provide.
 
-{{ ctx.output_format }}
+${ctx.output_format()}
 
-Return exactly one `StructuredReply` JSON object.
-If `parts[]` is present, choose each item with discriminator `type`:
-- `type: "text"` -> TextPart
-- `type: "data"` -> DataPart
-Set `type` exactly for each `parts[]` item.
+Return exactly one \`StructuredReply\` JSON object.
+If \`parts[]\` is present, choose each item with discriminator \`type\`:
+- \`type: "text"\` -> TextPart
+- \`type: "data"\` -> DataPart
+Set \`type\` exactly for each \`parts[]\` item.
 Do not add text before or after the JSON object.
-"#
+`
 }
 
-client DefaultClient {
-  provider openai-generic
-  options {
-    model env.BAML_TEST_MODEL
-    base_url "https://openrouter.ai/api/v1"
-    api_key env.OPENROUTER_API_KEY
-  }
+function DefaultClient() -> ai.Client {
+  openai.OpenRouterClient.new(
+    model = env.BAML_TEST_MODEL.get() ?? "openai/gpt-4o-mini",
+    api_key = env.OPENROUTER_API_KEY,
+  )
 }

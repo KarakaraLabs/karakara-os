@@ -16,10 +16,10 @@ class UnifiedHarnessPlan {
 }
 
 function UnifiedHarnessPick(user_message: string) -> UnifiedHarnessPlan | UnifiedHarnessAsk {
-  client DefaultClient
-  prompt #"
+  client: DefaultClient()
+  prompt: `
     Emit JSON matching this hop's narrowed union only.
-    User: {{ user_message }}
-    {{ ctx.output_format }}
-  "#
+    User: ${user_message}
+    ${ctx.output_format()}
+  `
 }

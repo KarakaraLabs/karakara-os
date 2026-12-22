@@ -134,7 +134,6 @@ class AgentEventSubscriptionDto {
   sourceKinds string[]?
   sourceKeys string[]?
   sourceKeyPrefixes string[]?
-  @@dynamic
 }
 
 class AgentCardDto {
@@ -149,7 +148,6 @@ class AgentCardDto {
   tags string[]?
   subscriptions AgentEventSubscriptionDto[]?
   emits string[]?
-  @@dynamic
 }
 
 type HistoryContextSessionOp = "SearchRead" | "PageRead"
@@ -163,19 +161,16 @@ class HistoryContextV1 {
   truncated bool?
   cursor (string | null)?
   payload (map<string, OpaqueJson> | null)?
-  @@dynamic
 }
 
 class DiscoverAgentsNextOutput {
   agents AgentCardDto[]
   done bool
   historyContext (HistoryContextV1 | null)?
-  @@dynamic
 }
 
 class DiscoverAgentsOpenInput {
   reason (string | null)?
-  @@dynamic
 }
 
 class DiscoverAgentsSendInput {
@@ -185,7 +180,6 @@ class DiscoverAgentsSendInput {
   requiredSourceKinds (string[] | null)?
   limit (int | null)?
   offset (int | null)?
-  @@dynamic
 }
 
 type SessionReadMode = "retrieve_ref"
@@ -196,7 +190,6 @@ class ProvenanceArchiveSummaryDto {
   archiveRef string
   payloadCount int
   payloadSources string[]
-  @@dynamic
 }
 
 class ProvenancePayloadLlmCallDto {
@@ -204,7 +197,6 @@ class ProvenancePayloadLlmCallDto {
   activity_ref string
   prompt_json string
   source "llm_call"
-  @@dynamic
 }
 
 class ProvenancePayloadLlmResultDto {
@@ -212,7 +204,6 @@ class ProvenancePayloadLlmResultDto {
   activity_ref string
   result_json string
   source "llm_result"
-  @@dynamic
 }
 
 class ProvenancePayloadToolCallDto {
@@ -222,7 +213,6 @@ class ProvenancePayloadToolCallDto {
   phase (string | null)?
   args_json string
   source "tool_call"
-  @@dynamic
 }
 
 class ProvenancePayloadToolResultDto {
@@ -230,13 +220,11 @@ class ProvenancePayloadToolResultDto {
   activity_ref string
   result_json string
   source "tool_result"
-  @@dynamic
 }
 
 class ProvenanceArchiveRecordDto {
   archiveRef string
   payloads (ProvenancePayloadLlmCallDto | ProvenancePayloadLlmResultDto | ProvenancePayloadToolCallDto | ProvenancePayloadToolResultDto)[]
-  @@dynamic
 }
 
 class SessionReadResultDto {
@@ -246,13 +234,11 @@ class SessionReadResultDto {
   refs string[]
   archiveSummary (ProvenanceArchiveSummaryDto | null)?
   archiveRecord (ProvenanceArchiveRecordDto | null)?
-  @@dynamic
 }
 
 class ProvenanceAgentRefDto {
   agentId string
   name (string | null)?
-  @@dynamic
 }
 
 class ProvenanceContextHistoryRowDto {
@@ -265,14 +251,12 @@ class ProvenanceContextHistoryRowDto {
   taskId (string | null)?
   sourceIdentity (string | null)?
   content OpaqueJson @description("Opaque JSON transport value. Direct host callers may send raw JSON; generated BAML callers should use the OpaqueJson wrapper.")
-  @@dynamic
 }
 
 class ProvenanceContextHistoryPageDto {
   items ProvenanceContextHistoryRowDto[]
   cursor (string | null)?
   hasMore bool
-  @@dynamic
 }
 
 class ProvenanceRetrievalBudgetDto {
@@ -282,7 +266,6 @@ class ProvenanceRetrievalBudgetDto {
   bytesCap int
   itemsUsed int
   itemsCap int
-  @@dynamic
 }
 
 class ProvenanceQueryNextOutput {
@@ -293,12 +276,10 @@ class ProvenanceQueryNextOutput {
   budgetExhausted (bool | null)?
   done bool
   historyContext (HistoryContextV1 | null)?
-  @@dynamic
 }
 
 class ProvenanceQueryOpenInput {
   reason (string | null)?
-  @@dynamic
 }
 
 class SessionReadEnvelope {
@@ -306,7 +287,6 @@ class SessionReadEnvelope {
   refId string
   projection (string | null)?
   budgetHint (int | null)?
-  @@dynamic
 }
 
 class ProvenanceQuerySendInput {
@@ -327,7 +307,6 @@ class ProvenanceQuerySendInput {
   pageSize (int | null)?
   cursor (string | null)? @description("Opaque cursor from a previous context_history page. Omit for the newest window. Malformed or stale cursors are rejected; an empty items array means the history is exhausted.")
   topK (int | null)?
-  @@dynamic
 }
 
 /// Tool card for system/extrospection: metadata for polymorphic Open selection.
@@ -435,48 +414,49 @@ class SystemDiscoverAgentsSessionPlan {
 function BuildExtrospectionPlan__entry(
   intent: QueryIntent,
   selected_agent: SelectedAgent?,
-  session_context: SessionContext
+  session_context: SessionContext,
+  conversation_transcript: string?,
+  tool_schema_prelude: string?
 ) -> ArchivePageReadStep | ArchiveSearchReadStep | ReadOnlyFinishStep | SystemExtrospectionOpenStep {
 
-  client DefaultClient
-  prompt #"Archive refs: `@N` names a visible tool-result handle, not its content. Read archive content with SearchRead or PageRead before relying on it; `@N:L` / `@N:L1-L2` address lines inside an archive.
-History refs: `#N` numbers lines in Session history.
+  client: DefaultClient()
+  prompt: `Archive refs: \`@N\` names a visible tool-result handle, not its content. Read archive content with SearchRead or PageRead before relying on it; \`@N:L\` / \`@N:L1-L2\` address lines inside an archive.
+History refs: \`#N\` numbers lines in Session history.
 
-{% if ctx.tags['tool_schema_prelude'] %}
+${if let _prelude: string = tool_schema_prelude { `
 Tool and operation types:
-{{ ctx.tags['tool_schema_prelude'] }}
+${_prelude}
 
-{% endif %}
-{% if ctx.tags['conversation_transcript'] %}
+` } else { "" }}
+${if let _transcript: string = conversation_transcript { `
 Session history:
-{{ ctx.tags['conversation_transcript'] }}
-{% endif %}
-{% if session_context.last_receipt %}
+${_transcript}
+` } else { "" }}
+${if let _sc: SessionContext = session_context { `${if let _receipt: ArchiveReceipt = _sc.last_receipt { `
 Completed tool result:
-{{ session_context.last_receipt.archive_ref }} · {{ session_context.last_receipt.tool_name }}:{{ session_context.last_receipt.action_identity }} · {{ session_context.last_receipt.line_count }}L · {{ session_context.last_receipt.size_display }} · {{ session_context.last_receipt.completion }}
+${_receipt.archive_ref} · ${_receipt.tool_name}:${_receipt.action_identity} · ${_receipt.line_count}L · ${_receipt.size_display} · ${_receipt.completion}
 Result body is archived and is not visible yet.
-{% if session_context.last_receipt.search_hints %}Search hints: {{ session_context.last_receipt.search_hints | join(', ') }}
-{% endif %}Next: SearchRead using this archive ref with a concrete filter, PageRead using this archive ref with a small limit, or finish. Do not repeat the completed Send.
-{% endif %}
-{% if session_context.archives %}Recent archives:
-{% for archive in session_context.archives %}{{ archive.archive_ref }} · {{ archive.header }}
-{% endfor %}{% endif %}
+${if let _hints: string[] = _receipt.search_hints { if (_hints.length() > 0) { `Search hints: ${_hints.join(", ")}
+` } else { "" } } else { "" }}Next: SearchRead using this archive ref with a concrete filter, PageRead using this archive ref with a small limit, or finish. Do not repeat the completed Send.
+` } else { "" }}${if let _archives: ArchiveLedgerEntry[] = _sc.archives { if (_archives.length() > 0) { `Recent archives:
+${for (let _archive in _archives)}${_archive.archive_ref} · ${_archive.header}
+${endfor}` } else { "" } } else { "" }}` } else { "" }}
 Current step instructions:
 
 Query provenance data matching the intent.
-Do not set `agentId` from `selected_agent` unless the user gave an explicit provenance agent_id.
+    Do not set \`agentId\` from \`selected_agent\` unless the user gave an explicit provenance agent_id.
 
-intent: {{ intent }}
-selected_agent: {{ selected_agent }}
+    intent: ${intent}
+    selected_agent: ${selected_agent}
 
-Return exactly one JSON object of type `ArchivePageReadStep | ArchiveSearchReadStep | ReadOnlyFinishStep | SystemExtrospectionOpenStep`.
+Return exactly one JSON object of type \`ArchivePageReadStep | ArchiveSearchReadStep | ReadOnlyFinishStep | SystemExtrospectionOpenStep\`.
 
-Use `op` as the discriminator: "Open" | "PageRead" | "ReadOnlyFinish" | "SearchRead".
+Use \`op\` as the discriminator: "Open" | "PageRead" | "ReadOnlyFinish" | "SearchRead".
 Do not add text before or after the JSON object.
 
 Phase policy:
-- Derived state rule: this entry return union excludes `Send`, `Finish`, and `Abort`.
-"#
+- Derived state rule: this entry return union excludes \`Send\`, \`Finish\`, and \`Abort\`.
+`
 
 }
 
@@ -484,49 +464,50 @@ Phase policy:
 function BuildExtrospectionPlan__active__system_extrospection(
   intent: QueryIntent,
   selected_agent: SelectedAgent?,
-  session_context: SessionContext
+  session_context: SessionContext,
+  conversation_transcript: string?,
+  tool_schema_prelude: string?
 ) -> SystemExtrospectionSendStep | SystemExtrospectionSearchReadStep | SystemExtrospectionPageReadStep | SystemExtrospectionFinishStep | SystemExtrospectionAbortStep {
 
-  client DefaultClient
-  prompt #"Archive refs: `@N` names a visible tool-result handle, not its content. Read archive content with SearchRead or PageRead before relying on it; `@N:L` / `@N:L1-L2` address lines inside an archive.
-History refs: `#N` numbers lines in Session history.
+  client: DefaultClient()
+  prompt: `Archive refs: \`@N\` names a visible tool-result handle, not its content. Read archive content with SearchRead or PageRead before relying on it; \`@N:L\` / \`@N:L1-L2\` address lines inside an archive.
+History refs: \`#N\` numbers lines in Session history.
 
-{% if ctx.tags['tool_schema_prelude'] %}
+${if let _prelude: string = tool_schema_prelude { `
 Tool and operation types:
-{{ ctx.tags['tool_schema_prelude'] }}
+${_prelude}
 
-{% endif %}
-{% if ctx.tags['conversation_transcript'] %}
+` } else { "" }}
+${if let _transcript: string = conversation_transcript { `
 Session history:
-{{ ctx.tags['conversation_transcript'] }}
-{% endif %}
-{% if session_context.last_receipt %}
+${_transcript}
+` } else { "" }}
+${if let _sc: SessionContext = session_context { `${if let _receipt: ArchiveReceipt = _sc.last_receipt { `
 Completed tool result:
-{{ session_context.last_receipt.archive_ref }} · {{ session_context.last_receipt.tool_name }}:{{ session_context.last_receipt.action_identity }} · {{ session_context.last_receipt.line_count }}L · {{ session_context.last_receipt.size_display }} · {{ session_context.last_receipt.completion }}
+${_receipt.archive_ref} · ${_receipt.tool_name}:${_receipt.action_identity} · ${_receipt.line_count}L · ${_receipt.size_display} · ${_receipt.completion}
 Result body is archived and is not visible yet.
-{% if session_context.last_receipt.search_hints %}Search hints: {{ session_context.last_receipt.search_hints | join(', ') }}
-{% endif %}Next: SearchRead using this archive ref with a concrete filter, PageRead using this archive ref with a small limit, or finish. Do not repeat the completed Send.
-{% endif %}
-{% if session_context.archives %}Recent archives:
-{% for archive in session_context.archives %}{{ archive.archive_ref }} · {{ archive.header }}
-{% endfor %}{% endif %}
+${if let _hints: string[] = _receipt.search_hints { if (_hints.length() > 0) { `Search hints: ${_hints.join(", ")}
+` } else { "" } } else { "" }}Next: SearchRead using this archive ref with a concrete filter, PageRead using this archive ref with a small limit, or finish. Do not repeat the completed Send.
+` } else { "" }}${if let _archives: ArchiveLedgerEntry[] = _sc.archives { if (_archives.length() > 0) { `Recent archives:
+${for (let _archive in _archives)}${_archive.archive_ref} · ${_archive.header}
+${endfor}` } else { "" } } else { "" }}` } else { "" }}
 Current step instructions:
 
 Query provenance data matching the intent.
-Do not set `agentId` from `selected_agent` unless the user gave an explicit provenance agent_id.
+    Do not set \`agentId\` from \`selected_agent\` unless the user gave an explicit provenance agent_id.
 
-intent: {{ intent }}
-selected_agent: {{ selected_agent }}
+    intent: ${intent}
+    selected_agent: ${selected_agent}
 
-Return exactly one JSON object of type `SystemExtrospectionAbortStep | SystemExtrospectionFinishStep | SystemExtrospectionPageReadStep | SystemExtrospectionSearchReadStep | SystemExtrospectionSendStep`.
+Return exactly one JSON object of type \`SystemExtrospectionAbortStep | SystemExtrospectionFinishStep | SystemExtrospectionPageReadStep | SystemExtrospectionSearchReadStep | SystemExtrospectionSendStep\`.
 
-Use `op` as the discriminator: "Abort" | "Finish" | "PageRead" | "SearchRead" | "Send".
+Use \`op\` as the discriminator: "Abort" | "Finish" | "PageRead" | "SearchRead" | "Send".
 Do not add text before or after the JSON object.
 
 Phase policy:
-- Derived state rule: this active return union has no `Open` variant.
+- Derived state rule: this active return union has no \`Open\` variant.
 - After Send completes with status done, the next hop is a consume phase.
-"#
+`
 
 }
 
@@ -534,190 +515,194 @@ Phase policy:
 function BuildExtrospectionPlan__consume__system_extrospection(
   intent: QueryIntent,
   selected_agent: SelectedAgent?,
-  session_context: SessionContext
+  session_context: SessionContext,
+  conversation_transcript: string?,
+  tool_schema_prelude: string?
 ) -> ReadOnlyFinishStep | SystemExtrospectionAbortStep | SystemExtrospectionFinishStep | SystemExtrospectionPageReadStep | SystemExtrospectionSearchReadStep {
 
-  client DefaultClient
-  prompt #"Archive refs: `@N` names a visible tool-result handle, not its content. Read archive content with SearchRead or PageRead before relying on it; `@N:L` / `@N:L1-L2` address lines inside an archive.
-History refs: `#N` numbers lines in Session history.
+  client: DefaultClient()
+  prompt: `Archive refs: \`@N\` names a visible tool-result handle, not its content. Read archive content with SearchRead or PageRead before relying on it; \`@N:L\` / \`@N:L1-L2\` address lines inside an archive.
+History refs: \`#N\` numbers lines in Session history.
 
-{% if ctx.tags['tool_schema_prelude'] %}
+${if let _prelude: string = tool_schema_prelude { `
 Tool and operation types:
-{{ ctx.tags['tool_schema_prelude'] }}
+${_prelude}
 
-{% endif %}
-{% if ctx.tags['conversation_transcript'] %}
+` } else { "" }}
+${if let _transcript: string = conversation_transcript { `
 Session history:
-{{ ctx.tags['conversation_transcript'] }}
-{% endif %}
-{% if session_context.last_receipt %}
+${_transcript}
+` } else { "" }}
+${if let _sc: SessionContext = session_context { `${if let _receipt: ArchiveReceipt = _sc.last_receipt { `
 Completed tool result:
-{{ session_context.last_receipt.archive_ref }} · {{ session_context.last_receipt.tool_name }}:{{ session_context.last_receipt.action_identity }} · {{ session_context.last_receipt.line_count }}L · {{ session_context.last_receipt.size_display }} · {{ session_context.last_receipt.completion }}
+${_receipt.archive_ref} · ${_receipt.tool_name}:${_receipt.action_identity} · ${_receipt.line_count}L · ${_receipt.size_display} · ${_receipt.completion}
 Result body is archived and is not visible yet.
-{% if session_context.last_receipt.search_hints %}Search hints: {{ session_context.last_receipt.search_hints | join(', ') }}
-{% endif %}Next: SearchRead using this archive ref with a concrete filter, PageRead using this archive ref with a small limit, or finish. Do not repeat the completed Send.
-{% endif %}
-{% if session_context.archives %}Recent archives:
-{% for archive in session_context.archives %}{{ archive.archive_ref }} · {{ archive.header }}
-{% endfor %}{% endif %}
+${if let _hints: string[] = _receipt.search_hints { if (_hints.length() > 0) { `Search hints: ${_hints.join(", ")}
+` } else { "" } } else { "" }}Next: SearchRead using this archive ref with a concrete filter, PageRead using this archive ref with a small limit, or finish. Do not repeat the completed Send.
+` } else { "" }}${if let _archives: ArchiveLedgerEntry[] = _sc.archives { if (_archives.length() > 0) { `Recent archives:
+${for (let _archive in _archives)}${_archive.archive_ref} · ${_archive.header}
+${endfor}` } else { "" } } else { "" }}` } else { "" }}
 Current step instructions:
 
 Query provenance data matching the intent.
-Do not set `agentId` from `selected_agent` unless the user gave an explicit provenance agent_id.
+    Do not set \`agentId\` from \`selected_agent\` unless the user gave an explicit provenance agent_id.
 
-intent: {{ intent }}
-selected_agent: {{ selected_agent }}
+    intent: ${intent}
+    selected_agent: ${selected_agent}
 
-Return exactly one JSON object of type `ReadOnlyFinishStep | SystemExtrospectionAbortStep | SystemExtrospectionFinishStep | SystemExtrospectionPageReadStep | SystemExtrospectionSearchReadStep`.
+Return exactly one JSON object of type \`ReadOnlyFinishStep | SystemExtrospectionAbortStep | SystemExtrospectionFinishStep | SystemExtrospectionPageReadStep | SystemExtrospectionSearchReadStep\`.
 
-Use `op` as the discriminator: "Abort" | "Finish" | "PageRead" | "ReadOnlyFinish" | "SearchRead".
+Use \`op\` as the discriminator: "Abort" | "Finish" | "PageRead" | "ReadOnlyFinish" | "SearchRead".
 Do not add text before or after the JSON object.
 
 Phase policy:
-- Derived state rule: this is a result-consumption phase and excludes `Send` and `Open`.
+- Derived state rule: this is a result-consumption phase and excludes \`Send\` and \`Open\`.
 - Use PageRead or SearchRead with the completed archive receipt when result lines are needed.
 - Otherwise emit a terminal response to explicitly consume the receipt.
-"#
+`
 
 }
 
 /// Entry step executor: stable prefix, transcript, task body, compact contract, and phase policy.
 function GetDiscoverAgentsPlan__entry(
   user_message: string,
-  session_context: SessionContext
+  session_context: SessionContext,
+  conversation_transcript: string?,
+  tool_schema_prelude: string?
 ) -> ArchivePageReadStep | ArchiveSearchReadStep | ReadOnlyFinishStep | SystemDiscoverAgentsOpenStep {
 
-  client DefaultClient
-  prompt #"Archive refs: `@N` names a visible tool-result handle, not its content. Read archive content with SearchRead or PageRead before relying on it; `@N:L` / `@N:L1-L2` address lines inside an archive.
-History refs: `#N` numbers lines in Session history.
+  client: DefaultClient()
+  prompt: `Archive refs: \`@N\` names a visible tool-result handle, not its content. Read archive content with SearchRead or PageRead before relying on it; \`@N:L\` / \`@N:L1-L2\` address lines inside an archive.
+History refs: \`#N\` numbers lines in Session history.
 
-{% if ctx.tags['tool_schema_prelude'] %}
+${if let _prelude: string = tool_schema_prelude { `
 Tool and operation types:
-{{ ctx.tags['tool_schema_prelude'] }}
+${_prelude}
 
-{% endif %}
-{% if ctx.tags['conversation_transcript'] %}
+` } else { "" }}
+${if let _transcript: string = conversation_transcript { `
 Session history:
-{{ ctx.tags['conversation_transcript'] }}
-{% endif %}
-{% if session_context.last_receipt %}
+${_transcript}
+` } else { "" }}
+${if let _sc: SessionContext = session_context { `${if let _receipt: ArchiveReceipt = _sc.last_receipt { `
 Completed tool result:
-{{ session_context.last_receipt.archive_ref }} · {{ session_context.last_receipt.tool_name }}:{{ session_context.last_receipt.action_identity }} · {{ session_context.last_receipt.line_count }}L · {{ session_context.last_receipt.size_display }} · {{ session_context.last_receipt.completion }}
+${_receipt.archive_ref} · ${_receipt.tool_name}:${_receipt.action_identity} · ${_receipt.line_count}L · ${_receipt.size_display} · ${_receipt.completion}
 Result body is archived and is not visible yet.
-{% if session_context.last_receipt.search_hints %}Search hints: {{ session_context.last_receipt.search_hints | join(', ') }}
-{% endif %}Next: SearchRead using this archive ref with a concrete filter, PageRead using this archive ref with a small limit, or finish. Do not repeat the completed Send.
-{% endif %}
-{% if session_context.archives %}Recent archives:
-{% for archive in session_context.archives %}{{ archive.archive_ref }} · {{ archive.header }}
-{% endfor %}{% endif %}
+${if let _hints: string[] = _receipt.search_hints { if (_hints.length() > 0) { `Search hints: ${_hints.join(", ")}
+` } else { "" } } else { "" }}Next: SearchRead using this archive ref with a concrete filter, PageRead using this archive ref with a small limit, or finish. Do not repeat the completed Send.
+` } else { "" }}${if let _archives: ArchiveLedgerEntry[] = _sc.archives { if (_archives.length() > 0) { `Recent archives:
+${for (let _archive in _archives)}${_archive.archive_ref} · ${_archive.header}
+${endfor}` } else { "" } } else { "" }}` } else { "" }}
 Current step instructions:
 
 Discover available agents relevant to the user's request.
 
-Context: {{ user_message }}
+    Context: ${user_message}
 
-Return exactly one JSON object of type `ArchivePageReadStep | ArchiveSearchReadStep | ReadOnlyFinishStep | SystemDiscoverAgentsOpenStep`.
+Return exactly one JSON object of type \`ArchivePageReadStep | ArchiveSearchReadStep | ReadOnlyFinishStep | SystemDiscoverAgentsOpenStep\`.
 
-Use `op` as the discriminator: "Open" | "PageRead" | "ReadOnlyFinish" | "SearchRead".
+Use \`op\` as the discriminator: "Open" | "PageRead" | "ReadOnlyFinish" | "SearchRead".
 Do not add text before or after the JSON object.
 
 Phase policy:
-- Derived state rule: this entry return union excludes `Send`, `Finish`, and `Abort`.
-"#
+- Derived state rule: this entry return union excludes \`Send\`, \`Finish\`, and \`Abort\`.
+`
 
 }
 
 /// Active step executor: stable prefix, transcript, task body, compact contract, and phase policy.
 function GetDiscoverAgentsPlan__active__system_discover_agents(
   user_message: string,
-  session_context: SessionContext
+  session_context: SessionContext,
+  conversation_transcript: string?,
+  tool_schema_prelude: string?
 ) -> SystemDiscoverAgentsSendStep | SystemDiscoverAgentsSearchReadStep | SystemDiscoverAgentsPageReadStep | SystemDiscoverAgentsFinishStep | SystemDiscoverAgentsAbortStep {
 
-  client DefaultClient
-  prompt #"Archive refs: `@N` names a visible tool-result handle, not its content. Read archive content with SearchRead or PageRead before relying on it; `@N:L` / `@N:L1-L2` address lines inside an archive.
-History refs: `#N` numbers lines in Session history.
+  client: DefaultClient()
+  prompt: `Archive refs: \`@N\` names a visible tool-result handle, not its content. Read archive content with SearchRead or PageRead before relying on it; \`@N:L\` / \`@N:L1-L2\` address lines inside an archive.
+History refs: \`#N\` numbers lines in Session history.
 
-{% if ctx.tags['tool_schema_prelude'] %}
+${if let _prelude: string = tool_schema_prelude { `
 Tool and operation types:
-{{ ctx.tags['tool_schema_prelude'] }}
+${_prelude}
 
-{% endif %}
-{% if ctx.tags['conversation_transcript'] %}
+` } else { "" }}
+${if let _transcript: string = conversation_transcript { `
 Session history:
-{{ ctx.tags['conversation_transcript'] }}
-{% endif %}
-{% if session_context.last_receipt %}
+${_transcript}
+` } else { "" }}
+${if let _sc: SessionContext = session_context { `${if let _receipt: ArchiveReceipt = _sc.last_receipt { `
 Completed tool result:
-{{ session_context.last_receipt.archive_ref }} · {{ session_context.last_receipt.tool_name }}:{{ session_context.last_receipt.action_identity }} · {{ session_context.last_receipt.line_count }}L · {{ session_context.last_receipt.size_display }} · {{ session_context.last_receipt.completion }}
+${_receipt.archive_ref} · ${_receipt.tool_name}:${_receipt.action_identity} · ${_receipt.line_count}L · ${_receipt.size_display} · ${_receipt.completion}
 Result body is archived and is not visible yet.
-{% if session_context.last_receipt.search_hints %}Search hints: {{ session_context.last_receipt.search_hints | join(', ') }}
-{% endif %}Next: SearchRead using this archive ref with a concrete filter, PageRead using this archive ref with a small limit, or finish. Do not repeat the completed Send.
-{% endif %}
-{% if session_context.archives %}Recent archives:
-{% for archive in session_context.archives %}{{ archive.archive_ref }} · {{ archive.header }}
-{% endfor %}{% endif %}
+${if let _hints: string[] = _receipt.search_hints { if (_hints.length() > 0) { `Search hints: ${_hints.join(", ")}
+` } else { "" } } else { "" }}Next: SearchRead using this archive ref with a concrete filter, PageRead using this archive ref with a small limit, or finish. Do not repeat the completed Send.
+` } else { "" }}${if let _archives: ArchiveLedgerEntry[] = _sc.archives { if (_archives.length() > 0) { `Recent archives:
+${for (let _archive in _archives)}${_archive.archive_ref} · ${_archive.header}
+${endfor}` } else { "" } } else { "" }}` } else { "" }}
 Current step instructions:
 
 Discover available agents relevant to the user's request.
 
-Context: {{ user_message }}
+    Context: ${user_message}
 
-Return exactly one JSON object of type `SystemDiscoverAgentsAbortStep | SystemDiscoverAgentsFinishStep | SystemDiscoverAgentsPageReadStep | SystemDiscoverAgentsSearchReadStep | SystemDiscoverAgentsSendStep`.
+Return exactly one JSON object of type \`SystemDiscoverAgentsAbortStep | SystemDiscoverAgentsFinishStep | SystemDiscoverAgentsPageReadStep | SystemDiscoverAgentsSearchReadStep | SystemDiscoverAgentsSendStep\`.
 
-Use `op` as the discriminator: "Abort" | "Finish" | "PageRead" | "SearchRead" | "Send".
+Use \`op\` as the discriminator: "Abort" | "Finish" | "PageRead" | "SearchRead" | "Send".
 Do not add text before or after the JSON object.
 
 Phase policy:
-- Derived state rule: this active return union has no `Open` variant.
+- Derived state rule: this active return union has no \`Open\` variant.
 - After Send completes with status done, the next hop is a consume phase.
-"#
+`
 
 }
 
 /// Result-consumption executor: archive reads or terminal synthesis after Send.
 function GetDiscoverAgentsPlan__consume__system_discover_agents(
   user_message: string,
-  session_context: SessionContext
+  session_context: SessionContext,
+  conversation_transcript: string?,
+  tool_schema_prelude: string?
 ) -> ReadOnlyFinishStep | SystemDiscoverAgentsAbortStep | SystemDiscoverAgentsFinishStep | SystemDiscoverAgentsPageReadStep | SystemDiscoverAgentsSearchReadStep {
 
-  client DefaultClient
-  prompt #"Archive refs: `@N` names a visible tool-result handle, not its content. Read archive content with SearchRead or PageRead before relying on it; `@N:L` / `@N:L1-L2` address lines inside an archive.
-History refs: `#N` numbers lines in Session history.
+  client: DefaultClient()
+  prompt: `Archive refs: \`@N\` names a visible tool-result handle, not its content. Read archive content with SearchRead or PageRead before relying on it; \`@N:L\` / \`@N:L1-L2\` address lines inside an archive.
+History refs: \`#N\` numbers lines in Session history.
 
-{% if ctx.tags['tool_schema_prelude'] %}
+${if let _prelude: string = tool_schema_prelude { `
 Tool and operation types:
-{{ ctx.tags['tool_schema_prelude'] }}
+${_prelude}
 
-{% endif %}
-{% if ctx.tags['conversation_transcript'] %}
+` } else { "" }}
+${if let _transcript: string = conversation_transcript { `
 Session history:
-{{ ctx.tags['conversation_transcript'] }}
-{% endif %}
-{% if session_context.last_receipt %}
+${_transcript}
+` } else { "" }}
+${if let _sc: SessionContext = session_context { `${if let _receipt: ArchiveReceipt = _sc.last_receipt { `
 Completed tool result:
-{{ session_context.last_receipt.archive_ref }} · {{ session_context.last_receipt.tool_name }}:{{ session_context.last_receipt.action_identity }} · {{ session_context.last_receipt.line_count }}L · {{ session_context.last_receipt.size_display }} · {{ session_context.last_receipt.completion }}
+${_receipt.archive_ref} · ${_receipt.tool_name}:${_receipt.action_identity} · ${_receipt.line_count}L · ${_receipt.size_display} · ${_receipt.completion}
 Result body is archived and is not visible yet.
-{% if session_context.last_receipt.search_hints %}Search hints: {{ session_context.last_receipt.search_hints | join(', ') }}
-{% endif %}Next: SearchRead using this archive ref with a concrete filter, PageRead using this archive ref with a small limit, or finish. Do not repeat the completed Send.
-{% endif %}
-{% if session_context.archives %}Recent archives:
-{% for archive in session_context.archives %}{{ archive.archive_ref }} · {{ archive.header }}
-{% endfor %}{% endif %}
+${if let _hints: string[] = _receipt.search_hints { if (_hints.length() > 0) { `Search hints: ${_hints.join(", ")}
+` } else { "" } } else { "" }}Next: SearchRead using this archive ref with a concrete filter, PageRead using this archive ref with a small limit, or finish. Do not repeat the completed Send.
+` } else { "" }}${if let _archives: ArchiveLedgerEntry[] = _sc.archives { if (_archives.length() > 0) { `Recent archives:
+${for (let _archive in _archives)}${_archive.archive_ref} · ${_archive.header}
+${endfor}` } else { "" } } else { "" }}` } else { "" }}
 Current step instructions:
 
 Discover available agents relevant to the user's request.
 
-Context: {{ user_message }}
+    Context: ${user_message}
 
-Return exactly one JSON object of type `ReadOnlyFinishStep | SystemDiscoverAgentsAbortStep | SystemDiscoverAgentsFinishStep | SystemDiscoverAgentsPageReadStep | SystemDiscoverAgentsSearchReadStep`.
+Return exactly one JSON object of type \`ReadOnlyFinishStep | SystemDiscoverAgentsAbortStep | SystemDiscoverAgentsFinishStep | SystemDiscoverAgentsPageReadStep | SystemDiscoverAgentsSearchReadStep\`.
 
-Use `op` as the discriminator: "Abort" | "Finish" | "PageRead" | "ReadOnlyFinish" | "SearchRead".
+Use \`op\` as the discriminator: "Abort" | "Finish" | "PageRead" | "ReadOnlyFinish" | "SearchRead".
 Do not add text before or after the JSON object.
 
 Phase policy:
-- Derived state rule: this is a result-consumption phase and excludes `Send` and `Open`.
+- Derived state rule: this is a result-consumption phase and excludes \`Send\` and \`Open\`.
 - Use PageRead or SearchRead with the completed archive receipt when result lines are needed.
 - Otherwise emit a terminal response to explicitly consume the receipt.
-"#
+`
 
 }

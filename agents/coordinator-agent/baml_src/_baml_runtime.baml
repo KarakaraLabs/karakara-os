@@ -134,7 +134,6 @@ class AgentEventSubscriptionDto {
   sourceKinds string[]?
   sourceKeys string[]?
   sourceKeyPrefixes string[]?
-  @@dynamic
 }
 
 class AgentCardDto {
@@ -149,7 +148,6 @@ class AgentCardDto {
   tags string[]?
   subscriptions AgentEventSubscriptionDto[]?
   emits string[]?
-  @@dynamic
 }
 
 type HistoryContextSessionOp = "SearchRead" | "PageRead"
@@ -163,19 +161,16 @@ class HistoryContextV1 {
   truncated bool?
   cursor (string | null)?
   payload (map<string, OpaqueJson> | null)?
-  @@dynamic
 }
 
 class DiscoverAgentsNextOutput {
   agents AgentCardDto[]
   done bool
   historyContext (HistoryContextV1 | null)?
-  @@dynamic
 }
 
 class DiscoverAgentsOpenInput {
   reason (string | null)?
-  @@dynamic
 }
 
 class DiscoverAgentsSendInput {
@@ -185,7 +180,6 @@ class DiscoverAgentsSendInput {
   requiredSourceKinds (string[] | null)?
   limit (int | null)?
   offset (int | null)?
-  @@dynamic
 }
 
 class ToolDiscoveryRecordDto {
@@ -194,25 +188,21 @@ class ToolDiscoveryRecordDto {
   description string
   tags string[]
   eventSources string[]?
-  @@dynamic
 }
 
 class DiscoverToolsNextOutput {
   tools ToolDiscoveryRecordDto[]
   done bool
   historyContext (HistoryContextV1 | null)?
-  @@dynamic
 }
 
 class DiscoverToolsOpenInput {
   reason (string | null)?
-  @@dynamic
 }
 
 class DiscoverToolsSendInput {
   query (string | null)?
   limit (int | null)?
-  @@dynamic
 }
 
 class ConversationPart {
@@ -222,13 +212,11 @@ class ConversationPart {
   url (string | null)? @description("Remote URL for this part when the content points to a web or attachment resource.")
   filename (string | null)? @description("Attachment filename when this part refers to a file.")
   mediaType (string | null)? @description("MIME type for this part, for example text/plain or image/png.")
-  @@dynamic
 }
 
 class ConversationMessage {
   role (string | null)?
   parts ConversationPart[]
-  @@dynamic
 }
 
 class ConversationChunk {
@@ -236,7 +224,6 @@ class ConversationChunk {
   task (string | null)?
   statusUpdate (string | null)?
   artifactUpdate (string | null)?
-  @@dynamic
 }
 
 type InternalA2aCompletion = "DONE" | "COMPLETED" | "FAILED" | "CANCELED" | "REJECTED" | "INPUT_REQUIRED" | "AUTH_REQUIRED"
@@ -245,22 +232,18 @@ class InternalA2aNextOutput {
   chunks ConversationChunk[]
   completion (InternalA2aCompletion | null)?
   historyContext (HistoryContextV1 | null)?
-  @@dynamic
 }
 
 class InternalA2aTarget {
   agent_package string
-  @@dynamic
 }
 
 class InternalA2aOpenInput {
   target InternalA2aTarget
-  @@dynamic
 }
 
 class InternalA2aSendInput {
   parts ConversationPart[]
-  @@dynamic
 }
 
 /// Tool card for system/discover_agents: metadata for polymorphic Open selection.

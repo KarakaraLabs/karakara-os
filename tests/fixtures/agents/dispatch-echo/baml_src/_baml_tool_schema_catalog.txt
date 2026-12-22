@@ -51,12 +51,14 @@ type CallbackCancelInput = {
   op: "cancel"
 }
 
+type CallbackContinuationMode = ("detached" | "resume_current_task")
+
 type CallbackScheduleInput = {
   afterMs: int @description("Delay before the callback event is emitted, in milliseconds.")
   sourceKey: string @description("Stable event source key for subscription matching, for example `coordinator-agent:follow-up`.")
   payload: OpaqueJson @description("Opaque JSON payload delivered back through onDispatch.")
   dedupeKey?: string @description("Optional idempotency key scoped to the sourceKey. A pending callback with the same sourceKey + dedupeKey is reused instead of creating another row.")
-  continuation?: ("detached" | "resume_current_task") @description("Optional continuation policy. Omit it for a detached callback. Use `resume_current_task` to re-enter the current task later in the same context after the current turn has quiesced.")
+  continuation?: CallbackContinuationMode @description("Optional continuation policy. Omit it for a detached callback. Use `resume_current_task` to re-enter the current task later in the same context after the current turn has quiesced.")
   op: "schedule"
 }
 
@@ -91,7 +93,7 @@ type ReplyMediaType = "TextPlain" | "TextMarkdown" | "ApplicationJson" | "TextCs
 type ReplyPart = (TextPart | DataPart)
 
 type StructuredReply = {
-  parts: (TextPart | DataPart)[] @description("Ordered user-visible or machine-readable parts. A reply may contain TextPart (type \"text\"), DataPart (type \"data\", media_type ApplicationJson) with a JSON string, or both. Set media_type TextMarkdown on TextPart for rich answers.")
+  parts: ReplyPart[] @description("Ordered user-visible or machine-readable parts. A reply may contain TextPart (type \"text\"), DataPart (type \"data\", media_type ApplicationJson) with a JSON string, or both. Set media_type TextMarkdown on TextPart for rich answers.")
 }
 
 type SystemCallbackPageReadStep = {
@@ -107,7 +109,7 @@ type SystemCallbackSearchReadStep = {
 type SystemCallbackSendStep = {
   op: "Send"
   tool_name: "system/callback" @description("Tool this Send targets")
-  input: (CallbackScheduleInput | CallbackCancelInput) @description("Payload for this step.")
+  input: CallbackToolInput @description("Payload for this step.")
 }
 
 type SystemDiscoverToolsAbortStep = {

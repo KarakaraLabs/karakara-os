@@ -32,7 +32,7 @@ pub(crate) fn expand_derive(input: &DeriveInput) -> Result<TokenStream, syn::Err
     let container_attrs = parse_container_attrs(&input.attrs)?;
 
     match &input.data {
-        syn::Data::Struct(data) => expand_struct(input, data, &container_attrs),
+        syn::Data::Struct(data) => expand_struct(input, data),
         syn::Data::Enum(data) => {
             if container_attrs.union {
                 expand_union_enum(input, data)
@@ -48,19 +48,13 @@ pub(crate) fn expand_derive(input: &DeriveInput) -> Result<TokenStream, syn::Err
 }
 
 /// Expand for a named struct → `BamlDefinition::Class`.
-fn expand_struct(
-    input: &DeriveInput,
-    data: &DataStruct,
-    container_attrs: &crate::attrs::ContainerAttrs,
-) -> Result<TokenStream, syn::Error> {
+fn expand_struct(input: &DeriveInput, data: &DataStruct) -> Result<TokenStream, syn::Error> {
     let name = &input.ident;
     let name_str = name.to_string();
 
     let doc = extract_doc_comment(&input.attrs);
     let doc_tokens = option_str_tokens(&doc);
     let serde_wire = parse_serde_container_wire(&input.attrs)?;
-
-    let dynamic = container_attrs.dynamic;
 
     let fields = match &data.fields {
         Fields::Named(named) => &named.named,
@@ -294,7 +288,6 @@ fn expand_struct(
                     name: #name_str,
                     doc: #doc_tokens,
                     fields: ::std::vec![#(#field_tokens),*],
-                    dynamic: #dynamic,
                 })
             }
 

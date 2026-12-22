@@ -134,7 +134,6 @@ class AgentEventSubscriptionDto {
   sourceKinds string[]?
   sourceKeys string[]?
   sourceKeyPrefixes string[]?
-  @@dynamic
 }
 
 class AgentCardDto {
@@ -149,7 +148,6 @@ class AgentCardDto {
   tags string[]?
   subscriptions AgentEventSubscriptionDto[]?
   emits string[]?
-  @@dynamic
 }
 
 type HistoryContextSessionOp = "SearchRead" | "PageRead"
@@ -163,19 +161,16 @@ class HistoryContextV1 {
   truncated bool?
   cursor (string | null)?
   payload (map<string, OpaqueJson> | null)?
-  @@dynamic
 }
 
 class DiscoverAgentsNextOutput {
   agents AgentCardDto[]
   done bool
   historyContext (HistoryContextV1 | null)?
-  @@dynamic
 }
 
 class DiscoverAgentsOpenInput {
   reason (string | null)?
-  @@dynamic
 }
 
 class DiscoverAgentsSendInput {
@@ -185,7 +180,6 @@ class DiscoverAgentsSendInput {
   requiredSourceKinds (string[] | null)?
   limit (int | null)?
   offset (int | null)?
-  @@dynamic
 }
 
 class ToolDiscoveryRecordDto {
@@ -194,25 +188,21 @@ class ToolDiscoveryRecordDto {
   description string
   tags string[]
   eventSources string[]?
-  @@dynamic
 }
 
 class DiscoverToolsNextOutput {
   tools ToolDiscoveryRecordDto[]
   done bool
   historyContext (HistoryContextV1 | null)?
-  @@dynamic
 }
 
 class DiscoverToolsOpenInput {
   reason (string | null)?
-  @@dynamic
 }
 
 class DiscoverToolsSendInput {
   query (string | null)?
   limit (int | null)?
-  @@dynamic
 }
 
 class ConversationPart {
@@ -222,13 +212,11 @@ class ConversationPart {
   url (string | null)? @description("Remote URL for this part when the content points to a web or attachment resource.")
   filename (string | null)? @description("Attachment filename when this part refers to a file.")
   mediaType (string | null)? @description("MIME type for this part, for example text/plain or image/png.")
-  @@dynamic
 }
 
 class ConversationMessage {
   role (string | null)?
   parts ConversationPart[]
-  @@dynamic
 }
 
 class ConversationChunk {
@@ -236,7 +224,6 @@ class ConversationChunk {
   task (string | null)?
   statusUpdate (string | null)?
   artifactUpdate (string | null)?
-  @@dynamic
 }
 
 type InternalA2aCompletion = "DONE" | "COMPLETED" | "FAILED" | "CANCELED" | "REJECTED" | "INPUT_REQUIRED" | "AUTH_REQUIRED"
@@ -245,22 +232,18 @@ class InternalA2aNextOutput {
   chunks ConversationChunk[]
   completion (InternalA2aCompletion | null)?
   historyContext (HistoryContextV1 | null)?
-  @@dynamic
 }
 
 class InternalA2aTarget {
   agent_package string
-  @@dynamic
 }
 
 class InternalA2aOpenInput {
   target InternalA2aTarget
-  @@dynamic
 }
 
 class InternalA2aSendInput {
   parts ConversationPart[]
-  @@dynamic
 }
 
 type SlackHistoryOrder = "latest_first" | "oldest_first"
@@ -333,7 +316,6 @@ class SlackConversationSummary {
   is_archived bool
   is_member (bool | null)?
   num_members (int | null)?
-  @@dynamic
 }
 
 class SlackMessageSummary {
@@ -346,7 +328,6 @@ class SlackMessageSummary {
   subtype (string | null)?
   source_ref string
   permalink (string | null)?
-  @@dynamic
 }
 
 class SlackUserSummary {
@@ -357,7 +338,6 @@ class SlackUserSummary {
   is_bot bool
   is_deleted bool
   email (string | null)?
-  @@dynamic
 }
 
 type SlackSourceKind = "conversation" | "message" | "thread_reply" | "search_match" | "user"
@@ -369,7 +349,6 @@ class SlackSource {
   channel_id (string | null)?
   message_ts (string | null)?
   thread_ts (string | null)?
-  @@dynamic
 }
 
 class SlackOutput {
@@ -380,7 +359,6 @@ class SlackOutput {
   has_more bool
   sources SlackSource[]?
   message string
-  @@dynamic
 }
 
 /// Tool card for support/slack: metadata for polymorphic Open selection.
@@ -581,64 +559,65 @@ class SystemInternalA2aSessionPlan {
 function ChooseSlackAction__entry(
   goal: string,
   step_description: string,
-  session_context: SessionContext
+  session_context: SessionContext,
+  conversation_transcript: string?,
+  tool_schema_prelude: string?
 ) -> ArchivePageReadStep | ArchiveSearchReadStep | ReadOnlyFinishStep | ReadOnlyResponse | SupportSlackSendStep {
 
-  client DefaultClient
-  prompt #"Archive refs: `@N` names a visible tool-result handle, not its content. Read archive content with SearchRead or PageRead before relying on it; `@N:L` / `@N:L1-L2` address lines inside an archive.
-History refs: `#N` numbers lines in Session history.
+  client: DefaultClient()
+  prompt: `Archive refs: \`@N\` names a visible tool-result handle, not its content. Read archive content with SearchRead or PageRead before relying on it; \`@N:L\` / \`@N:L1-L2\` address lines inside an archive.
+History refs: \`#N\` numbers lines in Session history.
 
-{% if ctx.tags['tool_schema_prelude'] %}
+${if let _prelude: string = tool_schema_prelude { `
 Tool and operation types:
-{{ ctx.tags['tool_schema_prelude'] }}
+${_prelude}
 
-{% endif %}
-{% if ctx.tags['conversation_transcript'] %}
+` } else { "" }}
+${if let _transcript: string = conversation_transcript { `
 Session history:
-{{ ctx.tags['conversation_transcript'] }}
-{% endif %}
-{% if session_context.last_receipt %}
+${_transcript}
+` } else { "" }}
+${if let _sc: SessionContext = session_context { `${if let _receipt: ArchiveReceipt = _sc.last_receipt { `
 Completed tool result:
-{{ session_context.last_receipt.archive_ref }} · {{ session_context.last_receipt.tool_name }}:{{ session_context.last_receipt.action_identity }} · {{ session_context.last_receipt.line_count }}L · {{ session_context.last_receipt.size_display }} · {{ session_context.last_receipt.completion }}
+${_receipt.archive_ref} · ${_receipt.tool_name}:${_receipt.action_identity} · ${_receipt.line_count}L · ${_receipt.size_display} · ${_receipt.completion}
 Result body is archived and is not visible yet.
-{% if session_context.last_receipt.search_hints %}Search hints: {{ session_context.last_receipt.search_hints | join(', ') }}
-{% endif %}Next: SearchRead using this archive ref with a concrete filter, PageRead using this archive ref with a small limit, or finish. Do not repeat the completed Send.
-{% endif %}
-{% if session_context.archives %}Recent archives:
-{% for archive in session_context.archives %}{{ archive.archive_ref }} · {{ archive.header }}
-{% endfor %}{% endif %}
+${if let _hints: string[] = _receipt.search_hints { if (_hints.length() > 0) { `Search hints: ${_hints.join(", ")}
+` } else { "" } } else { "" }}Next: SearchRead using this archive ref with a concrete filter, PageRead using this archive ref with a small limit, or finish. Do not repeat the completed Send.
+` } else { "" }}${if let _archives: ArchiveLedgerEntry[] = _sc.archives { if (_archives.length() > 0) { `Recent archives:
+${for (let _archive in _archives)}${_archive.archive_ref} · ${_archive.header}
+${endfor}` } else { "" } } else { "" }}` } else { "" }}
 Current step instructions:
 
 You execute ONE retrieve step of a read-only Slack plan (support/slack session FSM).
-Overall goal: {{ goal }}
-This step: {{ step_description }}
+    Overall goal: ${goal}
+    This step: ${step_description}
 
-Domain rules:
-- Emit the minimal SlackInput for this step only — do not chain extra discovery calls.
-- When the step names channel_id and thread_ts (or GetThreadReplies / thread replies), emit op Send with
-  GetThreadRepliesInput fields directly. Do NOT call ListConversations or GetConversationHistory first unless
-  the step explicitly asks to list channels or browse history without a thread_ts.
-- thread_ts MUST be Slack Web API form <unix_seconds>.<six_fractional_digits> (e.g. 1735689600.000000).
-  Permalink p-segments (e.g. p1735689600000000) are NOT thread_ts — convert before Send.
-- When resolve_users is needed, set resolve_users to resolve_users on the Send input.
-- Reuse channel_id, thread_ts, and cursors from session history when already visible.
+    Domain rules:
+    - Emit the minimal SlackInput for this step only — do not chain extra discovery calls.
+    - When the step names channel_id and thread_ts (or GetThreadReplies / thread replies), emit op Send with
+      GetThreadRepliesInput fields directly. Do NOT call ListConversations or GetConversationHistory first unless
+      the step explicitly asks to list channels or browse history without a thread_ts.
+    - thread_ts MUST be Slack Web API form <unix_seconds>.<six_fractional_digits> (e.g. 1735689600.000000).
+      Permalink p-segments (e.g. p1735689600000000) are NOT thread_ts — convert before Send.
+    - When resolve_users is needed, set resolve_users to resolve_users on the Send input.
+    - Reuse channel_id, thread_ts, and cursors from session history when already visible.
 
-When this retrieve step is complete without further tool work, return ReadOnlyResponse instead of a session step.
+    When this retrieve step is complete without further tool work, return ReadOnlyResponse instead of a session step.
 
-Return exactly one JSON object of type `ArchivePageReadStep | ArchiveSearchReadStep | ReadOnlyFinishStep | ReadOnlyResponse | SupportSlackSendStep`.
+Return exactly one JSON object of type \`ArchivePageReadStep | ArchiveSearchReadStep | ReadOnlyFinishStep | ReadOnlyResponse | SupportSlackSendStep\`.
 
 Choose the matching object type.
-- `ArchivePageReadStep` uses fields like `input`, `op`
-- `ArchiveSearchReadStep` uses fields like `input`, `op`
-- `ReadOnlyFinishStep` uses fields like `op`, `reply`
-- `ReadOnlyResponse` uses fields like `message`, `next_step`
-- `SupportSlackSendStep` uses fields like `input`, `op`, `tool_name`
+- \`ArchivePageReadStep\` uses fields like \`input\`, \`op\`
+- \`ArchiveSearchReadStep\` uses fields like \`input\`, \`op\`
+- \`ReadOnlyFinishStep\` uses fields like \`op\`, \`reply\`
+- \`ReadOnlyResponse\` uses fields like \`message\`, \`next_step\`
+- \`SupportSlackSendStep\` uses fields like \`input\`, \`op\`, \`tool_name\`
 Do not mix fields from different object shapes.
 Do not add text before or after the JSON object.
 
 Phase policy:
 - Derived state rule: eligible one-shot tools may emit Send directly (runtime auto-opens and auto-finishes); Open remains valid during migration. Finish and Abort are excluded on entry.
-"#
+`
 
 }
 
@@ -646,65 +625,66 @@ Phase policy:
 function ChooseSlackAction__active__support_slack(
   goal: string,
   step_description: string,
-  session_context: SessionContext
+  session_context: SessionContext,
+  conversation_transcript: string?,
+  tool_schema_prelude: string?
 ) -> SupportSlackSendStep | SupportSlackSearchReadStep | SupportSlackPageReadStep | SupportSlackFinishStep | SupportSlackAbortStep {
 
-  client DefaultClient
-  prompt #"Archive refs: `@N` names a visible tool-result handle, not its content. Read archive content with SearchRead or PageRead before relying on it; `@N:L` / `@N:L1-L2` address lines inside an archive.
-History refs: `#N` numbers lines in Session history.
+  client: DefaultClient()
+  prompt: `Archive refs: \`@N\` names a visible tool-result handle, not its content. Read archive content with SearchRead or PageRead before relying on it; \`@N:L\` / \`@N:L1-L2\` address lines inside an archive.
+History refs: \`#N\` numbers lines in Session history.
 
-{% if ctx.tags['tool_schema_prelude'] %}
+${if let _prelude: string = tool_schema_prelude { `
 Tool and operation types:
-{{ ctx.tags['tool_schema_prelude'] }}
+${_prelude}
 
-{% endif %}
-{% if ctx.tags['conversation_transcript'] %}
+` } else { "" }}
+${if let _transcript: string = conversation_transcript { `
 Session history:
-{{ ctx.tags['conversation_transcript'] }}
-{% endif %}
-{% if session_context.last_receipt %}
+${_transcript}
+` } else { "" }}
+${if let _sc: SessionContext = session_context { `${if let _receipt: ArchiveReceipt = _sc.last_receipt { `
 Completed tool result:
-{{ session_context.last_receipt.archive_ref }} · {{ session_context.last_receipt.tool_name }}:{{ session_context.last_receipt.action_identity }} · {{ session_context.last_receipt.line_count }}L · {{ session_context.last_receipt.size_display }} · {{ session_context.last_receipt.completion }}
+${_receipt.archive_ref} · ${_receipt.tool_name}:${_receipt.action_identity} · ${_receipt.line_count}L · ${_receipt.size_display} · ${_receipt.completion}
 Result body is archived and is not visible yet.
-{% if session_context.last_receipt.search_hints %}Search hints: {{ session_context.last_receipt.search_hints | join(', ') }}
-{% endif %}Next: SearchRead using this archive ref with a concrete filter, PageRead using this archive ref with a small limit, or finish. Do not repeat the completed Send.
-{% endif %}
-{% if session_context.archives %}Recent archives:
-{% for archive in session_context.archives %}{{ archive.archive_ref }} · {{ archive.header }}
-{% endfor %}{% endif %}
+${if let _hints: string[] = _receipt.search_hints { if (_hints.length() > 0) { `Search hints: ${_hints.join(", ")}
+` } else { "" } } else { "" }}Next: SearchRead using this archive ref with a concrete filter, PageRead using this archive ref with a small limit, or finish. Do not repeat the completed Send.
+` } else { "" }}${if let _archives: ArchiveLedgerEntry[] = _sc.archives { if (_archives.length() > 0) { `Recent archives:
+${for (let _archive in _archives)}${_archive.archive_ref} · ${_archive.header}
+${endfor}` } else { "" } } else { "" }}` } else { "" }}
 Current step instructions:
 
 You execute ONE retrieve step of a read-only Slack plan (support/slack session FSM).
-Overall goal: {{ goal }}
-This step: {{ step_description }}
+    Overall goal: ${goal}
+    This step: ${step_description}
 
-Domain rules:
-- Emit the minimal SlackInput for this step only — do not chain extra discovery calls.
-- When the step names channel_id and thread_ts (or GetThreadReplies / thread replies), emit op Send with
-  GetThreadRepliesInput fields directly. Do NOT call ListConversations or GetConversationHistory first unless
-  the step explicitly asks to list channels or browse history without a thread_ts.
-- thread_ts MUST be Slack Web API form <unix_seconds>.<six_fractional_digits> (e.g. 1735689600.000000).
-  Permalink p-segments (e.g. p1735689600000000) are NOT thread_ts — convert before Send.
-- When resolve_users is needed, set resolve_users to resolve_users on the Send input.
-- Reuse channel_id, thread_ts, and cursors from session history when already visible.
+    Domain rules:
+    - Emit the minimal SlackInput for this step only — do not chain extra discovery calls.
+    - When the step names channel_id and thread_ts (or GetThreadReplies / thread replies), emit op Send with
+      GetThreadRepliesInput fields directly. Do NOT call ListConversations or GetConversationHistory first unless
+      the step explicitly asks to list channels or browse history without a thread_ts.
+    - thread_ts MUST be Slack Web API form <unix_seconds>.<six_fractional_digits> (e.g. 1735689600.000000).
+      Permalink p-segments (e.g. p1735689600000000) are NOT thread_ts — convert before Send.
+    - When resolve_users is needed, set resolve_users to resolve_users on the Send input.
+    - Reuse channel_id, thread_ts, and cursors from session history when already visible.
 
-When this retrieve step is complete without further tool work, return ReadOnlyResponse instead of a session step.
+    When this retrieve step is complete without further tool work, return ReadOnlyResponse instead of a session step.
 
-Return exactly one JSON object of type `SupportSlackAbortStep | SupportSlackFinishStep | SupportSlackPageReadStep | SupportSlackSearchReadStep | SupportSlackSendStep`.
+Return exactly one JSON object of type \`SupportSlackAbortStep | SupportSlackFinishStep | SupportSlackPageReadStep | SupportSlackSearchReadStep | SupportSlackSendStep\`.
 
-Use `op` as the discriminator: "Abort" | "Finish" | "PageRead" | "SearchRead" | "Send".
-SupportSlackSendStep Send: set `input.auth` to exactly one JSON string token: "auto" | "bot" | "user" — never an object or sentence.
-SupportSlackSendStep Send: set `input.direction` to exactly one JSON string token: "asc" | "desc" — never an object or sentence.
-SupportSlackSendStep Send: set `input.kinds` to exactly one JSON string token: "im" | "mpim" | "private_channel" | "public_channel" — never an object or sentence.
-SupportSlackSendStep Send: set `input.order` to exactly one JSON string token: "latest_first" | "oldest_first" — never an object or sentence.
-SupportSlackSendStep Send: set `input.resolve_users` to exactly one JSON string token: "none" | "resolve_users" — never an object or sentence.
-SupportSlackSendStep Send: set `input.sort` to exactly one JSON string token: "score" | "timestamp" — never an object or sentence.
+Use \`op\` as the discriminator: "Abort" | "Finish" | "PageRead" | "SearchRead" | "Send".
+SupportSlackSendStep Send: set \`input.auth\` to exactly one JSON string token: "auto" | "bot" | "user" — never an object or sentence.
+SupportSlackSendStep Send: set \`input.direction\` to exactly one JSON string token: "asc" | "desc" — never an object or sentence.
+SupportSlackSendStep Send: set \`input.kinds\` to exactly one JSON string token: "im" | "mpim" | "private_channel" | "public_channel" — never an object or sentence.
+SupportSlackSendStep Send: set \`input.order\` to exactly one JSON string token: "latest_first" | "oldest_first" — never an object or sentence.
+SupportSlackSendStep Send: set \`input.resolve_users\` to exactly one JSON string token: "none" | "resolve_users" — never an object or sentence.
+SupportSlackSendStep Send: set \`input.sort\` to exactly one JSON string token: "score" | "timestamp" — never an object or sentence.
 Do not add text before or after the JSON object.
 
 Phase policy:
-- Derived state rule: this active return union has no `Open` variant.
+- Derived state rule: this active return union has no \`Open\` variant.
 - After Send completes with status done, the next hop is a consume phase.
-"#
+`
 
 }
 
@@ -712,64 +692,65 @@ Phase policy:
 function ChooseSlackAction__consume__support_slack(
   goal: string,
   step_description: string,
-  session_context: SessionContext
+  session_context: SessionContext,
+  conversation_transcript: string?,
+  tool_schema_prelude: string?
 ) -> ReadOnlyFinishStep | ReadOnlyResponse | SupportSlackPageReadStep | SupportSlackSearchReadStep {
 
-  client DefaultClient
-  prompt #"Archive refs: `@N` names a visible tool-result handle, not its content. Read archive content with SearchRead or PageRead before relying on it; `@N:L` / `@N:L1-L2` address lines inside an archive.
-History refs: `#N` numbers lines in Session history.
+  client: DefaultClient()
+  prompt: `Archive refs: \`@N\` names a visible tool-result handle, not its content. Read archive content with SearchRead or PageRead before relying on it; \`@N:L\` / \`@N:L1-L2\` address lines inside an archive.
+History refs: \`#N\` numbers lines in Session history.
 
-{% if ctx.tags['tool_schema_prelude'] %}
+${if let _prelude: string = tool_schema_prelude { `
 Tool and operation types:
-{{ ctx.tags['tool_schema_prelude'] }}
+${_prelude}
 
-{% endif %}
-{% if ctx.tags['conversation_transcript'] %}
+` } else { "" }}
+${if let _transcript: string = conversation_transcript { `
 Session history:
-{{ ctx.tags['conversation_transcript'] }}
-{% endif %}
-{% if session_context.last_receipt %}
+${_transcript}
+` } else { "" }}
+${if let _sc: SessionContext = session_context { `${if let _receipt: ArchiveReceipt = _sc.last_receipt { `
 Completed tool result:
-{{ session_context.last_receipt.archive_ref }} · {{ session_context.last_receipt.tool_name }}:{{ session_context.last_receipt.action_identity }} · {{ session_context.last_receipt.line_count }}L · {{ session_context.last_receipt.size_display }} · {{ session_context.last_receipt.completion }}
+${_receipt.archive_ref} · ${_receipt.tool_name}:${_receipt.action_identity} · ${_receipt.line_count}L · ${_receipt.size_display} · ${_receipt.completion}
 Result body is archived and is not visible yet.
-{% if session_context.last_receipt.search_hints %}Search hints: {{ session_context.last_receipt.search_hints | join(', ') }}
-{% endif %}Next: SearchRead using this archive ref with a concrete filter, PageRead using this archive ref with a small limit, or finish. Do not repeat the completed Send.
-{% endif %}
-{% if session_context.archives %}Recent archives:
-{% for archive in session_context.archives %}{{ archive.archive_ref }} · {{ archive.header }}
-{% endfor %}{% endif %}
+${if let _hints: string[] = _receipt.search_hints { if (_hints.length() > 0) { `Search hints: ${_hints.join(", ")}
+` } else { "" } } else { "" }}Next: SearchRead using this archive ref with a concrete filter, PageRead using this archive ref with a small limit, or finish. Do not repeat the completed Send.
+` } else { "" }}${if let _archives: ArchiveLedgerEntry[] = _sc.archives { if (_archives.length() > 0) { `Recent archives:
+${for (let _archive in _archives)}${_archive.archive_ref} · ${_archive.header}
+${endfor}` } else { "" } } else { "" }}` } else { "" }}
 Current step instructions:
 
 You execute ONE retrieve step of a read-only Slack plan (support/slack session FSM).
-Overall goal: {{ goal }}
-This step: {{ step_description }}
+    Overall goal: ${goal}
+    This step: ${step_description}
 
-Domain rules:
-- Emit the minimal SlackInput for this step only — do not chain extra discovery calls.
-- When the step names channel_id and thread_ts (or GetThreadReplies / thread replies), emit op Send with
-  GetThreadRepliesInput fields directly. Do NOT call ListConversations or GetConversationHistory first unless
-  the step explicitly asks to list channels or browse history without a thread_ts.
-- thread_ts MUST be Slack Web API form <unix_seconds>.<six_fractional_digits> (e.g. 1735689600.000000).
-  Permalink p-segments (e.g. p1735689600000000) are NOT thread_ts — convert before Send.
-- When resolve_users is needed, set resolve_users to resolve_users on the Send input.
-- Reuse channel_id, thread_ts, and cursors from session history when already visible.
+    Domain rules:
+    - Emit the minimal SlackInput for this step only — do not chain extra discovery calls.
+    - When the step names channel_id and thread_ts (or GetThreadReplies / thread replies), emit op Send with
+      GetThreadRepliesInput fields directly. Do NOT call ListConversations or GetConversationHistory first unless
+      the step explicitly asks to list channels or browse history without a thread_ts.
+    - thread_ts MUST be Slack Web API form <unix_seconds>.<six_fractional_digits> (e.g. 1735689600.000000).
+      Permalink p-segments (e.g. p1735689600000000) are NOT thread_ts — convert before Send.
+    - When resolve_users is needed, set resolve_users to resolve_users on the Send input.
+    - Reuse channel_id, thread_ts, and cursors from session history when already visible.
 
-When this retrieve step is complete without further tool work, return ReadOnlyResponse instead of a session step.
+    When this retrieve step is complete without further tool work, return ReadOnlyResponse instead of a session step.
 
-Return exactly one JSON object of type `ReadOnlyFinishStep | ReadOnlyResponse | SupportSlackPageReadStep | SupportSlackSearchReadStep`.
+Return exactly one JSON object of type \`ReadOnlyFinishStep | ReadOnlyResponse | SupportSlackPageReadStep | SupportSlackSearchReadStep\`.
 
 Choose the matching object type.
-- `ReadOnlyFinishStep` uses fields like `op`, `reply`
-- `ReadOnlyResponse` uses fields like `message`, `next_step`
-- `SupportSlackPageReadStep` uses fields like `input`, `op`
-- `SupportSlackSearchReadStep` uses fields like `input`, `op`
+- \`ReadOnlyFinishStep\` uses fields like \`op\`, \`reply\`
+- \`ReadOnlyResponse\` uses fields like \`message\`, \`next_step\`
+- \`SupportSlackPageReadStep\` uses fields like \`input\`, \`op\`
+- \`SupportSlackSearchReadStep\` uses fields like \`input\`, \`op\`
 Do not mix fields from different object shapes.
 Do not add text before or after the JSON object.
 
 Phase policy:
-- Derived state rule: this is a result-consumption phase and excludes `Send` and `Open`.
+- Derived state rule: this is a result-consumption phase and excludes \`Send\` and \`Open\`.
 - Use PageRead or SearchRead with the completed archive receipt when result lines are needed.
 - Otherwise emit a terminal response to explicitly consume the receipt.
-"#
+`
 
 }

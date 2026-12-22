@@ -265,8 +265,10 @@ tool_name: "system/discover_agents";
 input: DiscoverAgentsSendInput;
  }
 
-export interface SystemDiscoverAgentsSessionPlan { step: SystemDiscoverAgentsOpenStep | SystemDiscoverAgentsSendStep | SystemDiscoverAgentsSearchReadStep | SystemDiscoverAgentsPageReadStep | SystemDiscoverAgentsFinishStep | SystemDiscoverAgentsAbortStep;
+export interface SystemDiscoverAgentsSessionPlan { step: SystemDiscoverAgentsSessionStep;
  }
+
+export type SystemDiscoverAgentsSessionStep = SystemDiscoverAgentsOpenStep | SystemDiscoverAgentsSendStep | SystemDiscoverAgentsSearchReadStep | SystemDiscoverAgentsPageReadStep | SystemDiscoverAgentsFinishStep | SystemDiscoverAgentsAbortStep;
 
 export interface SystemExtrospectionAbortStep { op: "Abort";
  }
@@ -292,8 +294,10 @@ tool_name: "system/extrospection";
 input: ProvenanceQuerySendInput;
  }
 
-export interface SystemExtrospectionSessionPlan { step: SystemExtrospectionOpenStep | SystemExtrospectionSendStep | SystemExtrospectionSearchReadStep | SystemExtrospectionPageReadStep | SystemExtrospectionFinishStep | SystemExtrospectionAbortStep;
+export interface SystemExtrospectionSessionPlan { step: SystemExtrospectionSessionStep;
  }
+
+export type SystemExtrospectionSessionStep = SystemExtrospectionOpenStep | SystemExtrospectionSendStep | SystemExtrospectionSearchReadStep | SystemExtrospectionPageReadStep | SystemExtrospectionFinishStep | SystemExtrospectionAbortStep;
 
 
 /** BAML functions: call these through the invocation your entrypoint receives (e.g. await ctx.baml.MyFunction(args)), so the call belongs to that invocation. */

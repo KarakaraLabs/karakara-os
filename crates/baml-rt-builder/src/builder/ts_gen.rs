@@ -9,16 +9,17 @@ use std::{
 };
 
 use baml_rt_tools::{
-    SessionPlanFunctionsMap, ToolCapability, UnifiedStepExecutorFunctionsMap,
+    CONVERSATION_TRANSCRIPT_TAG, SessionPlanFunctionsMap, TOOL_SCHEMA_PRELUDE_TAG, ToolCapability,
+    UnifiedStepExecutorFunctionsMap,
     tools::ToolFunctionMetadata,
     ts_gen::{
         generated_prelude_typescript_symbols, render_runtime_typescript, runtime_typescript_symbols,
     },
 };
 use genco::{fmt::Error as GencoFmtError, lang::js, prelude::*};
-use internal_baml_core::ir::ir_hasher::IRSignature;
 
 use crate::builder::{
+    baml_ir::{BamlFunction, BamlIr},
     error::{BamlBuilderError, Result, write_line},
     ir_to_ts::{
         collect_ir_type_declarations_with_symbols, collect_type_decl_deps,
@@ -70,7 +71,7 @@ pub fn load_manifest_tools(baml_src: &Path) -> Result<Vec<String>> {
 /// Generate TypeScript declarations for BAML runtime: typed function signatures, graph tool DTOs,
 /// the tool catalog, and the imperative session API.
 pub fn render_ts_declarations(
-    ir_signature: &IRSignature,
+    ir_signature: &BamlIr,
     tool_metadata: &[ToolFunctionMetadata],
     tool_schema_graph: &ToolSchemaGraph,
     session_plan_functions: &SessionPlanFunctionsMap,
@@ -91,7 +92,7 @@ pub fn render_ts_declarations(
     let mut func_decls: Vec<(String, String, String)> = Vec::new();
     for (name, func_sig) in &ir_signature.functions {
         let args_frag = build_args_frag(func_sig, &surface.symbols)?;
-        let return_frag = type_to_ts_expr_with_symbols(func_sig.output.as_ref(), &surface.symbols)?;
+        let return_frag = type_to_ts_expr_with_symbols(&func_sig.output, &surface.symbols)?;
         all_type_deps.extend(collect_type_decl_deps(&args_frag));
         all_type_deps.extend(collect_type_decl_deps(&return_frag));
         func_decls.push((name.clone(), args_frag.expr, return_frag.expr));
@@ -517,20 +518,30 @@ export interface HostInvocation {
 }"#;
 
 /// Build an object type for function args: { name1: Type1; name2: Type2; ... }.
+///
+/// Host-injected prompt-context parameters (`conversation_transcript`, `tool_schema_prelude`) are
+/// omitted because the Runner fills them automatically and JS callers do not pass them.
 fn build_args_frag(
-    func_sig: &internal_baml_core::ir::ir_hasher::FunctionSignature,
+    func_sig: &BamlFunction,
     symbols: &TsSymbolMap,
 ) -> Result<crate::builder::ir_to_ts::TsTypeFrag> {
     use crate::builder::ir_to_ts::TsTypeFrag;
-    if func_sig.inputs.is_empty() {
+    let caller_inputs: Vec<_> = func_sig
+        .inputs
+        .iter()
+        .filter(|(arg_name, _)| {
+            arg_name != CONVERSATION_TRANSCRIPT_TAG && arg_name != TOOL_SCHEMA_PRELUDE_TAG
+        })
+        .collect();
+    if caller_inputs.is_empty() {
         return Ok(TsTypeFrag {
             expr: "Record<string, never>".to_string(),
             deps: vec![],
         });
     }
-    let mut parts = Vec::with_capacity(func_sig.inputs.len());
+    let mut parts = Vec::with_capacity(caller_inputs.len());
     let mut deps = Vec::new();
-    for (arg_name, arg_ty) in func_sig.inputs.iter() {
+    for (arg_name, arg_ty) in caller_inputs {
         let frag = type_to_ts_expr_with_symbols(arg_ty, symbols)?;
         deps.extend(frag.deps);
         parts.push(format!("{}: {}", arg_name, frag.expr));

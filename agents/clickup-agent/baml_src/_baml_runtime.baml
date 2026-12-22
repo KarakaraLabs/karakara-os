@@ -178,21 +178,18 @@ class ClickUpTaskSummary {
   assignees string[]?
   priority (string | null)?
   due_date (string | null)?
-  @@dynamic
 }
 
 class ClickUpItem {
   id string
   name string
   kind string @description("The kind of resource: team, space, or list.")
-  @@dynamic
 }
 
 class ClickUpOutput {
   tasks ClickUpTaskSummary[]?
   items ClickUpItem[]? @description("Teams, spaces, or lists returned by navigation actions.")
   message string
-  @@dynamic
 }
 
 class ConversationPart {
@@ -202,13 +199,11 @@ class ConversationPart {
   url (string | null)? @description("Remote URL for this part when the content points to a web or attachment resource.")
   filename (string | null)? @description("Attachment filename when this part refers to a file.")
   mediaType (string | null)? @description("MIME type for this part, for example text/plain or image/png.")
-  @@dynamic
 }
 
 class ConversationMessage {
   role (string | null)?
   parts ConversationPart[]
-  @@dynamic
 }
 
 class ConversationChunk {
@@ -216,7 +211,6 @@ class ConversationChunk {
   task (string | null)?
   statusUpdate (string | null)?
   artifactUpdate (string | null)?
-  @@dynamic
 }
 
 type InternalA2aCompletion = "DONE" | "COMPLETED" | "FAILED" | "CANCELED" | "REJECTED" | "INPUT_REQUIRED" | "AUTH_REQUIRED"
@@ -232,29 +226,24 @@ class HistoryContextV1 {
   truncated bool?
   cursor (string | null)?
   payload (map<string, OpaqueJson> | null)?
-  @@dynamic
 }
 
 class InternalA2aNextOutput {
   chunks ConversationChunk[]
   completion (InternalA2aCompletion | null)?
   historyContext (HistoryContextV1 | null)?
-  @@dynamic
 }
 
 class InternalA2aTarget {
   agent_package string
-  @@dynamic
 }
 
 class InternalA2aOpenInput {
   target InternalA2aTarget
-  @@dynamic
 }
 
 class InternalA2aSendInput {
   parts ConversationPart[]
-  @@dynamic
 }
 
 class SystemOneUsage {
@@ -473,67 +462,66 @@ function ChooseClickUpAction__entry(
   step_description: string,
   operation_kind: string,
   prior_results: string?,
-  session_context: SessionContext?
+  session_context: SessionContext?,
+  conversation_transcript: string?,
+  tool_schema_prelude: string?
 ) -> ArchivePageReadStep | ArchiveSearchReadStep | FinalResponse | ReadOnlyFinishStep | SupportClickupSendStep {
 
-  client DefaultClient
-  prompt #"Archive refs: `@N` names a visible tool-result handle, not its content. Read archive content with SearchRead or PageRead before relying on it; `@N:L` / `@N:L1-L2` address lines inside an archive.
-History refs: `#N` numbers lines in Session history.
+  client: DefaultClient()
+  prompt: `Archive refs: \`@N\` names a visible tool-result handle, not its content. Read archive content with SearchRead or PageRead before relying on it; \`@N:L\` / \`@N:L1-L2\` address lines inside an archive.
+History refs: \`#N\` numbers lines in Session history.
 
-{% if ctx.tags['tool_schema_prelude'] %}
+${if let _prelude: string = tool_schema_prelude { `
 Tool and operation types:
-{{ ctx.tags['tool_schema_prelude'] }}
+${_prelude}
 
-{% endif %}
-{% if ctx.tags['conversation_transcript'] %}
+` } else { "" }}
+${if let _transcript: string = conversation_transcript { `
 Session history:
-{{ ctx.tags['conversation_transcript'] }}
-{% endif %}
-{% if session_context.last_receipt %}
+${_transcript}
+` } else { "" }}
+${if let _sc: SessionContext = session_context { `${if let _receipt: ArchiveReceipt = _sc.last_receipt { `
 Completed tool result:
-{{ session_context.last_receipt.archive_ref }} · {{ session_context.last_receipt.tool_name }}:{{ session_context.last_receipt.action_identity }} · {{ session_context.last_receipt.line_count }}L · {{ session_context.last_receipt.size_display }} · {{ session_context.last_receipt.completion }}
+${_receipt.archive_ref} · ${_receipt.tool_name}:${_receipt.action_identity} · ${_receipt.line_count}L · ${_receipt.size_display} · ${_receipt.completion}
 Result body is archived and is not visible yet.
-{% if session_context.last_receipt.search_hints %}Search hints: {{ session_context.last_receipt.search_hints | join(', ') }}
-{% endif %}Next: SearchRead using this archive ref with a concrete filter, PageRead using this archive ref with a small limit, or finish. Do not repeat the completed Send.
-{% endif %}
-{% if session_context.archives %}Recent archives:
-{% for archive in session_context.archives %}{{ archive.archive_ref }} · {{ archive.header }}
-{% endfor %}{% endif %}
+${if let _hints: string[] = _receipt.search_hints { if (_hints.length() > 0) { `Search hints: ${_hints.join(", ")}
+` } else { "" } } else { "" }}Next: SearchRead using this archive ref with a concrete filter, PageRead using this archive ref with a small limit, or finish. Do not repeat the completed Send.
+` } else { "" }}${if let _archives: ArchiveLedgerEntry[] = _sc.archives { if (_archives.length() > 0) { `Recent archives:
+${for (let _archive in _archives)}${_archive.archive_ref} · ${_archive.header}
+${endfor}` } else { "" } } else { "" }}` } else { "" }}
 Current step instructions:
 
 You are a ClickUp workspace assistant executing one plan step.
-Stay focused on this step only and use prior tool evidence from this turn.
+    Stay focused on this step only and use prior tool evidence from this turn.
 
-Overall goal: {{ goal }}
-Current step: {{ step_description }}
-Operation kind: {{ operation_kind }}
+    Overall goal: ${goal}
+    Current step: ${step_description}
+    Operation kind: ${operation_kind}
 
-Domain rules:
-- Reuse IDs from prior_results / history; do not invent IDs for required fields.
-- For read steps, gather only the data needed for this step and then complete.
-- For write steps, perform the requested change and then confirm what changed.
-- For delete operations: require explicit confirmation flow. First send confirm_delete=false; only send confirm_delete=true after clear user confirmation in prior results/history.
-- For final formatting steps, return FinalResponse with a user-ready message grounded in retrieved results.
+    Domain rules:
+    - Reuse IDs from prior_results / history; do not invent IDs for required fields.
+    - For read steps, gather only the data needed for this step and then complete.
+    - For write steps, perform the requested change and then confirm what changed.
+    - For delete operations: require explicit confirmation flow. First send confirm_delete=false; only send confirm_delete=true after clear user confirmation in prior results/history.
+    - For final formatting steps, return FinalResponse with a user-ready message grounded in retrieved results.
 
-{% if prior_results %}
-Results from previous steps (use IDs and data from here):
-{{ prior_results }}
-{% endif %}
+    ${if let pr: string = prior_results { `Results from previous steps (use IDs and data from here):
+    ${pr}` } else { "" }}
 
-Return exactly one JSON object of type `ArchivePageReadStep | ArchiveSearchReadStep | FinalResponse | ReadOnlyFinishStep | SupportClickupSendStep`.
+Return exactly one JSON object of type \`ArchivePageReadStep | ArchiveSearchReadStep | FinalResponse | ReadOnlyFinishStep | SupportClickupSendStep\`.
 
 Choose the matching object type.
-- `ArchivePageReadStep` uses fields like `input`, `op`
-- `ArchiveSearchReadStep` uses fields like `input`, `op`
-- `FinalResponse` uses fields like `message`, `structured_json`
-- `ReadOnlyFinishStep` uses fields like `op`, `reply`
-- `SupportClickupSendStep` uses fields like `input`, `op`, `tool_name`
+- \`ArchivePageReadStep\` uses fields like \`input\`, \`op\`
+- \`ArchiveSearchReadStep\` uses fields like \`input\`, \`op\`
+- \`FinalResponse\` uses fields like \`message\`, \`structured_json\`
+- \`ReadOnlyFinishStep\` uses fields like \`op\`, \`reply\`
+- \`SupportClickupSendStep\` uses fields like \`input\`, \`op\`, \`tool_name\`
 Do not mix fields from different object shapes.
 Do not add text before or after the JSON object.
 
 Phase policy:
 - Derived state rule: eligible one-shot tools may emit Send directly (runtime auto-opens and auto-finishes); Open remains valid during migration. Finish and Abort are excluded on entry.
-"#
+`
 
 }
 
@@ -543,62 +531,61 @@ function ChooseClickUpAction__active__support_clickup(
   step_description: string,
   operation_kind: string,
   prior_results: string?,
-  session_context: SessionContext?
+  session_context: SessionContext?,
+  conversation_transcript: string?,
+  tool_schema_prelude: string?
 ) -> SupportClickupSendStep | SupportClickupSearchReadStep | SupportClickupPageReadStep | SupportClickupFinishStep | SupportClickupAbortStep {
 
-  client DefaultClient
-  prompt #"Archive refs: `@N` names a visible tool-result handle, not its content. Read archive content with SearchRead or PageRead before relying on it; `@N:L` / `@N:L1-L2` address lines inside an archive.
-History refs: `#N` numbers lines in Session history.
+  client: DefaultClient()
+  prompt: `Archive refs: \`@N\` names a visible tool-result handle, not its content. Read archive content with SearchRead or PageRead before relying on it; \`@N:L\` / \`@N:L1-L2\` address lines inside an archive.
+History refs: \`#N\` numbers lines in Session history.
 
-{% if ctx.tags['tool_schema_prelude'] %}
+${if let _prelude: string = tool_schema_prelude { `
 Tool and operation types:
-{{ ctx.tags['tool_schema_prelude'] }}
+${_prelude}
 
-{% endif %}
-{% if ctx.tags['conversation_transcript'] %}
+` } else { "" }}
+${if let _transcript: string = conversation_transcript { `
 Session history:
-{{ ctx.tags['conversation_transcript'] }}
-{% endif %}
-{% if session_context.last_receipt %}
+${_transcript}
+` } else { "" }}
+${if let _sc: SessionContext = session_context { `${if let _receipt: ArchiveReceipt = _sc.last_receipt { `
 Completed tool result:
-{{ session_context.last_receipt.archive_ref }} · {{ session_context.last_receipt.tool_name }}:{{ session_context.last_receipt.action_identity }} · {{ session_context.last_receipt.line_count }}L · {{ session_context.last_receipt.size_display }} · {{ session_context.last_receipt.completion }}
+${_receipt.archive_ref} · ${_receipt.tool_name}:${_receipt.action_identity} · ${_receipt.line_count}L · ${_receipt.size_display} · ${_receipt.completion}
 Result body is archived and is not visible yet.
-{% if session_context.last_receipt.search_hints %}Search hints: {{ session_context.last_receipt.search_hints | join(', ') }}
-{% endif %}Next: SearchRead using this archive ref with a concrete filter, PageRead using this archive ref with a small limit, or finish. Do not repeat the completed Send.
-{% endif %}
-{% if session_context.archives %}Recent archives:
-{% for archive in session_context.archives %}{{ archive.archive_ref }} · {{ archive.header }}
-{% endfor %}{% endif %}
+${if let _hints: string[] = _receipt.search_hints { if (_hints.length() > 0) { `Search hints: ${_hints.join(", ")}
+` } else { "" } } else { "" }}Next: SearchRead using this archive ref with a concrete filter, PageRead using this archive ref with a small limit, or finish. Do not repeat the completed Send.
+` } else { "" }}${if let _archives: ArchiveLedgerEntry[] = _sc.archives { if (_archives.length() > 0) { `Recent archives:
+${for (let _archive in _archives)}${_archive.archive_ref} · ${_archive.header}
+${endfor}` } else { "" } } else { "" }}` } else { "" }}
 Current step instructions:
 
 You are a ClickUp workspace assistant executing one plan step.
-Stay focused on this step only and use prior tool evidence from this turn.
+    Stay focused on this step only and use prior tool evidence from this turn.
 
-Overall goal: {{ goal }}
-Current step: {{ step_description }}
-Operation kind: {{ operation_kind }}
+    Overall goal: ${goal}
+    Current step: ${step_description}
+    Operation kind: ${operation_kind}
 
-Domain rules:
-- Reuse IDs from prior_results / history; do not invent IDs for required fields.
-- For read steps, gather only the data needed for this step and then complete.
-- For write steps, perform the requested change and then confirm what changed.
-- For delete operations: require explicit confirmation flow. First send confirm_delete=false; only send confirm_delete=true after clear user confirmation in prior results/history.
-- For final formatting steps, return FinalResponse with a user-ready message grounded in retrieved results.
+    Domain rules:
+    - Reuse IDs from prior_results / history; do not invent IDs for required fields.
+    - For read steps, gather only the data needed for this step and then complete.
+    - For write steps, perform the requested change and then confirm what changed.
+    - For delete operations: require explicit confirmation flow. First send confirm_delete=false; only send confirm_delete=true after clear user confirmation in prior results/history.
+    - For final formatting steps, return FinalResponse with a user-ready message grounded in retrieved results.
 
-{% if prior_results %}
-Results from previous steps (use IDs and data from here):
-{{ prior_results }}
-{% endif %}
+    ${if let pr: string = prior_results { `Results from previous steps (use IDs and data from here):
+    ${pr}` } else { "" }}
 
-Return exactly one JSON object of type `SupportClickupAbortStep | SupportClickupFinishStep | SupportClickupPageReadStep | SupportClickupSearchReadStep | SupportClickupSendStep`.
+Return exactly one JSON object of type \`SupportClickupAbortStep | SupportClickupFinishStep | SupportClickupPageReadStep | SupportClickupSearchReadStep | SupportClickupSendStep\`.
 
-Use `op` as the discriminator: "Abort" | "Finish" | "PageRead" | "SearchRead" | "Send".
+Use \`op\` as the discriminator: "Abort" | "Finish" | "PageRead" | "SearchRead" | "Send".
 Do not add text before or after the JSON object.
 
 Phase policy:
-- Derived state rule: this active return union has no `Open` variant.
+- Derived state rule: this active return union has no \`Open\` variant.
 - After Send completes with status done, the next hop is a consume phase.
-"#
+`
 
 }
 
@@ -608,67 +595,66 @@ function ChooseClickUpAction__consume__support_clickup(
   step_description: string,
   operation_kind: string,
   prior_results: string?,
-  session_context: SessionContext?
+  session_context: SessionContext?,
+  conversation_transcript: string?,
+  tool_schema_prelude: string?
 ) -> FinalResponse | ReadOnlyFinishStep | SupportClickupPageReadStep | SupportClickupSearchReadStep {
 
-  client DefaultClient
-  prompt #"Archive refs: `@N` names a visible tool-result handle, not its content. Read archive content with SearchRead or PageRead before relying on it; `@N:L` / `@N:L1-L2` address lines inside an archive.
-History refs: `#N` numbers lines in Session history.
+  client: DefaultClient()
+  prompt: `Archive refs: \`@N\` names a visible tool-result handle, not its content. Read archive content with SearchRead or PageRead before relying on it; \`@N:L\` / \`@N:L1-L2\` address lines inside an archive.
+History refs: \`#N\` numbers lines in Session history.
 
-{% if ctx.tags['tool_schema_prelude'] %}
+${if let _prelude: string = tool_schema_prelude { `
 Tool and operation types:
-{{ ctx.tags['tool_schema_prelude'] }}
+${_prelude}
 
-{% endif %}
-{% if ctx.tags['conversation_transcript'] %}
+` } else { "" }}
+${if let _transcript: string = conversation_transcript { `
 Session history:
-{{ ctx.tags['conversation_transcript'] }}
-{% endif %}
-{% if session_context.last_receipt %}
+${_transcript}
+` } else { "" }}
+${if let _sc: SessionContext = session_context { `${if let _receipt: ArchiveReceipt = _sc.last_receipt { `
 Completed tool result:
-{{ session_context.last_receipt.archive_ref }} · {{ session_context.last_receipt.tool_name }}:{{ session_context.last_receipt.action_identity }} · {{ session_context.last_receipt.line_count }}L · {{ session_context.last_receipt.size_display }} · {{ session_context.last_receipt.completion }}
+${_receipt.archive_ref} · ${_receipt.tool_name}:${_receipt.action_identity} · ${_receipt.line_count}L · ${_receipt.size_display} · ${_receipt.completion}
 Result body is archived and is not visible yet.
-{% if session_context.last_receipt.search_hints %}Search hints: {{ session_context.last_receipt.search_hints | join(', ') }}
-{% endif %}Next: SearchRead using this archive ref with a concrete filter, PageRead using this archive ref with a small limit, or finish. Do not repeat the completed Send.
-{% endif %}
-{% if session_context.archives %}Recent archives:
-{% for archive in session_context.archives %}{{ archive.archive_ref }} · {{ archive.header }}
-{% endfor %}{% endif %}
+${if let _hints: string[] = _receipt.search_hints { if (_hints.length() > 0) { `Search hints: ${_hints.join(", ")}
+` } else { "" } } else { "" }}Next: SearchRead using this archive ref with a concrete filter, PageRead using this archive ref with a small limit, or finish. Do not repeat the completed Send.
+` } else { "" }}${if let _archives: ArchiveLedgerEntry[] = _sc.archives { if (_archives.length() > 0) { `Recent archives:
+${for (let _archive in _archives)}${_archive.archive_ref} · ${_archive.header}
+${endfor}` } else { "" } } else { "" }}` } else { "" }}
 Current step instructions:
 
 You are a ClickUp workspace assistant executing one plan step.
-Stay focused on this step only and use prior tool evidence from this turn.
+    Stay focused on this step only and use prior tool evidence from this turn.
 
-Overall goal: {{ goal }}
-Current step: {{ step_description }}
-Operation kind: {{ operation_kind }}
+    Overall goal: ${goal}
+    Current step: ${step_description}
+    Operation kind: ${operation_kind}
 
-Domain rules:
-- Reuse IDs from prior_results / history; do not invent IDs for required fields.
-- For read steps, gather only the data needed for this step and then complete.
-- For write steps, perform the requested change and then confirm what changed.
-- For delete operations: require explicit confirmation flow. First send confirm_delete=false; only send confirm_delete=true after clear user confirmation in prior results/history.
-- For final formatting steps, return FinalResponse with a user-ready message grounded in retrieved results.
+    Domain rules:
+    - Reuse IDs from prior_results / history; do not invent IDs for required fields.
+    - For read steps, gather only the data needed for this step and then complete.
+    - For write steps, perform the requested change and then confirm what changed.
+    - For delete operations: require explicit confirmation flow. First send confirm_delete=false; only send confirm_delete=true after clear user confirmation in prior results/history.
+    - For final formatting steps, return FinalResponse with a user-ready message grounded in retrieved results.
 
-{% if prior_results %}
-Results from previous steps (use IDs and data from here):
-{{ prior_results }}
-{% endif %}
+    ${if let pr: string = prior_results { `Results from previous steps (use IDs and data from here):
+    ${pr}` } else { "" }}
 
-Return exactly one JSON object of type `FinalResponse | ReadOnlyFinishStep | SupportClickupPageReadStep | SupportClickupSearchReadStep`.
+Return exactly one JSON object of type \`FinalResponse | ReadOnlyFinishStep | SupportClickupPageReadStep | SupportClickupSearchReadStep\`.
 
 Choose the matching object type.
-- `FinalResponse` uses fields like `message`, `structured_json`
-- `ReadOnlyFinishStep` uses fields like `op`, `reply`
-- `SupportClickupPageReadStep` uses fields like `input`, `op`
-- `SupportClickupSearchReadStep` uses fields like `input`, `op`
+- \`FinalResponse\` uses fields like \`message\`, \`structured_json\`
+- \`ReadOnlyFinishStep\` uses fields like \`op\`, \`reply\`
+- \`SupportClickupPageReadStep\` uses fields like \`input\`, \`op\`
+- \`SupportClickupSearchReadStep\` uses fields like \`input\`, \`op\`
 Do not mix fields from different object shapes.
 Do not add text before or after the JSON object.
 
 Phase policy:
-- Derived state rule: this is a result-consumption phase and excludes `Send` and `Open`.
+- Derived state rule: this is a result-consumption phase and excludes \`Send\` and \`Open\`.
 - Use PageRead or SearchRead with the completed archive receipt when result lines are needed.
 - Otherwise emit a terminal response to explicitly consume the receipt.
-"#
+`
 
 }
