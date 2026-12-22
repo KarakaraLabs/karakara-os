@@ -150,8 +150,8 @@ fn render_class(
         write_line(output, &format!("  {ident} {type_str}{alias}{description}"))?;
     }
     match &obj.additional_properties {
-        AdditionalProperties::AllowedAny => write_line(output, "  @@dynamic")?,
-        AdditionalProperties::Forbidden => {}
+        // BAML v1 removed `@@dynamic`; generated classes are strict.
+        AdditionalProperties::AllowedAny | AdditionalProperties::Forbidden => {}
         AdditionalProperties::Typed(_) => {
             return Err(BamlBuilderError::InvalidArgument(format!(
                 "class `{class_name}` mixes fixed fields with typed additional properties, which generated BAML cannot represent"

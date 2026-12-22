@@ -4,11 +4,12 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-# Reject BAML that references ctx.tags conversation_history — canonical history is
-# conversation_transcript only (see docs/assertions/intent-based-planning-and-session-prompting.md).
+# Reject BAML that references v0 `ctx.tags` or legacy `conversation_history` —
+# canonical history in BAML v1 is the host-injected `conversation_transcript: string?`
+# parameter only (see docs/assertions/intent-based-planning-and-session-prompting.md).
 #
-# Usage: from repo root. No args: scan agents/, tests/fixtures/agents/, and baml_src/ .baml
-# Or pass .baml paths (pre-commit).
+# Usage: from repo root. No args: scan agents/, examples/agents/, tests/fixtures/agents/,
+# and baml_src/ .baml files. Or pass .baml paths (pre-commit).
 set -euo pipefail
 
 root=$(git rev-parse --show-toplevel 2>/dev/null || true)
@@ -32,7 +33,7 @@ if [[ $# -gt 0 ]]; then
 else
   while IFS= read -r p; do
     baml_files+=("$p")
-  done < <(find agents tests/fixtures/agents baml_src -name '*.baml' -type f 2>/dev/null | sort)
+  done < <(find agents examples/agents tests/fixtures/agents baml_src -name '*.baml' -type f 2>/dev/null | sort)
 fi
 
 if [[ ${#baml_files[@]} -eq 0 ]]; then
@@ -42,8 +43,12 @@ fi
 bad=0
 for f in "${baml_files[@]}"; do
   [[ -f "$f" ]] || continue
-  if rg -n "ctx\.tags(\['conversation_history'\]|\.conversation_history)" "$f" >/dev/null 2>&1; then
-    echo >&2 "$f: forbidden ctx.tags conversation_history — use conversation_transcript only"
+  if rg -n "ctx\.tags" "$f" >/dev/null 2>&1; then
+    echo >&2 "$f: forbidden v0 ctx.tags reference — declare conversation_transcript: string? or tool_schema_prelude: string? instead"
+    bad=1
+  fi
+  if rg -n "\bconversation_history\s*:|\$\{[^}]*\bconversation_history\b" "$f" >/dev/null 2>&1; then
+    echo >&2 "$f: forbidden conversation_history reference — use conversation_transcript: string? only"
     bad=1
   fi
 done

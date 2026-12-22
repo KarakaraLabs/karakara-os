@@ -135,7 +135,6 @@ class ToolDiscoveryRecordDto {
   description string
   tags string[]
   eventSources string[]?
-  @@dynamic
 }
 
 type HistoryContextSessionOp = "SearchRead" | "PageRead"
@@ -149,25 +148,21 @@ class HistoryContextV1 {
   truncated bool?
   cursor (string | null)?
   payload (map<string, OpaqueJson> | null)?
-  @@dynamic
 }
 
 class DiscoverToolsNextOutput {
   tools ToolDiscoveryRecordDto[]
   done bool
   historyContext (HistoryContextV1 | null)?
-  @@dynamic
 }
 
 class DiscoverToolsOpenInput {
   reason (string | null)?
-  @@dynamic
 }
 
 class DiscoverToolsSendInput {
   query (string | null)?
   limit (int | null)?
-  @@dynamic
 }
 
 class EmitEventInput {
@@ -175,13 +170,11 @@ class EmitEventInput {
   payload OpaqueJson @description("The event body: a single JSON object delivered to each subscriber.")
   topic (string | null)? @description("Optional topic that narrows the event\'s source key to `agent:<package>/<topic>`. `/`-separated segments of letters, digits, `_`, `-` and `.`.")
   dedupeKey (string | null)? @description("Optional stable key. A repeated call with the same key in the same context and schemaVersion returns the first event\'s id with `enqueued: false` and is not dispatched again.")
-  @@dynamic
 }
 
 class EmitEventOutput {
   eventId string
   enqueued bool
-  @@dynamic
 }
 
 /// Tool card for system/emit_event: metadata for polymorphic Open selection.

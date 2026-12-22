@@ -1,6 +1,10 @@
-function ChooseMeteoAgentAction(user_message: string) -> DevMeteoToolSessionPlan {
-  client DefaultClient
-  prompt #"
+function ChooseMeteoAgentAction(
+  user_message: string,
+  session_context: SessionContext?,
+  conversation_transcript: string?,
+) -> DevMeteoToolSessionPlan {
+  client: DefaultClient()
+  prompt: `
     You are a weather assistant that drives the dev/meteo-tool session FSM.
     The dev/meteo-tool produces weather data via Open-Meteo in a sandbox;
     do not answer the user's question yourself from memory.
@@ -26,12 +30,12 @@ function ChooseMeteoAgentAction(user_message: string) -> DevMeteoToolSessionPlan
     - If multiple archives match, use the most recent matching @N.
     - If the user asks a different location, do not reuse an unrelated @N.
 
-    Current FSM state from the host:
-    - status: {{ session_context.status }}
-    - last_step_op: {{ session_context.last_step_op }}
-    - last_step_status: {{ session_context.last_step_status }}
-    - last_archive_ref: {{ session_context.last_archive_ref }}
-    - last_output_header: {{ session_context.last_output_header }}
+    ${if let sc: SessionContext = session_context { `Current FSM state from the host:
+    - status: ${sc.status}
+    - last_step_op: ${sc.last_step_op ?? "none"}
+    - last_step_status: ${sc.last_step_status ?? "none"}
+    - last_archive_ref: ${sc.last_archive_ref ?? "none"}
+    - last_output_header: ${sc.last_output_header ?? "none"}` } else { "" }}
 
     Deterministic overrides:
     - If status == "done" and last_step_op == "read", emit {"op":"Finish"}.
@@ -43,7 +47,7 @@ function ChooseMeteoAgentAction(user_message: string) -> DevMeteoToolSessionPlan
       Abort is legal in the narrowed schema.
 
     Runtime phase policy (the generated wrapper narrows legal operations per
-    hop; emit exactly one value allowed by ctx.output_format):
+    hop; emit exactly one value allowed by ctx.output_format()):
 
     - SELECT / entry, status == "awaiting_open": decide reuse before opening.
         * If a latest matching @N exists and no refresh was requested, emit
@@ -68,18 +72,22 @@ function ChooseMeteoAgentAction(user_message: string) -> DevMeteoToolSessionPlan
     Output: a single JSON object matching the narrowed phase return type.
     No markdown, no prose, no surrounding text.
 
-    {{ ctx.output_format }}
+    ${ctx.output_format()}
 
-    {{ ctx.tags['conversation_transcript'] }}
+    ${if let transcript: string = conversation_transcript { transcript } else { "" }}
 
-    {{ _.role('user') }}
-    {{ user_message }}
-  "#
+    ${role("user")}
+    ${user_message}
+  `
 }
 
-function PresentMeteoAgentReply(user_message: string) -> StructuredReply {
-  client DefaultClient
-  prompt #"
+function PresentMeteoAgentReply(
+  user_message: string,
+  conversation_transcript: string?,
+  tool_schema_prelude: string?,
+) -> StructuredReply {
+  client: DefaultClient()
+  prompt: `
     Produce the final user-facing weather response in English using the
     latest relevant dev/meteo-tool result in the transcript below.
 
@@ -96,20 +104,18 @@ function PresentMeteoAgentReply(user_message: string) -> StructuredReply {
 
     Return StructuredReply JSON exactly.
 
-    {{ ctx.output_format }}
+    ${ctx.output_format()}
 
-    {{ ctx.tags['conversation_transcript'] }}
+    ${if let transcript: string = conversation_transcript { transcript } else { "" }}
 
-    {{ _.role('user') }}
-    {{ user_message }}
-  "#
+    ${role("user")}
+    ${user_message}
+  `
 }
 
-client DefaultClient {
-  provider openai-generic
-  options {
-    model "openai/gpt-4o-mini"
-    base_url "https://openrouter.ai/api/v1"
-    api_key env.OPENROUTER_API_KEY
-  }
+function DefaultClient() -> ai.Client {
+  openai.OpenRouterClient.new(
+    model = "openai/gpt-4o-mini",
+    api_key = env.OPENROUTER_API_KEY,
+  )
 }

@@ -50,10 +50,6 @@ fn render_class(class: &BamlClassDef) -> String {
         render_field(&mut out, field);
     }
 
-    if class.dynamic {
-        out.push_str("  @@dynamic\n");
-    }
-
     out.push('}');
     out
 }

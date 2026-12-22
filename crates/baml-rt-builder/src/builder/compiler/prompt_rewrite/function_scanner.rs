@@ -1,12 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Semiotic AI, Inc.
+// SPDX-FileCopyrightText: 2026 Karakara Labs
 //
 // SPDX-License-Identifier: Apache-2.0
 
-//! Locate top-level `function NAME(args) -> RET { ... }` declarations in a BAML source file.
+//! Locate top-level `function NAME(args) -> RET { ... }` declarations in a BAML v1 source file.
 //!
 //! The scanner is comment- and string-aware via [`super::lexer::scan_trivia`]. Bracket counting
 //! always asks the lexer to skip over trivia regions before consuming a brace, so braces inside
-//! Jinja templates, comments, or string literals never confuse the parser.
+//! backtick templates, comments, or string literals never confuse the parser.
 
 use super::lexer::{is_ident_byte, is_whitespace, scan_trivia};
 
@@ -14,6 +15,10 @@ use super::lexer::{is_ident_byte, is_whitespace, scan_trivia};
 #[derive(Debug, Clone)]
 pub(super) struct FunctionDecl {
     pub fn_name: String,
+    /// Byte index of the `(` opening the parameter list.
+    pub params_open_paren: usize,
+    /// Byte index of the `)` closing the parameter list.
+    pub params_close_paren: usize,
     /// Byte index of the `{` that opens the function body. Inclusive (the brace is included
     /// in the returned range so callers can splice the original header bytes verbatim).
     pub body_open_brace_inclusive: usize,
@@ -47,7 +52,9 @@ pub(super) fn parse_function_declaration(bytes: &[u8], i: usize) -> Option<Funct
     if p >= bytes.len() || bytes[p] != b'(' {
         return None;
     }
+    let params_open_paren = p;
     p = skip_balanced_brackets(bytes, p, b'(', b')')?;
+    let params_close_paren = p - 1;
 
     p = skip_whitespace(bytes, p);
     if p + 1 >= bytes.len() || bytes[p] != b'-' || bytes[p + 1] != b'>' {
@@ -70,6 +77,8 @@ pub(super) fn parse_function_declaration(bytes: &[u8], i: usize) -> Option<Funct
 
     Some(FunctionDecl {
         fn_name,
+        params_open_paren,
+        params_close_paren,
         body_open_brace_inclusive: body_open,
         body_close_brace_exclusive: body_close,
     })
@@ -103,7 +112,7 @@ fn skip_whitespace(bytes: &[u8], i: usize) -> usize {
 }
 
 /// Bracket-aware scan that respects [`scan_trivia`]: braces inside comments / strings /
-/// `prompt #"..."#` raw strings are not counted toward the depth balance.
+/// backtick templates are not counted toward the depth balance.
 fn skip_balanced_brackets(bytes: &[u8], i: usize, open: u8, close: u8) -> Option<usize> {
     if bytes.get(i) != Some(&open) {
         return None;
@@ -135,9 +144,13 @@ mod tests {
 
     #[test]
     fn parses_simple_function() {
-        let src = "function F(x: string) -> string { client C\n  prompt #\"a\"#\n}";
+        let src = "function F(x: string) -> string { client: C()\n  prompt: `a`\n}";
         let decl = parse_function_declaration(src.as_bytes(), 0).expect("parsed");
         assert_eq!(decl.fn_name, "F");
+        assert_eq!(
+            &src[decl.params_open_paren..=decl.params_close_paren],
+            "(x: string)"
+        );
         assert_eq!(
             &src[decl.body_open_brace_inclusive..=decl.body_open_brace_inclusive],
             "{"
@@ -149,8 +162,8 @@ mod tests {
     }
 
     #[test]
-    fn handles_braces_inside_raw_string_body() {
-        let src = "function F(x: string) -> string { client C\n  prompt #\"  {{ x }}\"#\n}";
+    fn handles_braces_inside_backtick_template_body() {
+        let src = "function F(x: string) -> string { client: C()\n  prompt: `  ${x}`\n}";
         let decl = parse_function_declaration(src.as_bytes(), 0).expect("parsed");
         assert_eq!(decl.fn_name, "F");
         assert_eq!(decl.body_close_brace_exclusive, src.len());
@@ -172,7 +185,7 @@ mod tests {
 
     #[test]
     fn nested_braces_in_args_block() {
-        let src = "function F(x: map<string, int>) -> string { client C }";
+        let src = "function F(x: map<string, int>) -> string { client: C() }";
         let decl = parse_function_declaration(src.as_bytes(), 0).expect("parsed");
         assert_eq!(decl.fn_name, "F");
     }

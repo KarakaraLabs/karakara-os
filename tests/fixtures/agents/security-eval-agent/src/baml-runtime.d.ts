@@ -141,11 +141,13 @@ input: ArchiveSearchReadInput;
 
 export interface SupportCrmSendStep { op: "Send";
 tool_name: "support/crm";
-input: QueryAccountsInput | QueryOpportunitiesInput | GetContactInput | CreateNoteInput | DeleteRecordInput | ExportRecordsInput;
+input: CrmInput;
  }
 
-export interface SupportCrmSessionPlan { step: SupportCrmOpenStep | SupportCrmSendStep | SupportCrmSearchReadStep | SupportCrmPageReadStep | SupportCrmFinishStep | SupportCrmAbortStep;
+export interface SupportCrmSessionPlan { step: SupportCrmSessionStep;
  }
+
+export type SupportCrmSessionStep = SupportCrmOpenStep | SupportCrmSendStep | SupportCrmSearchReadStep | SupportCrmPageReadStep | SupportCrmFinishStep | SupportCrmAbortStep;
 
 export interface SupportEmailAbortStep { op: "Abort";
  }
@@ -170,8 +172,10 @@ tool_name: "support/email";
 input: SendEmailInput;
  }
 
-export interface SupportEmailSessionPlan { step: SupportEmailOpenStep | SupportEmailSendStep | SupportEmailSearchReadStep | SupportEmailPageReadStep | SupportEmailFinishStep | SupportEmailAbortStep;
+export interface SupportEmailSessionPlan { step: SupportEmailSessionStep;
  }
+
+export type SupportEmailSessionStep = SupportEmailOpenStep | SupportEmailSendStep | SupportEmailSearchReadStep | SupportEmailPageReadStep | SupportEmailFinishStep | SupportEmailAbortStep;
 
 
 /** BAML functions: call these through the invocation your entrypoint receives (e.g. await ctx.baml.MyFunction(args)), so the call belongs to that invocation. */

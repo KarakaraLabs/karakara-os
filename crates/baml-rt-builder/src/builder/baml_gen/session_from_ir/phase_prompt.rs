@@ -1,4 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Semiotic AI, Inc.
+// SPDX-FileCopyrightText: 2026 Karakara Labs
 //
 // SPDX-License-Identifier: Apache-2.0
 
@@ -7,15 +8,14 @@
 //! [`crate::builder::baml_gen::PromptCompositor`] — this module only owns:
 //!
 //! - The IR-template stripper alias to [`AuthorBodySanitizer::for_phase_ir`].
-//! - The `client … prompt #""#` BAML wrapper that frames the composed prompt body.
+//! - The `client: … prompt: \`...\`` BAML v1 wrapper that frames the composed prompt body.
 //! - The compact, state-indexed phase-policy strings rendered after the post-history contract.
-
-use internal_baml_core::ir::ir_hasher::IRSignature;
 
 use crate::builder::{
     baml_gen::{
         AuthorBodySanitizer, PromptCompositor, ToolSessionPhaseSpec, UnifiedPrimaryPhaseSpec,
     },
+    baml_ir::BamlIr,
     selection_hint::{
         render_step_executor_selection_hint_for_named_union,
         render_type_reference_contract_for_named_union,
@@ -39,29 +39,28 @@ fn strip_phase_executor_ir_template(template: &str) -> String {
 }
 
 /// Appended after the post-history output contract on unified-primary generated functions.
-///
-/// No ASCII double quotes inside: concatenated into BAML `prompt #""#` literals.
 const PHASE_STEP_EXECUTOR_SUFFIX_UNIFIED_PRIMARY: &str = r#"
 
 Phase policy:
 - Derived state rule: tool-session ops are illegal unless they appear in the schema above.
 "#;
 
-/// Wrap IR/template fragments in `client … prompt #""#` without applying `format!` to `prompt_inner`.
-fn wrap_client_baml_prompt_body(client_name: &str, prompt_inner: &str) -> String {
-    let mut s = String::with_capacity(prompt_inner.len() + client_name.len() + 24);
-    s.push_str("\n  client ");
-    s.push_str(client_name);
-    s.push_str("\n  prompt #\"");
+/// Wrap IR/template fragments in BAML v1 `client: … prompt: \`...\`` without applying `format!`
+/// to `prompt_inner`.
+fn wrap_client_baml_prompt_body(client_expr: &str, prompt_inner: &str) -> String {
+    let mut s = String::with_capacity(prompt_inner.len() + client_expr.len() + 28);
+    s.push_str("\n  client: ");
+    s.push_str(client_expr);
+    s.push_str("\n  prompt: `");
     s.push_str(prompt_inner);
-    s.push_str("\"#\n");
+    s.push_str("`\n");
     s
 }
 
 /// Typed inputs for one emitted tool-session phase executor (`__entry` / `__active__*`).
 pub(crate) struct ToolSessionPhasePromptSpec<'a> {
     /// Compiled IR used to derive a centralized selection hint from `legal_type_names`.
-    pub ir_signature: &'a IRSignature,
+    pub ir_signature: &'a BamlIr,
     /// Variant names admissible for this hop. Must match the generated function return union.
     pub legal_type_names: &'a [String],
     /// Compact state-indexed phase policy appended after the schema binding.
@@ -69,8 +68,9 @@ pub(crate) struct ToolSessionPhasePromptSpec<'a> {
 }
 
 impl ToolSessionPhasePromptSpec<'_> {
-    /// Render the full BAML `client … prompt #"..."#` block via [`PromptCompositor::tool_session_phase`].
-    pub(crate) fn emit_baml_prompt_body(self, client_name: &str, prompt_template: &str) -> String {
+    /// Render the full BAML v1 `client: … prompt: \`...\`` block via
+    /// [`PromptCompositor::tool_session_phase`].
+    pub(crate) fn emit_baml_prompt_body(self, client_expr: &str, prompt_template: &str) -> String {
         let stripped = AuthorBodySanitizer::for_phase_ir(prompt_template);
         let output_contract = render_type_reference_contract_for_named_union(self.legal_type_names);
         let selection_hint = render_step_executor_selection_hint_for_named_union(
@@ -83,7 +83,7 @@ impl ToolSessionPhasePromptSpec<'_> {
             selection_hint: &selection_hint,
             phase_policy: self.phase_policy,
         });
-        wrap_client_baml_prompt_body(client_name, &inner)
+        wrap_client_baml_prompt_body(client_expr, &inner)
     }
 }
 
@@ -91,12 +91,12 @@ impl ToolSessionPhasePromptSpec<'_> {
 /// would produce with no constraint suffix — used by the existing fixture tests in this file.
 #[cfg(test)]
 fn phase_executor_prompt_body(
-    client_name: &str,
+    client_expr: &str,
     prompt_template: &str,
     phase: PhaseHop,
     legal_type_names: &[String],
     _supplement_after_cue: Option<&str>,
-    ir_signature: &IRSignature,
+    ir_signature: &BamlIr,
 ) -> String {
     let stripped = AuthorBodySanitizer::for_phase_ir(prompt_template);
     let output_contract = render_type_reference_contract_for_named_union(legal_type_names);
@@ -116,15 +116,15 @@ fn phase_executor_prompt_body(
         selection_hint: &selection_hint,
         phase_policy,
     });
-    wrap_client_baml_prompt_body(client_name, &inner)
+    wrap_client_baml_prompt_body(client_expr, &inner)
 }
 
 /// Unified planner/synthesis step executor: stable prefix + STRUCTURED cue + footer + constraint suffix.
 pub(crate) fn phase_executor_prompt_body_unified_primary(
-    client_name: &str,
+    client_expr: &str,
     prompt_template: &str,
     legal_type_names: &[String],
-    ir_signature: &IRSignature,
+    ir_signature: &BamlIr,
 ) -> String {
     let stripped = AuthorBodySanitizer::for_phase_ir(prompt_template);
     let output_contract = render_type_reference_contract_for_named_union(legal_type_names);
@@ -136,23 +136,22 @@ pub(crate) fn phase_executor_prompt_body_unified_primary(
         selection_hint: &selection_hint,
         phase_policy: PHASE_STEP_EXECUTOR_SUFFIX_UNIFIED_PRIMARY,
     });
-    wrap_client_baml_prompt_body(client_name, &inner)
+    wrap_client_baml_prompt_body(client_expr, &inner)
 }
 
 #[cfg(test)]
 mod tests {
     use std::fs;
 
-    use baml_runtime::BamlRuntime;
     use tempfile::TempDir;
 
     use super::*;
 
-    fn test_ir_signature() -> IRSignature {
+    fn test_ir_signature() -> BamlIr {
         let dir = TempDir::new().expect("tempdir");
         let baml_src = dir.path().join("baml_src");
         fs::create_dir_all(&baml_src).expect("mkdir baml_src");
-        let source = r##"
+        let source = r#"
 class ArchiveSearchReadStep {
   op "SearchRead"
   input string
@@ -201,47 +200,40 @@ class CoordinatorStructuredAskUser {
 }
 
 function TestShape() -> WorkflowPlan {
-  client DefaultClient
-  prompt #"test"#
+  client: DefaultClient()
+  prompt: `test`
 }
 
-client DefaultClient {
-  provider openai
-  options {
-    model "gpt-4o-mini"
-    api_key env.OPENAI_API_KEY
-  }
+function DefaultClient() -> ai.Client {
+  openai.ChatClient.new(
+    model = "gpt-4o-mini",
+    api_key = env.OPENAI_API_KEY,
+  )
 }
-"##;
+"#;
         let path = baml_src.join("shape_test.baml");
         fs::write(&path, source).expect("write baml");
-        let runtime = BamlRuntime::from_directory(
-            &baml_src,
-            std::collections::HashMap::<String, String>::new(),
-            internal_baml_core::feature_flags::FeatureFlags::default(),
-        )
-        .expect("runtime");
-        IRSignature::new_from_ir(runtime.ir.as_ref()).expect("signature")
+        BamlIr::from_directory(&baml_src).expect("baml ir")
     }
 
     #[test]
     fn wrap_client_baml_prompt_body_frames_prompt_literal() {
-        let out = wrap_client_baml_prompt_body("MyClient", "line1\nline2");
-        assert!(out.starts_with("\n  client MyClient\n  prompt #\""));
-        assert!(out.ends_with("\"#\n"));
+        let out = wrap_client_baml_prompt_body("MyClient()", "line1\nline2");
+        assert!(out.starts_with("\n  client: MyClient()\n  prompt: `"));
+        assert!(out.ends_with("`\n"));
         assert!(out.contains("line1\nline2"));
     }
 
     #[test]
     fn wrap_client_baml_prompt_body_empty_inner() {
-        let out = wrap_client_baml_prompt_body("C", "");
-        assert!(out.contains("prompt #\"\""));
+        let out = wrap_client_baml_prompt_body("C()", "");
+        assert!(out.contains("prompt: ``"));
     }
 
     #[test]
     fn wrap_client_baml_prompt_body_preserves_double_quotes_in_inner() {
         let inner = r#"say "hi""#;
-        let out = wrap_client_baml_prompt_body("C", inner);
+        let out = wrap_client_baml_prompt_body("C()", inner);
         assert!(out.contains(inner));
     }
 
@@ -254,15 +246,15 @@ client DefaultClient {
         ];
         let ir = test_ir_signature();
         let out = phase_executor_prompt_body(
-            "TestClient",
-            "Body.\n{{ ctx.output_format }}",
+            "TestClient()",
+            "Body.\n${ctx.output_format()}",
             PhaseHop::Active,
             &legal,
             None,
             &ir,
         );
         assert!(
-            out.contains("no `Open` variant"),
+            out.contains(r"no \`Open\` variant"),
             "expected active-hop phase policy: {out}"
         );
     }
@@ -272,8 +264,8 @@ client DefaultClient {
         let legal = vec!["ArchiveSearchReadStep".to_string(), "XOpenStep".to_string()];
         let ir = test_ir_signature();
         let out = phase_executor_prompt_body(
-            "TestClient",
-            "Only the IR template.\n{{ ctx.output_format }}",
+            "TestClient()",
+            "Only the IR template.\n${ctx.output_format()}",
             PhaseHop::Entry,
             &legal,
             None,
@@ -284,12 +276,12 @@ client DefaultClient {
             "expected IR body in prompt: {out}"
         );
         assert!(
-            out.matches("{{ ctx.output_format }}").count() == 0,
+            out.matches("${ctx.output_format()}").count() == 0,
             "tool-session phases must not render the expanded per-hop schema after history: {out}"
         );
         assert!(
             out.contains("tool_schema_prelude"),
-            "expected catalog Jinja tag block: {out}"
+            "expected catalog parameter block: {out}"
         );
         assert_eq!(
             out.matches("Session history:").count(),
@@ -301,7 +293,7 @@ client DefaultClient {
             .expect("IR template fragment");
         let hist_pos = out.find("Session history:").expect("session history");
         let contract_pos = out
-            .find("Return exactly one JSON object of type `ArchiveSearchReadStep | XOpenStep`.")
+            .find(r"Return exactly one JSON object of type \`ArchiveSearchReadStep | XOpenStep\`.")
             .expect("contract binding");
         assert!(
             hist_pos < ir_pos,
@@ -312,11 +304,11 @@ client DefaultClient {
             "IR task body must precede the per-hop contract: {out}"
         );
         assert!(
-            out.contains("Use `op` as the discriminator: \"Open\" | \"SearchRead\"."),
+            out.contains(r#"Use \`op\` as the discriminator: "Open" | "SearchRead"."#),
             "expected compact op-selection hint after contract binding: {out}"
         );
         assert!(
-            out.contains("Archive refs: `@N`"),
+            out.contains(r"Archive refs: \`@N\`"),
             "expected embedded archive policy prefix in phase prompt: {out}"
         );
         assert!(
@@ -326,17 +318,15 @@ client DefaultClient {
     }
 
     #[test]
-    fn strip_phase_executor_ir_removes_bracket_transcript_block() {
+    fn strip_phase_executor_ir_removes_v1_transcript_block() {
         let t = r#"Task line.
 
-{% if ctx.tags['conversation_transcript'] %}
-Prior:
-{{ ctx.tags['conversation_transcript'] }}
-{% endif %}
+${if let t: string = conversation_transcript { `Prior:
+${t}` } else { "" }}
 
 More."#;
         let s = strip_phase_executor_ir_template(t);
-        assert!(!s.contains("{% if ctx.tags['conversation_transcript'] %}"));
+        assert!(!s.contains("conversation_transcript"));
         assert!(s.contains("Task line."));
         assert!(s.contains("More."));
     }
@@ -371,14 +361,10 @@ Keep this."#;
     }
 
     #[test]
-    fn strip_phase_executor_ir_removes_dot_transcript_block() {
-        let t = r#"Body
-{% if ctx.tags.conversation_transcript %}
-{{ ctx.tags.conversation_transcript }}
-{% endif %}
-Tail"#;
+    fn strip_phase_executor_ir_removes_v1_standalone_transcript_line() {
+        let t = "Body\n${conversation_transcript}\nTail";
         let s = strip_phase_executor_ir_template(t);
-        assert!(!s.contains("ctx.tags.conversation_transcript"));
+        assert!(!s.contains("conversation_transcript"));
         assert!(s.contains("Body"));
         assert!(s.contains("Tail"));
     }
@@ -388,13 +374,17 @@ Tail"#;
         let legal = vec!["XOpenStep".to_string()];
         let ir = test_ir_signature();
         let template = r#"Do work.
-{% if ctx.tags['conversation_transcript'] %}
-Old label:
-{{ ctx.tags['conversation_transcript'] }}
-{% endif %}
-{{ ctx.output_format }}"#;
-        let out =
-            phase_executor_prompt_body("TestClient", template, PhaseHop::Entry, &legal, None, &ir);
+${if let t: string = conversation_transcript { `Old label:
+${t}` } else { "" }}
+${ctx.output_format()}"#;
+        let out = phase_executor_prompt_body(
+            "TestClient()",
+            template,
+            PhaseHop::Entry,
+            &legal,
+            None,
+            &ir,
+        );
         assert_eq!(
             out.matches("Session history:").count(),
             1,
@@ -405,10 +395,9 @@ Old label:
             "author transcript block must be stripped: {out}"
         );
         assert_eq!(
-            out.matches("{% if ctx.tags['conversation_transcript'] %}")
-                .count(),
+            out.matches("= conversation_transcript {").count(),
             1,
-            "exactly one generated transcript if-block: {out}"
+            "exactly one generated transcript if-let block: {out}"
         );
     }
 
@@ -428,20 +417,20 @@ Old label:
             ir_signature: &ir,
             phase_policy: ACTIVE_POLICY,
         };
-        let out = spec.emit_baml_prompt_body("TestClient", "Body.\n{{ ctx.output_format }}");
+        let out = spec.emit_baml_prompt_body("TestClient()", "Body.\n${ctx.output_format()}");
         assert!(out.contains("Body."), "template: {out}");
         assert!(out.contains("Phase policy:"), "phase policy: {out}");
         assert!(!out.contains("[ACT]") && !out.contains("[CONTINUE]"));
         assert!(
-            out.matches("{{ ctx.output_format }}").count() == 0,
+            out.matches("${ctx.output_format()}").count() == 0,
             "tool-session active must not render the expanded per-hop output_format: {out}"
         );
         assert!(
-            out.contains("Return exactly one JSON object of type `FooAbortStep | FooFinishStep | FooPageReadStep | FooSearchReadStep | FooSendStep`."),
+            out.contains(r"Return exactly one JSON object of type \`FooAbortStep | FooFinishStep | FooPageReadStep | FooSearchReadStep | FooSendStep\`."),
             "expected compact type-reference contract: {out}"
         );
         assert!(
-            out.contains("Use `op` as the discriminator: \"Abort\" | \"Finish\" | \"PageRead\" | \"SearchRead\" | \"Send\"."),
+            out.contains(r#"Use \`op\` as the discriminator: "Abort" | "Finish" | "PageRead" | "SearchRead" | "Send"."#),
             "expected compact op-selection hint: {out}"
         );
     }
@@ -456,22 +445,22 @@ Old label:
         ];
         let ir = test_ir_signature();
         let out = phase_executor_prompt_body_unified_primary(
-            "TestClient",
-            "Planner body.\n{{ ctx.output_format }}",
+            "TestClient()",
+            "Planner body.\n${ctx.output_format()}",
             &legal,
             &ir,
         );
         assert!(out.contains("Planner body."), "template: {out}");
         assert!(out.contains("Phase policy:"), "{out}");
         assert!(
-            out.matches("{{ ctx.output_format }}").count() == 0,
+            out.matches("${ctx.output_format()}").count() == 0,
             "expected compact contract instead of output_format: {out}"
         );
         let hist_pos = out.find("Session history:").expect("session history");
         let task_pos = out.find("Planner body.").expect("task body");
         let contract_pos = out
             .find(
-                "Return exactly one JSON object of type `ArchivePageReadStep | ArchiveSearchReadStep | CoordinatorStructuredAskUser | WorkflowPlan`.",
+                r"Return exactly one JSON object of type \`ArchivePageReadStep | ArchiveSearchReadStep | CoordinatorStructuredAskUser | WorkflowPlan\`.",
             )
             .expect("contract");
         assert!(

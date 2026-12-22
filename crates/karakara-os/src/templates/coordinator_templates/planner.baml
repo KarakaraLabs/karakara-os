@@ -48,10 +48,10 @@ class AgentCandidate {
 function PlanCoordinatorWorkflow(
   user_message: string,
   available_agents: AgentCandidate[],
-  conversation_context: string?
+  conversation_context: string?,
 ) -> WorkflowPlan {
-  client DefaultClient
-  prompt #"
+  client: DefaultClient()
+  prompt: `
     You are a coordinator planner that decomposes user requests into a workflow DAG.
     Return a WorkflowPlan with explicit dependencies and node kinds.
 
@@ -68,23 +68,21 @@ function PlanCoordinatorWorkflow(
     - Never target the coordinator itself.
     - Cap nodes at 30.
 
-    {{ ctx.output_format }}
+    ${ctx.output_format()}
 
     ---AVAILABLE AGENTS---
-    {{ available_agents }}
+    ${available_agents}
     ---END AVAILABLE AGENTS---
 
-    {% if conversation_context %}
-    ---CONVERSATION CONTEXT---
-    {{ conversation_context }}
-    ---END CONVERSATION CONTEXT---
-    {% endif %}
+    ${if let ctx_text: string = conversation_context { `---CONVERSATION CONTEXT---
+    ${ctx_text}
+    ---END CONVERSATION CONTEXT---` } else { "" }}
 
-    {{ _.role('user') }}
+    ${role("user")}
     ---BEGIN USER REQUEST---
-    {{ user_message }}
+    ${user_message}
     ---END USER REQUEST---
-  "#
+  `
 }
 
 // --- Routing (cheap, before planning) ---
@@ -120,8 +118,8 @@ function RouteCoordinatorRequest(
   available_agents: AgentCandidate[],
   conversation_context: string?,
 ) -> CoordinatorRoute {
-  client DefaultClient
-  prompt #"
+  client: DefaultClient()
+  prompt: `
     You are a coordinator router. Decide which specialist capabilities this turn needs. Do not plan
     steps and do not write the answer.
 
@@ -143,36 +141,32 @@ function RouteCoordinatorRequest(
     Conversation continuity (infer the scope, do not copy it mechanically):
     - Infer which task set the user is talking about from the conversation: the statuses of tasks a
       specialist just listed, or the status the user named this turn. Put every status you find in
-      `statuses`, verbatim, and describe the set in `scope_note`.
+      \`statuses\`, verbatim, and describe the set in \`scope_note\`.
     - Follow the subject of the conversation, not the previous filter: after "which tasks are in todo?"
       a follow-up "what should I start first?" is about the to-do tasks.
-    - Leave `statuses` empty and say so in `scope_note` when the user asks openly with no established set.
+    - Leave \`statuses\` empty and say so in \`scope_note\` when the user asks openly with no established set.
 
 
-    {{ ctx.output_format }}
+    ${ctx.output_format()}
 
     ---AVAILABLE AGENTS---
-    {{ available_agents }}
+    ${available_agents}
     ---END AVAILABLE AGENTS---
 
-    {% if conversation_context %}
-    ---CONVERSATION CONTEXT---
-    {{ conversation_context }}
-    ---END CONVERSATION CONTEXT---
-    {% endif %}
+    ${if let ctx_text: string = conversation_context { `---CONVERSATION CONTEXT---
+    ${ctx_text}
+    ---END CONVERSATION CONTEXT---` } else { "" }}
 
-    {{ _.role('user') }}
+    ${role("user")}
     ---BEGIN USER REQUEST---
-    {{ user_message }}
+    ${user_message}
     ---END USER REQUEST---
-  "#
+  `
 }
 
-client DefaultClient {
-  provider openai-generic
-  options {
-    model "openai/gpt-4o-mini"
-    base_url "https://openrouter.ai/api/v1"
-    api_key env.OPENROUTER_API_KEY
-  }
+function DefaultClient() -> ai.Client {
+  openai.OpenRouterClient.new(
+    model = "openai/gpt-4o-mini",
+    api_key = env.OPENROUTER_API_KEY,
+  )
 }

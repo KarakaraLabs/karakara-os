@@ -3,28 +3,27 @@
 /// tool-session op (Open / Send / SearchRead / PageRead / Finish) for `test/synthetic_session_eval`.
 function PlanSessionToolEvalStep(
   objective: string,
+  conversation_transcript: string?,
+  tool_schema_prelude: string?,
 ) -> StandardStructuredPlan {
-  client DefaultClient
-  prompt #"Archive refs: `@N` names a visible tool-result handle, not its content. Read archive content with SearchRead or PageRead before relying on it; `@N:L` / `@N:L1-L2` address lines inside an archive.
-History refs: `#N` numbers lines in Session history.
+  client: DefaultClient()
+  prompt: `Archive refs: \`@N\` names a visible tool-result handle, not its content. Read archive content with SearchRead or PageRead before relying on it; \`@N:L\` / \`@N:L1-L2\` address lines inside an archive.
+History refs: \`#N\` numbers lines in Session history.
 
-{% if ctx.tags['tool_schema_prelude'] %}
+${if let _prelude: string = tool_schema_prelude { `
 Tool and operation types:
-{{ ctx.tags['tool_schema_prelude'] }}
+${_prelude}
 
-{% endif %}
-{% if ctx.tags['conversation_transcript'] %}
+` } else { "" }}
+${if let _transcript: string = conversation_transcript { `
 Session history:
-{{ ctx.tags['conversation_transcript'] }}
-{% endif %}
+${_transcript}
+` } else { "" }}
 Current step instructions:
-
-Archive refs: `@N` names a visible tool-result handle, not evidence by itself. Read archive content with SearchRead or PageRead before citing `@N:L` or `@N:L1-L2`.
-Evidence refs: use `#N` for transcript evidence already visible in Session history, `@N:L` / `@N:L1-L2` for materialized archive lines, and prefix `!` for counter-evidence.
 
 Output ONLY one JSON object matching StandardStructuredPlan. No prose. No markdown.
 
-    User objective (seed): {{ objective }}
+    User objective (seed): ${objective}
 
     Fill the schema as follows:
     - intent_description: one sentence — the overall eval goal.
@@ -52,27 +51,19 @@ Output ONLY one JSON object matching StandardStructuredPlan. No prose. No markdo
     The allowed ops and current session state are implied by session history below.
     Read the history to determine what has already been done, then emit the single next step.
 
-{{ ctx.output_format }}
+${ctx.output_format()}
 
-Return exactly one `StandardStructuredPlan` JSON object.
+Return exactly one \`StandardStructuredPlan\` JSON object.
 Do not add text before or after the JSON object.
-"#
+`
 }
 
-client DefaultClient {
-  provider openai-generic
-  retry_policy ParseRetry
-  options {
-    model env.BAML_TEST_MODEL
-    base_url "https://openrouter.ai/api/v1"
-    api_key env.OPENROUTER_API_KEY
-  }
-}
-
-retry_policy ParseRetry {
-  max_retries 2
-  strategy {
-    type constant_delay
-    delay_ms 200
-  }
+function DefaultClient() -> ai.Client {
+  ai.clients.Retry.new(
+    inner = openai.OpenRouterClient.new(
+      model = env.BAML_TEST_MODEL.get() ?? "openai/gpt-4o-mini",
+      api_key = env.OPENROUTER_API_KEY,
+    ),
+    max_attempts = 3,
+  )
 }

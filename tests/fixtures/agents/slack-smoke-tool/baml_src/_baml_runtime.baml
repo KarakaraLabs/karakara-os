@@ -199,7 +199,6 @@ class SlackConversationSummary {
   is_archived bool
   is_member (bool | null)?
   num_members (int | null)?
-  @@dynamic
 }
 
 class SlackMessageSummary {
@@ -212,7 +211,6 @@ class SlackMessageSummary {
   subtype (string | null)?
   source_ref string
   permalink (string | null)?
-  @@dynamic
 }
 
 class SlackUserSummary {
@@ -223,7 +221,6 @@ class SlackUserSummary {
   is_bot bool
   is_deleted bool
   email (string | null)?
-  @@dynamic
 }
 
 type SlackSourceKind = "conversation" | "message" | "thread_reply" | "search_match" | "user"
@@ -235,7 +232,6 @@ class SlackSource {
   channel_id (string | null)?
   message_ts (string | null)?
   thread_ts (string | null)?
-  @@dynamic
 }
 
 class SlackOutput {
@@ -246,7 +242,6 @@ class SlackOutput {
   has_more bool
   sources SlackSource[]?
   message string
-  @@dynamic
 }
 
 /// Tool card for support/slack: metadata for polymorphic Open selection.

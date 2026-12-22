@@ -13,6 +13,7 @@
 
 pub mod a2a_shim_gen;
 pub mod baml_gen;
+pub mod baml_ir;
 pub mod baml_signature_gen;
 pub mod bootstrap;
 pub mod compiler;

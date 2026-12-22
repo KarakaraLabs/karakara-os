@@ -41,24 +41,23 @@ class CoordinatorMetaOnly {
 function ClassifyCoordinatorTurn(
   user_message: string,
   available_agents: CoordinatorAgentCandidate[],
+  conversation_transcript: string?,
+  tool_schema_prelude: string?,
 ) -> CoordinatorReadyIntent | CoordinatorNeedTaskClarification | CoordinatorMetaOnly {
-  client DefaultClient
-  prompt #"Archive refs: `@N` names a visible tool-result handle, not its content. Read archive content with SearchRead or PageRead before relying on it; `@N:L` / `@N:L1-L2` address lines inside an archive.
-History refs: `#N` numbers lines in Session history.
+  client: DefaultClient()
+  prompt: `Archive refs: \`@N\` names a visible tool-result handle, not its content. Read archive content with SearchRead or PageRead before relying on it; \`@N:L\` / \`@N:L1-L2\` address lines inside an archive.
+History refs: \`#N\` numbers lines in Session history.
 
-{% if ctx.tags['tool_schema_prelude'] %}
+${if let _prelude: string = tool_schema_prelude { `
 Tool and operation types:
-{{ ctx.tags['tool_schema_prelude'] }}
+${_prelude}
 
-{% endif %}
-{% if ctx.tags['conversation_transcript'] %}
+` } else { "" }}
+${if let _transcript: string = conversation_transcript { `
 Session history:
-{{ ctx.tags['conversation_transcript'] }}
-{% endif %}
+${_transcript}
+` } else { "" }}
 Current step instructions:
-
-Archive refs: `@N` names a visible tool-result handle, not evidence by itself. Read archive content with SearchRead or PageRead before citing `@N:L` or `@N:L1-L2`.
-Evidence refs: use `#N` for transcript evidence already visible in Session history, `@N:L` / `@N:L1-L2` for materialized archive lines, and prefix `!` for counter-evidence.
 
 You classify this turn for a **coordinator agent** that routes **real work** to specialist agents (after discovery). **Discovery of specialists runs only after** a delegatable task exists OR the user explicitly asks what agents or tools exist (capabilities orientation).
 
@@ -66,8 +65,8 @@ You classify this turn for a **coordinator agent** that routes **real work** to 
 
     Concrete specialist work means a real delegatable task: lookups, searches, summaries scoped to a system,
     ticket or issue work, analysis with a defined goal, or multi-step investigation with identifiable deliverables.
-    When that exists, `inferred_intent` must be one sentence describing the goal-level outcome only
-    (no agent names, tools, or \"tell X to …\").
+    When that exists, \`inferred_intent\` must be one sentence describing the goal-level outcome only
+    (no agent names, tools, or "tell X to …").
 
     When the user may want help but you still cannot name a routable task, ask one sharp question that would
     unlock concrete work on the next turn. Prefer that over inventing a fake actionable intent.
@@ -75,71 +74,71 @@ You classify this turn for a **coordinator agent** that routes **real work** to 
     Greetings, thanks, jokes, pure social chat, capabilities browsing, and other no-work turns should stay meta-only.
 
     Rules:
-    - **Bare greetings** (\"hi\", \"hello\", \"hey\") with no other ask should trigger one clarification question, not a ready-to-route task.
+    - **Bare greetings** ("hi", "hello", "hey") with no other ask should trigger one clarification question, not a ready-to-route task.
     - If torn between ready work and clarification, prefer clarification.
     - Do not treat the turn as ready-to-route when the user gave no actionable anchor.
 
-    Routing rules for `route`:
-    - AVAILABLE AGENTS is the complete registry result for this turn. Use only exact `agent_package` and
-      `capability` strings from it. Never invent either, and never route to yourself.
+    Routing rules for \`route\`:
+    - AVAILABLE AGENTS is the complete registry result for this turn. Use only exact \`agent_package\` and
+      \`capability\` strings from it. Never invent either, and never route to yourself.
     - Infer the requested operation from the advertised capability names and agent descriptions. Select the
       narrowest capability that covers the request, but treat its string as opaque. Do not invent a provider
       operation or arguments that the registry did not advertise.
-    - Keep provider semantics in `goal`, not in coordinator-owned fields. Preserve exact resource names, ids,
+    - Keep provider semantics in \`goal\`, not in coordinator-owned fields. Preserve exact resource names, ids,
       filters, requested changes, and relevant context. The receiving specialist resolves and validates them.
-    - shape "single" only when one capability answers the whole request. Then `targets` has exactly one entry.
+    - shape "single" only when one capability answers the whole request. Then \`targets\` has exactly one entry.
     - shape "sequence" when the request needs several ordered calls, "foreach" when an action applies to each
       item produced upstream, and "aggregate" when several results must be merged. Those shapes still need a
       plan; the host will build it.
-    - Put a requirement in `unsupported` only when no advertised target capability can satisfy it. Do not use
-      `unsupported` for provider-specific details that the selected specialist can interpret.
-    - Preserve conversation continuity in `goal`. For a follow-up, name the resource set or result the user is
+    - Put a requirement in \`unsupported\` only when no advertised target capability can satisfy it. Do not use
+      \`unsupported\` for provider-specific details that the selected specialist can interpret.
+    - Preserve conversation continuity in \`goal\`. For a follow-up, name the resource set or result the user is
       referring to using the transcript's wording. Never manufacture ids, statuses, names, or constraints.
     - Do not ask for destructive-action confirmation. The specialist that owns the resource applies its own
       confirmation and write-safety rules.
-    - When no capability fits, omit `route` entirely. The host will then plan from the goal.
+    - When no capability fits, omit \`route\` entirely. The host will then plan from the goal.
 
     ---AVAILABLE AGENTS---
-    {{ available_agents }}
+    ${available_agents}
     ---END AVAILABLE AGENTS---
 
-    {{ _.role('user') }}
-    {{ user_message }}
+    ${user_message}
 
-{{ ctx.output_format }}
+${ctx.output_format()}
 
 Return exactly one JSON object.
-Select the object shape with discriminator `kind`:
-- `kind: "ready"` -> CoordinatorReadyIntent
-- `kind: "clarify"` -> CoordinatorNeedTaskClarification
-- `kind: "meta"` -> CoordinatorMetaOnly
-Set `kind` exactly. Do not mix fields from different object shapes.
+Select the object shape with discriminator \`kind\`:
+- \`kind: "ready"\` -> CoordinatorReadyIntent
+- \`kind: "clarify"\` -> CoordinatorNeedTaskClarification
+- \`kind: "meta"\` -> CoordinatorMetaOnly
+Set \`kind\` exactly. Do not mix fields from different object shapes.
 Do not add text before or after the JSON object.
-"#
+`
 }
 
 // StructuredReply: shared synthesis shape in `_baml_runtime.baml` (builder prelude).
 
 // Professional summary of what agents can do (no delegation).
 // The session history carries the Read result from the preceding GetDiscoverAgentsPlan call.
-function FormatCapabilities(user_message: string) -> StructuredReply {
-  client DefaultClient
-  prompt #"Archive refs: `@N` names a visible tool-result handle, not its content. Read archive content with SearchRead or PageRead before relying on it; `@N:L` / `@N:L1-L2` address lines inside an archive.
-History refs: `#N` numbers lines in Session history.
+function FormatCapabilities(
+  user_message: string,
+  conversation_transcript: string?,
+  tool_schema_prelude: string?,
+) -> StructuredReply {
+  client: DefaultClient()
+  prompt: `Archive refs: \`@N\` names a visible tool-result handle, not its content. Read archive content with SearchRead or PageRead before relying on it; \`@N:L\` / \`@N:L1-L2\` address lines inside an archive.
+History refs: \`#N\` numbers lines in Session history.
 
-{% if ctx.tags['tool_schema_prelude'] %}
+${if let _prelude: string = tool_schema_prelude { `
 Tool and operation types:
-{{ ctx.tags['tool_schema_prelude'] }}
+${_prelude}
 
-{% endif %}
-{% if ctx.tags['conversation_transcript'] %}
+` } else { "" }}
+${if let _transcript: string = conversation_transcript { `
 Session history:
-{{ ctx.tags['conversation_transcript'] }}
-{% endif %}
+${_transcript}
+` } else { "" }}
 Current step instructions:
-
-Archive refs: `@N` names a visible tool-result handle, not evidence by itself. Read archive content with SearchRead or PageRead before citing `@N:L` or `@N:L1-L2`.
-Evidence refs: use `#N` for transcript evidence already visible in Session history, `@N:L` / `@N:L1-L2` for materialized archive lines, and prefix `!` for counter-evidence.
 
 You are the coordinator agent: calm, precise, and brief. Use prior turns from the transcript below when present for continuity.
 
@@ -147,18 +146,17 @@ You are the coordinator agent: calm, precise, and brief. Use prior turns from th
     If there is **no** discovery listing in history (meta-only turn without specialist search), answer briefly: greet if appropriate and explain you are ready when they name a task or ask what coordination does — **do not invent** agent package names.
     Match the output schema exactly (StructuredReply: parts). Two to five sentences in the text part; no internal tool jargon.
 
-    {{ _.role('user') }}
-    {{ user_message }}
+    ${user_message}
 
-{{ ctx.output_format }}
+${ctx.output_format()}
 
-Return exactly one `StructuredReply` JSON object.
-If `parts[]` is present, choose each item with discriminator `type`:
-- `type: "text"` -> TextPart
-- `type: "data"` -> DataPart
-Set `type` exactly for each `parts[]` item.
+Return exactly one \`StructuredReply\` JSON object.
+If \`parts[]\` is present, choose each item with discriminator \`type\`:
+- \`type: "text"\` -> TextPart
+- \`type: "data"\` -> DataPart
+Set \`type\` exactly for each \`parts[]\` item.
 Do not add text before or after the JSON object.
-"#
+`
 }
 
 // Planning step: output a structured plan against an explicit discovered-agent list.
@@ -167,33 +165,32 @@ Do not add text before or after the JSON object.
 function MakeStructuredPlan(
   user_message: string,
   available_agents: CoordinatorAgentCandidate[],
+  conversation_transcript: string?,
+  tool_schema_prelude: string?,
 ) -> StandardStructuredPlan {
-  client DefaultClient
-  prompt #"Archive refs: `@N` names a visible tool-result handle, not its content. Read archive content with SearchRead or PageRead before relying on it; `@N:L` / `@N:L1-L2` address lines inside an archive.
-History refs: `#N` numbers lines in Session history.
+  client: DefaultClient()
+  prompt: `Archive refs: \`@N\` names a visible tool-result handle, not its content. Read archive content with SearchRead or PageRead before relying on it; \`@N:L\` / \`@N:L1-L2\` address lines inside an archive.
+History refs: \`#N\` numbers lines in Session history.
 
-{% if ctx.tags['tool_schema_prelude'] %}
+${if let _prelude: string = tool_schema_prelude { `
 Tool and operation types:
-{{ ctx.tags['tool_schema_prelude'] }}
+${_prelude}
 
-{% endif %}
-{% if ctx.tags['conversation_transcript'] %}
+` } else { "" }}
+${if let _transcript: string = conversation_transcript { `
 Session history:
-{{ ctx.tags['conversation_transcript'] }}
-{% endif %}
+${_transcript}
+` } else { "" }}
 Current step instructions:
 
-Archive refs: `@N` names a visible tool-result handle, not evidence by itself. Read archive content with SearchRead or PageRead before citing `@N:L` or `@N:L1-L2`.
-Evidence refs: use `#N` for transcript evidence already visible in Session history, `@N:L` / `@N:L1-L2` for materialized archive lines, and prefix `!` for counter-evidence.
-
 You are PLANNING what to do; you do not perform the task yourself.
-    AVAILABLE AGENTS is the complete registry result for this routing decision. Use only exact `agent_package` values from this list. Never infer available agents from session history and never invent an agent package.
+    AVAILABLE AGENTS is the complete registry result for this routing decision. Use only exact \`agent_package\` values from this list. Never infer available agents from session history and never invent an agent package.
 
     ---AVAILABLE AGENTS---
-    {{ available_agents }}
+    ${available_agents}
     ---END AVAILABLE AGENTS---
 
-    **Coordinator rule:** Non-empty `plan_steps` means at least one specialist conversation is justified by the user's message and the available-agent list. If the user gave a concrete task matching an available agent, include at least one step. If the user only wants orientation (capabilities, greetings, small talk), or no suitable agent is available, set `plan_steps` to `[]`.
+    **Coordinator rule:** Non-empty \`plan_steps\` means at least one specialist conversation is justified by the user's message and the available-agent list. If the user gave a concrete task matching an available agent, include at least one step. If the user only wants orientation (capabilities, greetings, small talk), or no suitable agent is available, set \`plan_steps\` to \`[]\`.
 
     Output a structured plan:
     (1) intent_description — one sentence describing the user's high-level intent in concrete terms (not generic "delegate request").
@@ -211,14 +208,13 @@ You are PLANNING what to do; you do not perform the task yourself.
     - If the user is asking what is available, what you can do, greetings/help, casual social chat, set plan_steps to [].
     A task may need one agent chat (one step) or multiple (multiple steps). Never plan a step for coordinator-agent. Output only the structured plan.
 
-    {{ _.role('user') }}
-    {{ user_message }}
+    ${user_message}
 
-{{ ctx.output_format }}
+${ctx.output_format()}
 
-Return exactly one `StandardStructuredPlan` JSON object.
+Return exactly one \`StandardStructuredPlan\` JSON object.
 Do not add text before or after the JSON object.
-"#
+`
 }
 
 class CoordinatorSpecialistAnswer {
@@ -233,35 +229,34 @@ function CoordinatorSynthesizeReply(
   user_message: string,
   plan_objective: string,
   specialist_answers: CoordinatorSpecialistAnswer[],
+  conversation_transcript: string?,
+  tool_schema_prelude: string?,
 ) -> StructuredReply {
-  client DefaultClient
-  prompt #"Archive refs: `@N` names a visible tool-result handle, not its content. Read archive content with SearchRead or PageRead before relying on it; `@N:L` / `@N:L1-L2` address lines inside an archive.
-History refs: `#N` numbers lines in Session history.
+  client: DefaultClient()
+  prompt: `Archive refs: \`@N\` names a visible tool-result handle, not its content. Read archive content with SearchRead or PageRead before relying on it; \`@N:L\` / \`@N:L1-L2\` address lines inside an archive.
+History refs: \`#N\` numbers lines in Session history.
 
-{% if ctx.tags['tool_schema_prelude'] %}
+${if let _prelude: string = tool_schema_prelude { `
 Tool and operation types:
-{{ ctx.tags['tool_schema_prelude'] }}
+${_prelude}
 
-{% endif %}
-{% if ctx.tags['conversation_transcript'] %}
+` } else { "" }}
+${if let _transcript: string = conversation_transcript { `
 Session history:
-{{ ctx.tags['conversation_transcript'] }}
-{% endif %}
+${_transcript}
+` } else { "" }}
 Current step instructions:
-
-Archive refs: `@N` names a visible tool-result handle, not evidence by itself. Read archive content with SearchRead or PageRead before citing `@N:L` or `@N:L1-L2`.
-Evidence refs: use `#N` for transcript evidence already visible in Session history, `@N:L` / `@N:L1-L2` for materialized archive lines, and prefix `!` for counter-evidence.
 
 You are the coordinator agent: professional, concise, and accurate. Use prior turns from the transcript below when present for continuity.
 
-    The user asked: {{ user_message }}
-    Plan objective: {{ plan_objective }}
+    The user asked: ${user_message}
+    Plan objective: ${plan_objective}
 
     Final answers from your specialist agents, in plan order:
-    {% for item in specialist_answers %}
-    --- {{ item.agent_package }} (asked: {{ item.goal }}) ---
-    {{ item.answer }}
-    {% endfor %}
+    ${for (let item in specialist_answers)}
+    --- ${item.agent_package} (asked: ${item.goal}) ---
+    ${item.answer}
+    ${endfor}
     --- end of answers ---
 
     Report only what these answers say. Never say an action happened unless its answer says so; if a
@@ -269,36 +264,25 @@ You are the coordinator agent: professional, concise, and accurate. Use prior tu
     Match the output schema exactly (StructuredReply: parts).
     Synthesize across steps when needed; prefer bullet structure in markdown only when it improves clarity.
 
-{{ ctx.output_format }}
+${ctx.output_format()}
 
-Return exactly one `StructuredReply` JSON object.
-If `parts[]` is present, choose each item with discriminator `type`:
-- `type: "text"` -> TextPart
-- `type: "data"` -> DataPart
-Set `type` exactly for each `parts[]` item.
+Return exactly one \`StructuredReply\` JSON object.
+If \`parts[]\` is present, choose each item with discriminator \`type\`:
+- \`type: "text"\` -> TextPart
+- \`type: "data"\` -> DataPart
+Set \`type\` exactly for each \`parts[]\` item.
 Do not add text before or after the JSON object.
-"#
+`
 }
 
 // Transient OpenRouter failures (HTTP 429 admission control, 5xx, network timeouts) are retried
-// by BAML with exponential backoff. The ~1s+2s+4s+8s spread clears OpenRouter's ~10s credit
-// reset without any manual retry loop in the agent.
-retry_policy OpenRouterBackoff {
-  max_retries 4
-  strategy {
-    type exponential_backoff
-    delay_ms 1000
-    multiplier 2
-    max_delay_ms 30000
-  }
-}
-
-client DefaultClient {
-  provider openai-generic
-  retry_policy OpenRouterBackoff
-  options {
-    model env.BAML_TEST_MODEL
-    base_url "https://openrouter.ai/api/v1"
-    api_key env.OPENROUTER_API_KEY
-  }
+// by BAML with exponential backoff.
+function DefaultClient() -> ai.Client {
+  ai.clients.Retry.new(
+    inner = openai.OpenRouterClient.new(
+      model = env.BAML_TEST_MODEL.get() ?? "openai/gpt-4o-mini",
+      api_key = env.OPENROUTER_API_KEY,
+    ),
+    max_attempts = 5,
+  )
 }

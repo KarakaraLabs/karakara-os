@@ -1,5 +1,6 @@
 ---
 source: crates/baml-rt-builder/tests/codegen_test.rs
+assertion_line: 122
 expression: baml_output
 ---
 // Auto-generated tool interfaces
@@ -139,19 +140,16 @@ class Expression {
   left int @description("Left-hand integer operand.")
   operation MathOperation @description("Arithmetic operation to apply.")
   right int @description("Right-hand integer operand. Must not be 0 when operation is Divide.")
-  @@dynamic
 }
 
 class CalculatorInput {
   expression Expression @description("The binary expression to evaluate.")
-  @@dynamic
 }
 
 class CalculatorOutput {
   expression string
   result float
   formatted string
-  @@dynamic
 }
 
 /// Tool card for support/calculate: metadata for polymorphic Open selection.

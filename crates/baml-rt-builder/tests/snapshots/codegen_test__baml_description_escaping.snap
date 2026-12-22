@@ -1,6 +1,6 @@
 ---
 source: crates/baml-rt-builder/tests/codegen_test.rs
-assertion_line: 496
+assertion_line: 499
 expression: baml_output
 ---
 class EscapeTest {
@@ -8,5 +8,4 @@ class EscapeTest {
   quoted string @description("Field with \"quoted\" value")
   backslash string @description("Path like C:\\Users\\test")
   mixed string @description("She said \"hello\\world\"")
-  @@dynamic
 }

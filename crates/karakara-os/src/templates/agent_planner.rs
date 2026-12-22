@@ -78,7 +78,7 @@ pub fn generate_baml_prompt(prompt_name: &str, tool_ids: &[String]) -> String {
 
     if tool_ids.is_empty() {
         return format!(
-            r##"class NeedClarification {{
+            r#"class NeedClarification {{
   question string
 }}
 
@@ -91,43 +91,41 @@ class {pascal_name}Intent {{
 }}
 
 function Infer{pascal_name}Intent(user_message: string) -> NeedClarification | NotRelevant | {pascal_name}Intent {{
-  client DefaultClient
-  prompt #"
+  client: DefaultClient()
+  prompt: `
     You classify user intent for a {pascal_name} assistant.
 
     - Return {pascal_name}Intent when request is relevant.
     - Return NeedClarification only if no actionable topic is present.
     - Return NotRelevant when request is outside this assistant's domain.
 
-    {{{{ ctx.output_format }}}}
+    ${{ctx.output_format()}}
 
-    {{{{ _.role('user') }}}}
-    {{{{ user_message }}}}
-  "#
+    ${{role("user")}}
+    ${{user_message}}
+  `
 }}
 
 function Present{pascal_name}ToUser(user_message: string, goal: string) -> StructuredReply {{
-  client DefaultClient
-  prompt #"
+  client: DefaultClient()
+  prompt: `
     Produce the final response for the user.
     Return StructuredReply JSON exactly.
 
-    User request: {{{{ user_message }}}}
-    Goal: {{{{ goal }}}}
+    User request: ${{user_message}}
+    Goal: ${{goal}}
 
-    {{{{ ctx.output_format }}}}
-  "#
+    ${{ctx.output_format()}}
+  `
 }}
 
-client DefaultClient {{
-  provider openai-generic
-  options {{
-    model "openai/gpt-4o-mini"
-    base_url "https://openrouter.ai/api/v1"
-    api_key env.OPENROUTER_API_KEY
-  }}
+function DefaultClient() -> ai.Client {{
+  openai.OpenRouterClient.new(
+    model = "openai/gpt-4o-mini",
+    api_key = env.OPENROUTER_API_KEY,
+  )
 }}
-"##,
+"#,
             pascal_name = pascal_name
         );
     }
@@ -139,7 +137,7 @@ client DefaultClient {{
         .join(" | ");
 
     format!(
-        r##"/// Phase 1 — Intent inference.
+        r#"/// Phase 1 — Intent inference.
 class NeedClarification {{
   question string @description("A clarifying question when the request is too vague to act on.")
 }}
@@ -153,9 +151,12 @@ class {pascal_name}Intent {{
   operation_kind "read" | "write" | "delete" @description("Broad operation class for planning.")
 }}
 
-function Infer{pascal_name}Intent(user_message: string) -> NeedClarification | NotRelevant | {pascal_name}Intent {{
-  client DefaultClient
-  prompt #"
+function Infer{pascal_name}Intent(
+  user_message: string,
+  conversation_transcript: string?,
+) -> NeedClarification | NotRelevant | {pascal_name}Intent {{
+  client: DefaultClient()
+  prompt: `
     You classify user intent for a {pascal_name} assistant.
 
     Decision rules:
@@ -163,15 +164,13 @@ function Infer{pascal_name}Intent(user_message: string) -> NeedClarification | N
     - Return NeedClarification only if essential detail is missing.
     - Return NotRelevant when unrelated.
 
-    {{{{ ctx.output_format }}}}
+    ${{ctx.output_format()}}
 
-    {{% if ctx.tags.conversation_transcript %}}
-    {{{{ ctx.tags.conversation_transcript }}}}
-    {{% endif %}}
+    ${{if let t: string = conversation_transcript {{ `${{t}}` }} else {{ "" }}}}
 
-    {{{{ _.role('user') }}}}
-    {{{{ user_message }}}}
-  "#
+    ${{role("user")}}
+    ${{user_message}}
+  `
 }}
 
 /// Phase 2 — Planning.
@@ -187,20 +186,20 @@ class {pascal_name}PlanStep {{
 }}
 
 function Plan{pascal_name}Work(intent: string, operation_kind: string) -> {pascal_name}Plan {{
-  client DefaultClient
-  prompt #"
+  client: DefaultClient()
+  prompt: `
     You are planning work for a {pascal_name} assistant.
 
-    Intent: {{{{ intent }}}}
-    Operation kind: {{{{ operation_kind }}}}
+    Intent: ${{intent}}
+    Operation kind: ${{operation_kind}}
 
     Rules:
     - Return 2-4 concise steps.
     - Always end with a synthesize step.
     - Keep step IDs unique, lowercase, kebab-case.
 
-    {{{{ ctx.output_format }}}}
-  "#
+    ${{ctx.output_format()}}
+  `
 }}
 
 /// Phase 3 — Tool execution step.
@@ -208,18 +207,17 @@ function Choose{pascal_name}Action(
   goal: string,
   step_description: string,
   operation_kind: string,
+  conversation_transcript: string?,
 ) -> {session_union} {{
-  client DefaultClient
-  prompt #"
+  client: DefaultClient()
+  prompt: `
     Execute ONE plan step using tools.
 
-    Goal: {{{{ goal }}}}
-    Step: {{{{ step_description }}}}
-    Operation kind: {{{{ operation_kind }}}}
+    Goal: ${{goal}}
+    Step: ${{step_description}}
+    Operation kind: ${{operation_kind}}
 
-    {{% if ctx.tags.conversation_transcript %}}
-    {{{{ ctx.tags.conversation_transcript }}}}
-    {{% endif %}}
+    ${{if let t: string = conversation_transcript {{ `${{t}}` }} else {{ "" }}}}
 
     Return exactly one valid tool-session step object for the current phase.
 
@@ -227,40 +225,37 @@ function Choose{pascal_name}Action(
     - SearchRead: grep-filtered search (pattern required in step input).
     - PageRead: contiguous paging over rendered archive lines (no grep).
 
-    {{{{ ctx.output_format }}}}
-  "#
+    ${{ctx.output_format()}}
+  `
 }}
 
 /// Phase 4 — User-facing synthesis.
 function Present{pascal_name}ToUser(
   user_message: string,
   goal: string,
+  conversation_transcript: string?,
 ) -> StructuredReply {{
-  client DefaultClient
-  prompt #"
+  client: DefaultClient()
+  prompt: `
     You have completed tool execution. Produce the final user-visible answer.
     Return StructuredReply JSON exactly.
 
-    User request: {{{{ user_message }}}}
-    Goal: {{{{ goal }}}}
+    User request: ${{user_message}}
+    Goal: ${{goal}}
 
-    {{% if ctx.tags.conversation_transcript %}}
-    {{{{ ctx.tags.conversation_transcript }}}}
-    {{% endif %}}
+    ${{if let t: string = conversation_transcript {{ `${{t}}` }} else {{ "" }}}}
 
-    {{{{ ctx.output_format }}}}
-  "#
+    ${{ctx.output_format()}}
+  `
 }}
 
-client DefaultClient {{
-  provider openai-generic
-  options {{
-    model "openai/gpt-4o-mini"
-    base_url "https://openrouter.ai/api/v1"
-    api_key env.OPENROUTER_API_KEY
-  }}
+function DefaultClient() -> ai.Client {{
+  openai.OpenRouterClient.new(
+    model = "openai/gpt-4o-mini",
+    api_key = env.OPENROUTER_API_KEY,
+  )
 }}
-"##,
+"#,
         pascal_name = pascal_name,
         session_union = session_union
     )

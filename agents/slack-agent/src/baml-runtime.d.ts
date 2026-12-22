@@ -307,11 +307,13 @@ input: ArchiveSearchReadInput;
 
 export interface SupportSlackSendStep { op: "Send";
 tool_name: "support/slack";
-input: GetThreadRepliesInput | GetConversationHistoryInput | SearchMessagesInput | ResolveUsersInput | ListConversationsInput;
+input: SlackInput;
  }
 
-export interface SupportSlackSessionPlan { step: SupportSlackOpenStep | SupportSlackSendStep | SupportSlackSearchReadStep | SupportSlackPageReadStep | SupportSlackFinishStep | SupportSlackAbortStep;
+export interface SupportSlackSessionPlan { step: SupportSlackSessionStep;
  }
+
+export type SupportSlackSessionStep = SupportSlackOpenStep | SupportSlackSendStep | SupportSlackSearchReadStep | SupportSlackPageReadStep | SupportSlackFinishStep | SupportSlackAbortStep;
 
 export interface ToolDiscoveryRecordDto {
   name: string;

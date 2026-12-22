@@ -7,11 +7,13 @@
 //! One authoritative test covers the OpenInput matrix, typed external/MCP DTO retention, opaque
 //! schema lowering, and the runtime-accurate session handle.
 
-use std::collections::HashMap;
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
 use baml_rt_builder::builder::{
-    baml_signature_gen::extract_baml_signatures, tool_schema_graph::ToolSchemaGraph,
-    ts_gen::render_ts_declarations,
+    baml_ir::BamlIr, tool_schema_graph::ToolSchemaGraph, ts_gen::render_ts_declarations,
 };
 use baml_rt_tools::{
     OpaqueJson, ToolBackend, ToolOrigin,
@@ -19,7 +21,6 @@ use baml_rt_tools::{
     tools::{ToolFunctionMetadata, ToolName},
 };
 use baml_tools_system::metadata::system_callback_metadata;
-use internal_baml_core::feature_flags::FeatureFlags;
 use serde_json::{Value, json};
 
 #[test]
@@ -292,14 +293,7 @@ fn tool(
     tool
 }
 
-fn compile_ir(baml: &str) -> internal_baml_core::ir::ir_hasher::IRSignature {
-    let files = HashMap::from([("declarations.baml".to_string(), baml.to_string())]);
-    let runtime = baml_runtime::BamlRuntime::from_file_content(
-        "test",
-        &files,
-        HashMap::<String, String>::new(),
-        FeatureFlags::default(),
-    )
-    .expect("compile BAML declarations");
-    extract_baml_signatures(&runtime).expect("extract IR signatures")
+fn compile_ir(baml: &str) -> BamlIr {
+    let files = BTreeMap::from([(PathBuf::from("declarations.baml"), baml.to_string())]);
+    BamlIr::from_files(Path::new("test"), &files).expect("compile BAML declarations")
 }

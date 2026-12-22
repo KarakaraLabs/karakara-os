@@ -1,32 +1,28 @@
 // SPDX-FileCopyrightText: 2026 Semiotic AI, Inc.
+// SPDX-FileCopyrightText: 2026 Karakara Labs
 //
 // SPDX-License-Identifier: Apache-2.0
 
-//! Harvest BAML function signatures from runtime IR for TypeScript declaration generation.
+//! Harvest BAML function signatures from BAML v1 IR for TypeScript declaration generation.
 //!
-//! Uses the loaded BAML runtime's IntermediateRepr (via IRSignature) as the sole type
-//! authority; no BAML source text parsing.
+//! Uses [`BamlIr`] (extracted from the BAML v1 compiler database) as the sole type authority;
+//! no BAML source text parsing.
 
-use std::ops::Deref;
+use std::path::Path;
 
 use baml_rt_core::{BamlFunctionId, VariantPhase};
 use baml_rt_tools::{
     FunctionPlanBinding, FunctionRole, SessionPlanFunctionsMap, SessionPlanTypeName,
 };
-use baml_types::ir_type::{TypeGeneric, UnionTypeViewGeneric};
-use internal_baml_core::ir::ir_hasher::IRSignature;
 
-use crate::builder::error::{BamlBuilderError, Result};
+use crate::builder::{
+    baml_ir::{BamlIr, BamlType, BamlUnionView},
+    error::Result,
+};
 
-/// Extract full function signatures (name, inputs, output) from a loaded BAML runtime.
-///
-/// The runtime must already be loaded from the agent's baml_src (e.g. via
-/// `BamlRuntime::from_directory`). Returns an `IRSignature` whose `functions` map
-/// contains per-function input/output types for TS codegen.
-pub fn extract_baml_signatures(runtime: &baml_runtime::BamlRuntime) -> Result<IRSignature> {
-    let ir = runtime.ir.deref();
-    IRSignature::new_from_ir(ir)
-        .map_err(|source| BamlBuilderError::IrSignatureExtraction { source })
+/// Compile a `baml_src/` directory on BAML v1 and extract its full program IR.
+pub fn extract_baml_signatures_from_dir(baml_src: &Path) -> Result<BamlIr> {
+    BamlIr::from_directory(baml_src)
 }
 
 /// Collect ALL session plan type names from a (possibly union) return type.
@@ -34,31 +30,23 @@ pub fn extract_baml_signatures(runtime: &baml_runtime::BamlRuntime) -> Result<IR
 /// Returns every class/alias name ending with `"SessionPlan"` found at any depth.
 /// For single-tool functions the result has length 1; for polymorphic functions (union
 /// returns with multiple session plan types) the result has length >1.
-///
-/// Public alias so `baml_gen` can reuse this from the compiled IR.
-pub fn session_plan_type_names_from_ir<T>(ty: &TypeGeneric<T>) -> Vec<SessionPlanTypeName>
-where
-    T: Clone + std::fmt::Debug,
-{
-    session_plan_type_names_from_generic(ty)
-}
-
-fn session_plan_type_names_from_generic<T>(ty: &TypeGeneric<T>) -> Vec<SessionPlanTypeName> {
+pub fn session_plan_type_names_from_ir(ty: &BamlType) -> Vec<SessionPlanTypeName> {
     match ty {
-        TypeGeneric::Class { name, .. } | TypeGeneric::RecursiveTypeAlias { name, .. } => {
+        BamlType::Class(name) | BamlType::TypeAlias(name) => {
             if name.ends_with("SessionPlan") {
                 vec![SessionPlanTypeName::new(name.clone()).unwrap()]
             } else {
                 vec![]
             }
         }
-        TypeGeneric::Union(union_gen, _) => match union_gen.view() {
-            UnionTypeViewGeneric::Optional(inner) => session_plan_type_names_from_generic(inner),
-            UnionTypeViewGeneric::OneOf(variants)
-            | UnionTypeViewGeneric::OneOfOptional(variants) => variants
-                .iter()
-                .flat_map(|v| session_plan_type_names_from_generic(v))
-                .collect(),
+        BamlType::Optional(_) | BamlType::Union(_) => match ty.union_view() {
+            Some(BamlUnionView::Optional(inner)) => session_plan_type_names_from_ir(inner),
+            Some(BamlUnionView::OneOf(variants) | BamlUnionView::OneOfOptional(variants)) => {
+                variants
+                    .into_iter()
+                    .flat_map(session_plan_type_names_from_ir)
+                    .collect()
+            }
             _ => vec![],
         },
         _ => vec![],
@@ -69,10 +57,10 @@ fn session_plan_type_names_from_generic<T>(ty: &TypeGeneric<T>) -> Vec<SessionPl
 ///
 /// Every function whose return type is (or wraps) one or more classes ending with
 /// `"SessionPlan"` gets an entry. Length 1 = single-tool. Length >1 = polymorphic Open.
-pub fn session_plan_functions_map(ir: &IRSignature) -> SessionPlanFunctionsMap {
+pub fn session_plan_functions_map(ir: &BamlIr) -> SessionPlanFunctionsMap {
     let mut map = SessionPlanFunctionsMap::new();
     for (name, func_sig) in &ir.functions {
-        let plan_types = session_plan_type_names_from_generic(&func_sig.output);
+        let plan_types = session_plan_type_names_from_ir(&func_sig.output);
         if !plan_types.is_empty() {
             map.insert(name.clone(), plan_types);
         }
@@ -87,11 +75,11 @@ pub type SessionPlanManifest = std::collections::HashMap<String, FunctionPlanBin
 ///
 /// Root functions are user-authored (present in the raw IR). Generated phase functions
 /// (`__entry`, `__active__`, `__consume__`, and legacy `__select` / `__act__` / `__continue__`) are annotated by suffix pattern.
-pub fn session_plan_manifest(ir: &IRSignature) -> SessionPlanManifest {
+pub fn session_plan_manifest(ir: &BamlIr) -> SessionPlanManifest {
     let mut manifest = SessionPlanManifest::new();
 
     for (name, func_sig) in &ir.functions {
-        let plan_types = session_plan_type_names_from_generic(&func_sig.output);
+        let plan_types = session_plan_type_names_from_ir(&func_sig.output);
         if plan_types.is_empty() {
             continue;
         }
@@ -104,10 +92,6 @@ pub fn session_plan_manifest(ir: &IRSignature) -> SessionPlanManifest {
 }
 
 /// Infer the `FunctionRole` from naming convention.
-///
-/// Uses the same suffix patterns as `SessionTypeNames` / `BamlFunctionId::parse` in `baml-rt-core`.
-/// The session IR generator emits `__consume__` functions after completed Sends; hand-authored
-/// variants use the same role annotation.
 fn infer_function_role(name: &str) -> FunctionRole {
     match BamlFunctionId::parse(name).phase() {
         Some(VariantPhase::Consume { .. }) => FunctionRole::Consume,

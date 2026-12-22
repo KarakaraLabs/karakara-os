@@ -1,25 +1,22 @@
 // SPDX-FileCopyrightText: 2026 Semiotic AI, Inc.
+// SPDX-FileCopyrightText: 2026 Karakara Labs
 //
 // SPDX-License-Identifier: Apache-2.0
 
 //! Stable agent-wide tool / operation vocabulary rendered directly from compiled IR.
 //!
-//! The rendered text is written to [`CATALOG_SIDECAR_FILE`] inside `baml_src` and loaded by the
-//! runtime into `ctx.tags['tool_schema_prelude']`. Unlike the old synthetic-union renderer, this
-//! surface contains only stable per-agent tool and operation definitions, never phase-specific
+//! The rendered text is written to [`CATALOG_SIDECAR_FILE`] inside `baml_src` and passed by the
+//! runtime as the `tool_schema_prelude` prompt parameter. Unlike the old synthetic-union renderer,
+//! this surface contains only stable per-agent tool and operation definitions, never phase-specific
 //! return unions.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 
 use baml_rt_tools::tools::{ToolCapability, ToolFunctionMetadata};
-use baml_types::{
-    EvaluationContext, LiteralValue,
-    ir_type::{TypeNonStreaming, UnionTypeViewGeneric},
-};
-use internal_baml_core::ir::{ir_hasher::IRSignature, repr::IntermediateRepr};
 
 use crate::builder::{
     baml_gen::escape::escape_baml_description,
+    baml_ir::{BamlIr, BamlLiteral, BamlType, BamlUnionView},
     tool_schema_graph::{OpenInputContract, ToolSchemaGraph, baml::render_schema_type_ref},
 };
 
@@ -30,7 +27,7 @@ pub const CATALOG_FUNCTION_NAME: &str = "AgentToolSchemaCatalog__bamlrt";
 /// `baml_src/` so it ships with the agent package and is cluster-deterministic.
 pub const CATALOG_SIDECAR_FILE: &str = "_baml_tool_schema_catalog.txt";
 
-/// IR-derived stable vocabulary loaded into `ctx.tags['tool_schema_prelude']`.
+/// IR-derived stable vocabulary passed as the `tool_schema_prelude` parameter.
 #[derive(Debug, Default, Clone)]
 pub struct CatalogPlan {
     /// Named IR types included in the rendered sidecar, sorted and deduplicated.
@@ -52,8 +49,7 @@ impl CatalogPlan {
 
 /// Compute the stable catalog from compiled IR plus manifest tool metadata.
 pub fn collect_catalog_types(
-    ir_sig: &IRSignature,
-    ir: &IntermediateRepr,
+    ir: &BamlIr,
     tool_metadata: &[ToolFunctionMetadata],
     graph: &ToolSchemaGraph,
     _unified_roots: &baml_rt_tools::UnifiedStepExecutorFunctionsMap,
@@ -75,32 +71,31 @@ pub fn collect_catalog_types(
         "DataPart",
         "ReplyMediaType",
     ] {
-        collect_named_type(shared, ir_sig, &mut type_names);
+        collect_named_type(shared, ir, &mut type_names);
     }
 
     let mut sorted_tools: Vec<&ToolFunctionMetadata> = tool_metadata.iter().collect();
     sorted_tools.sort_by_key(|tool| tool.name.to_string());
     for tool in &sorted_tools {
         for step in catalog_operation_type_names(tool) {
-            collect_named_type(&step, ir_sig, &mut type_names);
+            collect_named_type(&step, ir, &mut type_names);
         }
         let Some(contract) = graph.tools.get(&tool.name.to_string()) else {
             continue;
         };
         if let OpenInputContract::Present { ty, .. } = &contract.open_input {
-            collect_named_type(&render_schema_type_ref(graph, ty), ir_sig, &mut type_names);
+            collect_named_type(&render_schema_type_ref(graph, ty), ir, &mut type_names);
         }
         collect_named_type(
             &render_schema_type_ref(graph, &contract.input),
-            ir_sig,
+            ir,
             &mut type_names,
         );
     }
 
     let type_names: Vec<String> = type_names.into_iter().collect();
     let descriptions = collect_catalog_descriptions(ir);
-    let rendered_text =
-        render_catalog_text(ir_sig, &sorted_tools, graph, &type_names, &descriptions);
+    let rendered_text = render_catalog_text(ir, &sorted_tools, graph, &type_names, &descriptions);
     CatalogPlan {
         type_names,
         rendered_text,
@@ -108,7 +103,7 @@ pub fn collect_catalog_types(
 }
 
 fn render_catalog_text(
-    ir_sig: &IRSignature,
+    ir: &BamlIr,
     tool_metadata: &[&ToolFunctionMetadata],
     graph: &ToolSchemaGraph,
     type_names: &[String],
@@ -161,7 +156,7 @@ fn render_catalog_text(
 
     out.push_str("Type definitions:\n\n");
     for name in type_names {
-        if let Some(definition) = render_named_type(name, ir_sig, descriptions) {
+        if let Some(definition) = render_named_type(name, ir, descriptions) {
             out.push_str(&definition);
             out.push_str("\n\n");
         }
@@ -195,18 +190,15 @@ fn single_line_description(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn collect_catalog_descriptions(ir: &IntermediateRepr) -> CatalogDescriptions {
-    let empty_env: HashMap<String, String> = HashMap::new();
-    let eval_ctx = EvaluationContext::new(&empty_env, true);
+fn collect_catalog_descriptions(ir: &BamlIr) -> CatalogDescriptions {
     let mut descriptions = CatalogDescriptions::default();
 
-    for class_walker in ir.walk_classes() {
-        let class_name = class_walker.name().to_string();
-        for field_walker in class_walker.walk_fields() {
-            let Ok(Some(description)) = field_walker.description(&eval_ctx) else {
+    for (class_name, class_def) in &ir.classes {
+        for field in &class_def.fields {
+            let Some(description) = field.description.as_deref() else {
                 continue;
             };
-            let description = single_line_description(&description);
+            let description = single_line_description(description);
             if description.is_empty() {
                 continue;
             }
@@ -214,85 +206,73 @@ fn collect_catalog_descriptions(ir: &IntermediateRepr) -> CatalogDescriptions {
                 .field_descriptions
                 .entry(class_name.clone())
                 .or_default()
-                .insert(field_walker.elem().name.clone(), description);
+                .insert(field.name.clone(), description);
         }
     }
 
     descriptions
 }
 
-fn collect_named_type(name: &str, ir_sig: &IRSignature, names: &mut BTreeSet<String>) {
+fn collect_named_type(name: &str, ir: &BamlIr, names: &mut BTreeSet<String>) {
     if !names.insert(name.to_string()) {
         return;
     }
-    if let Some((_, class_details)) = ir_sig.classes.get(name) {
-        for (_, field_ty) in class_details.fields.iter() {
-            collect_type_dependencies(field_ty.as_ref(), ir_sig, names);
+    if let Some(class_def) = ir.classes.get(name) {
+        for field in &class_def.fields {
+            collect_type_dependencies(&field.ty, ir, names);
         }
-    } else if let Some(alias) = ir_sig.type_aliases.get(name) {
-        collect_type_dependencies(alias.field_type.as_ref(), ir_sig, names);
+    } else if let Some(alias) = ir.type_aliases.get(name) {
+        collect_type_dependencies(&alias.ty, ir, names);
     }
 }
 
-fn collect_type_dependencies(
-    ty: &TypeNonStreaming,
-    ir_sig: &IRSignature,
-    names: &mut BTreeSet<String>,
-) {
+fn collect_type_dependencies(ty: &BamlType, ir: &BamlIr, names: &mut BTreeSet<String>) {
     match ty {
-        TypeNonStreaming::Class { name, .. }
-        | TypeNonStreaming::Enum { name, .. }
-        | TypeNonStreaming::RecursiveTypeAlias { name, .. } => {
-            collect_named_type(name, ir_sig, names)
+        BamlType::Class(name) | BamlType::Enum(name) | BamlType::TypeAlias(name) => {
+            collect_named_type(name, ir, names)
         }
-        TypeNonStreaming::List(inner, _) => collect_type_dependencies(inner, ir_sig, names),
-        TypeNonStreaming::Map(key, value, _) => {
-            collect_type_dependencies(key, ir_sig, names);
-            collect_type_dependencies(value, ir_sig, names);
+        BamlType::List(inner) => collect_type_dependencies(inner, ir, names),
+        BamlType::Map(key, value) => {
+            collect_type_dependencies(key, ir, names);
+            collect_type_dependencies(value, ir, names);
         }
-        TypeNonStreaming::Union(union, _) => match union.view() {
-            UnionTypeViewGeneric::Null => {}
-            UnionTypeViewGeneric::Optional(inner) => {
-                collect_type_dependencies(inner, ir_sig, names)
-            }
-            UnionTypeViewGeneric::OneOf(variants)
-            | UnionTypeViewGeneric::OneOfOptional(variants) => {
+        BamlType::Optional(_) | BamlType::Union(_) => match ty.union_view() {
+            Some(BamlUnionView::Null) | None => {}
+            Some(BamlUnionView::Optional(inner)) => collect_type_dependencies(inner, ir, names),
+            Some(BamlUnionView::OneOf(variants) | BamlUnionView::OneOfOptional(variants)) => {
                 for variant in variants {
-                    collect_type_dependencies(variant, ir_sig, names);
+                    collect_type_dependencies(variant, ir, names);
                 }
             }
         },
-        TypeNonStreaming::Tuple(items, _) => {
+        BamlType::Tuple(items) => {
             for item in items {
-                collect_type_dependencies(item, ir_sig, names);
+                collect_type_dependencies(item, ir, names);
             }
         }
-        TypeNonStreaming::Primitive(..)
-        | TypeNonStreaming::Literal(..)
-        | TypeNonStreaming::Arrow(..)
-        | TypeNonStreaming::Top(..) => {}
+        BamlType::Primitive(_) | BamlType::Literal(_) | BamlType::Json => {}
     }
 }
 
 fn render_named_type(
     name: &str,
-    ir_sig: &IRSignature,
+    ir: &BamlIr,
     descriptions: &CatalogDescriptions,
 ) -> Option<String> {
-    if let Some((_, class_details)) = ir_sig.classes.get(name) {
+    if let Some(class_def) = ir.classes.get(name) {
         let mut out = format!("type {name} = {{\n");
         let class_field_descriptions = descriptions.field_descriptions.get(name);
-        for (field_name, field_ty) in class_details.fields.iter() {
-            let (field_type, optional) = render_field_type(field_ty.as_ref());
+        for field in &class_def.fields {
+            let (field_type, optional) = render_field_type(&field.ty);
             out.push_str("  ");
-            out.push_str(field_name);
+            out.push_str(&field.name);
             if optional {
                 out.push('?');
             }
             out.push_str(": ");
             out.push_str(&field_type);
             if let Some(description) =
-                class_field_descriptions.and_then(|fields| fields.get(field_name))
+                class_field_descriptions.and_then(|fields| fields.get(&field.name))
             {
                 out.push(' ');
                 out.push_str(&render_description_annotation(description));
@@ -302,8 +282,8 @@ fn render_named_type(
         out.push('}');
         return Some(out);
     }
-    if let Some((_, enum_details)) = ir_sig.enums.get(name) {
-        let values = enum_details
+    if let Some(enum_def) = ir.enums.get(name) {
+        let values = enum_def
             .values
             .iter()
             .map(|value| format!("{value:?}"))
@@ -311,32 +291,24 @@ fn render_named_type(
             .join(" | ");
         return Some(format!("type {name} = {values}"));
     }
-    ir_sig.type_aliases.get(name).map(|alias| {
-        format!(
-            "type {name} = {}",
-            render_type_expr(alias.field_type.as_ref())
-        )
-    })
+    ir.type_aliases
+        .get(name)
+        .map(|alias| format!("type {name} = {}", render_type_expr(&alias.ty)))
 }
 
 fn render_description_annotation(description: &str) -> String {
     format!("@description(\"{}\")", escape_baml_description(description))
 }
 
-fn render_field_type(ty: &TypeNonStreaming) -> (String, bool) {
-    match ty {
-        TypeNonStreaming::Union(union, _) => match union.view() {
-            UnionTypeViewGeneric::Optional(inner) => (render_type_expr(inner), true),
-            UnionTypeViewGeneric::OneOfOptional(variants) => {
-                (render_union_variants(variants.iter().copied()), true)
-            }
-            _ => (render_type_expr(ty), false),
-        },
+fn render_field_type(ty: &BamlType) -> (String, bool) {
+    match ty.union_view() {
+        Some(BamlUnionView::Optional(inner)) => (render_type_expr(inner), true),
+        Some(BamlUnionView::OneOfOptional(variants)) => (render_union_variants(variants), true),
         _ => (render_type_expr(ty), false),
     }
 }
 
-fn render_union_variants<'a>(variants: impl IntoIterator<Item = &'a TypeNonStreaming>) -> String {
+fn render_union_variants<'a>(variants: impl IntoIterator<Item = &'a BamlType>) -> String {
     let rendered = variants
         .into_iter()
         .map(render_type_expr)
@@ -345,36 +317,32 @@ fn render_union_variants<'a>(variants: impl IntoIterator<Item = &'a TypeNonStrea
     format!("({rendered})")
 }
 
-fn render_type_expr(ty: &TypeNonStreaming) -> String {
+fn render_type_expr(ty: &BamlType) -> String {
     match ty {
-        TypeNonStreaming::Primitive(value, _) => value.basename().to_string(),
-        TypeNonStreaming::Class { name, .. }
-        | TypeNonStreaming::Enum { name, .. }
-        | TypeNonStreaming::RecursiveTypeAlias { name, .. } => name.clone(),
-        TypeNonStreaming::Literal(value, _) => match value {
-            LiteralValue::String(value) => format!("{value:?}"),
-            LiteralValue::Int(value) => value.to_string(),
-            LiteralValue::Bool(value) => value.to_string(),
+        BamlType::Primitive(value) => value.baml_name().to_string(),
+        BamlType::Class(name) | BamlType::Enum(name) | BamlType::TypeAlias(name) => name.clone(),
+        BamlType::Literal(value) => match value {
+            BamlLiteral::String(value) => format!("{value:?}"),
+            BamlLiteral::Int(value) => value.to_string(),
+            BamlLiteral::Bool(value) => value.to_string(),
         },
-        TypeNonStreaming::List(inner, _) => format!("{}[]", render_type_expr(inner)),
-        TypeNonStreaming::Map(key, value, _) => {
+        BamlType::List(inner) => format!("{}[]", render_type_expr(inner)),
+        BamlType::Map(key, value) => {
             format!(
                 "map<{}, {}>",
                 render_type_expr(key),
                 render_type_expr(value)
             )
         }
-        TypeNonStreaming::Union(union, _) => match union.view() {
-            UnionTypeViewGeneric::Null => "null".to_string(),
-            UnionTypeViewGeneric::Optional(inner) => format!("{}?", render_type_expr(inner)),
-            UnionTypeViewGeneric::OneOf(variants) => {
-                render_union_variants(variants.iter().copied())
-            }
-            UnionTypeViewGeneric::OneOfOptional(variants) => {
-                format!("{}?", render_union_variants(variants.iter().copied()))
+        BamlType::Optional(_) | BamlType::Union(_) => match ty.union_view() {
+            Some(BamlUnionView::Null) | None => "null".to_string(),
+            Some(BamlUnionView::Optional(inner)) => format!("{}?", render_type_expr(inner)),
+            Some(BamlUnionView::OneOf(variants)) => render_union_variants(variants),
+            Some(BamlUnionView::OneOfOptional(variants)) => {
+                format!("{}?", render_union_variants(variants))
             }
         },
-        TypeNonStreaming::Tuple(items, _) => {
+        BamlType::Tuple(items) => {
             let rendered = items
                 .iter()
                 .map(render_type_expr)
@@ -382,7 +350,7 @@ fn render_type_expr(ty: &TypeNonStreaming) -> String {
                 .join(", ");
             format!("tuple<{rendered}>")
         }
-        TypeNonStreaming::Arrow(..) | TypeNonStreaming::Top(..) => "string".to_string(),
+        BamlType::Json => "json".to_string(),
     }
 }
 

@@ -18,17 +18,17 @@
 pub mod catalog;
 pub(crate) mod phase_prompt;
 
-use std::{collections::HashMap, ops::Deref};
+use std::collections::HashMap;
 
 use baml_rt_tools::{
-    SessionPlanTypeName, SessionTypeNames, entry_send_eligible, tools::ToolFunctionMetadata,
+    CONVERSATION_TRANSCRIPT_TAG, SessionPlanTypeName, SessionTypeNames, TOOL_SCHEMA_PRELUDE_TAG,
+    entry_send_eligible, tools::ToolFunctionMetadata,
 };
-use baml_types::ir_type::TypeGeneric;
 pub use catalog::{CATALOG_FUNCTION_NAME, CATALOG_SIDECAR_FILE, CatalogPlan};
-use internal_baml_core::ir::ir_hasher::IRSignature;
 
 use super::ir_type_print::{collect_union_type_names, type_ir_to_baml};
 use crate::builder::{
+    baml_ir::{BamlIr, BamlType},
     error::{Result, write_line},
     tool_schema_graph::{OpenInputContract, ToolSchemaGraph, baml::render_schema_type_ref},
 };
@@ -101,7 +101,7 @@ Phase policy:
 pub struct GeneratedSessionBaml {
     pub polymorphic_types: String,
     pub phase_functions: String,
-    /// IR-derived stable catalog text for `ctx.tags['tool_schema_prelude']`.
+    /// IR-derived stable catalog text for the `tool_schema_prelude` prompt parameter.
     pub catalog_plan: CatalogPlan,
 }
 
@@ -110,7 +110,7 @@ pub trait SessionPlanIrInspector {
     fn for_each_session_plan_binding(&self, f: impl FnMut(&str, Vec<SessionPlanTypeName>));
 }
 
-impl SessionPlanIrInspector for IRSignature {
+impl SessionPlanIrInspector for BamlIr {
     fn for_each_session_plan_binding(&self, mut f: impl FnMut(&str, Vec<SessionPlanTypeName>)) {
         for (name, func_sig) in &self.functions {
             let plans = crate::builder::baml_signature_gen::session_plan_type_names_from_ir(
@@ -123,35 +123,30 @@ impl SessionPlanIrInspector for IRSignature {
     }
 }
 
-fn merge_session_context_into_args_block(base_args: String, has_session_context: bool) -> String {
-    if has_session_context {
-        base_args
-    } else {
-        let inner = base_args.trim();
-        let before_close = inner.strip_suffix(')').unwrap_or(inner);
-        let trimmed = before_close.trim_end();
-        if trimmed == "(" {
-            "(\n  session_context: SessionContext\n)".to_string()
-        } else {
-            format!("{trimmed},\n  session_context: SessionContext\n)")
-        }
+/// BAML `( … )` args for generated step executors: IR params plus injected
+/// `session_context`, `conversation_transcript`, and `tool_schema_prelude` when missing.
+fn executor_args_block_from_ir(inputs: &[(String, BamlType)]) -> String {
+    let mut params: Vec<String> = inputs
+        .iter()
+        .map(|(name, ty)| format!("{name}: {}", type_ir_to_baml(ty)))
+        .collect();
+    let has = |name: &str| inputs.iter().any(|(n, _)| n == name);
+    if !has("session_context") {
+        params.push("session_context: SessionContext".to_string());
     }
+    if !has(CONVERSATION_TRANSCRIPT_TAG) {
+        params.push(format!("{CONVERSATION_TRANSCRIPT_TAG}: string?"));
+    }
+    if !has(TOOL_SCHEMA_PRELUDE_TAG) {
+        params.push(format!("{TOOL_SCHEMA_PRELUDE_TAG}: string?"));
+    }
+    format!("(\n  {}\n)", params.join(",\n  "))
 }
 
-/// BAML `( … )` args for generated step executors: IR params plus injected `session_context` when missing.
-fn executor_args_block_from_ir(inputs: &[(String, baml_types::TypeIR)]) -> String {
-    let base_args = build_args_block_from_ir(inputs);
-    let has_session_context = inputs.iter().any(|(name, _)| name == "session_context");
-    merge_session_context_into_args_block(base_args, has_session_context)
-}
-
-fn legal_union_members_for_unified_primary<T>(
-    output: &TypeGeneric<T>,
+fn legal_union_members_for_unified_primary(
+    output: &BamlType,
     cfg: &baml_rt_tools::UnifiedStepExecutorRootConfig,
-) -> Vec<String>
-where
-    T: Clone + std::fmt::Debug,
-{
+) -> Vec<String> {
     let mut legal: Vec<String> = collect_union_type_names(output)
         .into_iter()
         .filter(|t| !t.ends_with("SessionPlan"))
@@ -213,17 +208,11 @@ fn entry_return_type_names(
 /// `phase_prompt` when composing each hop (see `strip_phase_executor_ir_template`), then wrapped per
 /// module docs above.
 pub fn render_generated_session_baml_from_ir(
-    runtime: &baml_runtime::BamlRuntime,
+    ir: &BamlIr,
     tool_metadata: &[ToolFunctionMetadata],
     graph: &ToolSchemaGraph,
     unified_roots: &baml_rt_tools::UnifiedStepExecutorFunctionsMap,
 ) -> Result<GeneratedSessionBaml> {
-    let ir = runtime.ir.deref();
-
-    let ir_sig = IRSignature::new_from_ir(ir).map_err(|e| {
-        crate::builder::error::BamlBuilderError::IrSignatureExtraction { source: e }
-    })?;
-
     let tool_by_class: HashMap<&str, &ToolFunctionMetadata> = tool_metadata
         .iter()
         .map(|t| (t.class_name.as_str(), t))
@@ -244,14 +233,9 @@ pub fn render_generated_session_baml_from_ir(
     // SessionContext lives in the shared prelude (`prompt_copy::render_generated_tools_prelude`) so tool
     // coordination BAML can reference it when merged into `_baml_runtime.baml` before this section.
 
-    for func in ir.walk_functions() {
-        let func_name = func.name();
-
-        let Some(func_sig) = ir_sig.functions.get(func_name) else {
-            continue;
-        };
+    for (func_name, func) in &ir.functions {
         let plan_types =
-            crate::builder::baml_signature_gen::session_plan_type_names_from_ir(&func_sig.output);
+            crate::builder::baml_signature_gen::session_plan_type_names_from_ir(&func.output);
         if plan_types.is_empty() {
             continue;
         }
@@ -276,16 +260,16 @@ pub fn render_generated_session_baml_from_ir(
             write_line(&mut poly_out, "")?;
         }
 
-        let Some(config) = func.elem().configs.first() else {
+        if func.client_expr.is_empty() {
             continue;
-        };
-        let client_name = config.client.as_str();
-        let prompt_template = &config.prompt_template;
+        }
+        let client_expr = func.client_expr.as_str();
+        let prompt_template = func.prompt_template.as_str();
 
-        let args_block = executor_args_block_from_ir(&func.elem().inputs);
+        let args_block = executor_args_block_from_ir(&func.inputs);
 
         let non_plan_types: Vec<String> = {
-            let all_members = collect_union_type_names(&func_sig.output);
+            let all_members = collect_union_type_names(&func.output);
             all_members
                 .into_iter()
                 .filter(|t| !t.ends_with("SessionPlan"))
@@ -309,12 +293,12 @@ pub fn render_generated_session_baml_from_ir(
         let entry_suffix = entry_phase_executor_suffix(&entry_return);
         let entry_spec = phase_prompt::ToolSessionPhasePromptSpec {
             legal_type_names: &entry_return,
-            ir_signature: &ir_sig,
+            ir_signature: ir,
             phase_policy: entry_suffix,
         };
         write_line(
             &mut phase_out,
-            &entry_spec.emit_baml_prompt_body(client_name.as_str(), prompt_template),
+            &entry_spec.emit_baml_prompt_body(client_expr, prompt_template),
         )?;
         write_line(&mut phase_out, "}")?;
         write_line(&mut phase_out, "")?;
@@ -347,12 +331,12 @@ pub fn render_generated_session_baml_from_ir(
             )?;
             let active_spec = phase_prompt::ToolSessionPhasePromptSpec {
                 legal_type_names: &legal_active,
-                ir_signature: &ir_sig,
+                ir_signature: ir,
                 phase_policy: PHASE_STEP_EXECUTOR_SUFFIX_ACTIVE,
             };
             write_line(
                 &mut phase_out,
-                &active_spec.emit_baml_prompt_body(client_name.as_str(), prompt_template),
+                &active_spec.emit_baml_prompt_body(client_expr, prompt_template),
             )?;
             write_line(&mut phase_out, "}")?;
             write_line(&mut phase_out, "")?;
@@ -389,19 +373,19 @@ pub fn render_generated_session_baml_from_ir(
             )?;
             let consume_spec = phase_prompt::ToolSessionPhasePromptSpec {
                 legal_type_names: &legal_consume,
-                ir_signature: &ir_sig,
+                ir_signature: ir,
                 phase_policy: PHASE_STEP_EXECUTOR_SUFFIX_CONSUME,
             };
             write_line(
                 &mut phase_out,
-                &consume_spec.emit_baml_prompt_body(client_name.as_str(), prompt_template),
+                &consume_spec.emit_baml_prompt_body(client_expr, prompt_template),
             )?;
             write_line(&mut phase_out, "}")?;
             write_line(&mut phase_out, "")?;
         }
     }
 
-    append_unified_primary_step_executors(&mut phase_out, runtime, unified_roots, &ir_sig)?;
+    append_unified_primary_step_executors(&mut phase_out, ir, unified_roots)?;
 
     if phase_out
         .lines()
@@ -410,13 +394,7 @@ pub fn render_generated_session_baml_from_ir(
         phase_out.clear();
     }
 
-    let catalog_plan = catalog::collect_catalog_types(
-        &ir_sig,
-        runtime.ir.deref(),
-        tool_metadata,
-        graph,
-        unified_roots,
-    );
+    let catalog_plan = catalog::collect_catalog_types(ir, tool_metadata, graph, unified_roots);
 
     Ok(GeneratedSessionBaml {
         polymorphic_types: poly_out,
@@ -427,15 +405,12 @@ pub fn render_generated_session_baml_from_ir(
 
 fn append_unified_primary_step_executors(
     phase_out: &mut String,
-    runtime: &baml_runtime::BamlRuntime,
+    ir: &BamlIr,
     unified_roots: &baml_rt_tools::UnifiedStepExecutorFunctionsMap,
-    ir_sig: &IRSignature,
 ) -> Result<()> {
     if unified_roots.is_empty() {
         return Ok(());
     }
-
-    let ir = runtime.ir.deref();
 
     write_line(
         phase_out,
@@ -448,26 +423,22 @@ fn append_unified_primary_step_executors(
 
     for func_name in sorted_roots {
         let cfg = &unified_roots[func_name];
-        let Some(func_sig) = ir_sig.functions.get(func_name.as_str()) else {
+        let Some(func) = ir.functions.get(func_name.as_str()) else {
             tracing::warn!(
                 function = %func_name,
                 "unified_step_executors.json: function not found in BAML IR — skip"
             );
             continue;
         };
-
-        let Some(ir_func) = ir.walk_functions().find(|f| f.name() == func_name.as_str()) else {
+        if func.client_expr.is_empty() {
             continue;
-        };
-        let Some(config) = ir_func.elem().configs.first() else {
-            continue;
-        };
-        let client_name = config.client.as_str();
-        let prompt_template = &config.prompt_template;
+        }
+        let client_expr = func.client_expr.as_str();
+        let prompt_template = func.prompt_template.as_str();
 
-        let args_block = executor_args_block_from_ir(&ir_func.elem().inputs);
+        let args_block = executor_args_block_from_ir(&func.inputs);
 
-        let legal = legal_union_members_for_unified_primary(&func_sig.output, cfg);
+        let legal = legal_union_members_for_unified_primary(&func.output, cfg);
         if legal.is_empty() {
             tracing::warn!(
                 function = %func_name,
@@ -490,10 +461,10 @@ fn append_unified_primary_step_executors(
         write_line(
             phase_out,
             &phase_prompt::phase_executor_prompt_body_unified_primary(
-                client_name.as_str(),
+                client_expr,
                 prompt_template,
                 &legal,
-                ir_sig,
+                ir,
             ),
         )?;
         write_line(phase_out, "}")?;
@@ -501,18 +472,6 @@ fn append_unified_primary_step_executors(
     }
 
     Ok(())
-}
-
-/// Render a BAML args block from IR input types: `(name: type, name: type?, ...)`.
-fn build_args_block_from_ir(inputs: &[(String, baml_types::TypeIR)]) -> String {
-    if inputs.is_empty() {
-        return "()".to_string();
-    }
-    let params: Vec<String> = inputs
-        .iter()
-        .map(|(name, ty)| format!("{name}: {}", type_ir_to_baml(ty)))
-        .collect();
-    format!("(\n  {}\n)", params.join(",\n  "))
 }
 
 fn generate_polymorphic_session_baml_for_function(
