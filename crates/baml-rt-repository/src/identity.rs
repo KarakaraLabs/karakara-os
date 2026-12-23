@@ -388,6 +388,7 @@ mod tests {
             ("baml_src/_baml_tool_schema_catalog.txt", b"tool schema\n"),
             ("session_plan_functions.json", b"{\"Run\":\"run\"}\n"),
             ("dist/index.js", b"excluded build output"),
+            (baml_rt_core::BAML_BYTECODE_FILE, b"excluded bytecode"),
         ]
     }
 

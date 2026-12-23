@@ -2,14 +2,16 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-//! The embedded BAML v1 engine: loading, argument binding, calls, streams and request previews.
+//! The embedded BAML v1 engine: compiling, loading, argument binding, calls, streams and request
+//! previews.
 //!
 //! This is the only module that names BAML v1 types. Three properties are set up here because
 //! nothing downstream could restore them:
 //!
 //! - **No telemetry recording.** `PreparedRuntime::build` turns one on when `BOUNDARY_API_KEY` or
 //!   `BAML_TELEMETRY` is in the process environment. We construct the engine with an explicit
-//!   config that has none, so the environment cannot.
+//!   config that has none, so the environment cannot. Its program is private, so bytecode is
+//!   decoded with `baml_artifact` rather than `bex_project::prepare_from_bytecode`.
 //! - **No ambient host access.** BAML v1 is a full language with filesystem, process and socket
 //!   operations. Agent BAML gets only a clock, randomness and outbound HTTP; everything else
 //!   fails inside BAML. Host tools stay the only way to touch the host.
@@ -25,7 +27,7 @@ use std::{
 };
 
 use anyhow::{Context, anyhow, bail};
-use baml_rt_core::{BamlRtError, Result, bus::LlmUsage};
+use baml_rt_core::{BAML_BYTECODE_FILE, BamlRtError, Result, bus::LlmUsage};
 use baml_rt_llm_config::LlmClientSpec;
 use bex_project::{
     Bex, BexArgs, BexEngine, BexExternalValue, EngineError, FunctionCallContext,
@@ -48,6 +50,8 @@ const PARSE_FAILED_CLASS: &str = "ai.errors.ParseFailed";
 const MODEL_CALL_CLASS: &str = "ai.events.ModelCall";
 const STREAM_DONE_CLASS: &str = "ai.stream.Done";
 const TEST_MODEL_KEY: &str = "BAML_TEST_MODEL";
+/// Root the builder compiles under. Fixed, so bytecode does not carry its temporary directory.
+const BYTECODE_ROOT: &str = "/baml_src";
 
 /// One request BAML made to a provider, reported after the response arrived.
 #[derive(Debug, Clone)]
@@ -265,16 +269,32 @@ pub(crate) struct BamlEngine {
 }
 
 impl BamlEngine {
-    /// Compile every `.baml` file under `baml_src_dir`.
-    pub(crate) fn load_dir(baml_src_dir: &Path) -> anyhow::Result<Self> {
+    /// Load the program of the extracted Agent Artifact at `root`: its bytecode when it has any,
+    /// otherwise its `baml_src/`.
+    ///
+    /// Bytecode this build cannot decode (another BAML version, or a damaged file) is not an
+    /// error: the source beside it is what the Agent's identity covers, so it is compiled instead.
+    pub(crate) fn load_dir(root: &Path) -> anyhow::Result<Self> {
+        let baml_src_dir = root.join("baml_src");
         let mut files = BTreeMap::new();
-        collect_baml_files(baml_src_dir, &mut files)?;
-        Self::load(baml_src_dir, &files)
+        collect_baml_files(&baml_src_dir, &mut files)?;
+        let program = match read_bytecode(&root.join(BAML_BYTECODE_FILE))? {
+            Some(program) => program,
+            None => compile(&baml_src_dir, &files)?,
+        };
+        Self::start(program, &files)
     }
 
     /// Compile in-memory sources. `root` only names the project in diagnostics.
     pub(crate) fn load(root: &Path, files: &BTreeMap<PathBuf, String>) -> anyhow::Result<Self> {
-        let program = compile(root, files)?;
+        Self::start(compile(root, files)?, files)
+    }
+
+    /// Start `program`. `files` are its sources, which name the environment keys it may read.
+    fn start(
+        program: bex_project::Program,
+        files: &BTreeMap<PathBuf, String>,
+    ) -> anyhow::Result<Self> {
         let env = Arc::new(HostEnv {
             resolver: RwLock::default(),
             referenced_keys: LLM_SECRET_KEYS
@@ -623,6 +643,42 @@ fn collect_baml_files(dir: &Path, files: &mut BTreeMap<PathBuf, String>) -> anyh
         }
     }
     Ok(())
+}
+
+/// Compile every `.baml` file under `baml_src_dir` to the bytecode [`BamlEngine::load_dir`] reads.
+pub(crate) fn compile_bytecode(baml_src_dir: &Path) -> anyhow::Result<Vec<u8>> {
+    let mut files = BTreeMap::new();
+    collect_baml_files(baml_src_dir, &mut files)?;
+    let root = Path::new(BYTECODE_ROOT);
+    let files = files
+        .into_iter()
+        .map(|(path, source)| Ok((root.join(path.strip_prefix(baml_src_dir)?), source)))
+        .collect::<anyhow::Result<_>>()?;
+    let program = compile(root, &files)?;
+    baml_artifact::encode(baml_artifact::ArtifactKind::Program, &program)
+        .map_err(anyhow::Error::new)
+}
+
+/// Read precompiled bytecode. `None` means the caller must compile the source.
+fn read_bytecode(path: &Path) -> anyhow::Result<Option<bex_project::Program>> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error).with_context(|| format!("read {}", path.display())),
+    };
+    match baml_artifact::decode(baml_artifact::ArtifactKind::Program, &bytes) {
+        Ok(program) => Ok(Some(program)),
+        Err(error) => {
+            tracing::warn!(
+                event = "baml_bytecode_unusable",
+                path = %path.display(),
+                %error,
+                "precompiled BAML bytecode is unusable; compiling baml_src instead. Rebuild the \
+                 Agent Artifact to restore fast loading"
+            );
+            Ok(None)
+        }
+    }
 }
 
 fn compile(root: &Path, files: &BTreeMap<PathBuf, String>) -> anyhow::Result<bex_project::Program> {

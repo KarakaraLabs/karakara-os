@@ -26,7 +26,7 @@ use tokio::{
 
 use crate::{
     baml_collector::{BamlLLMCollector, LLMCompletionHandle},
-    baml_engine::{BamlEngine, BamlStream, BoundCall, CallError},
+    baml_engine::{self, BamlEngine, BamlStream, BoundCall, CallError},
     baml_pre_execution::{PendingLlmCall, intercept_llm_call_pre_execution},
     llm_json_salvage::try_salvage_json_from_llm_content,
     llm_secrets::LlmSecretResolver,
@@ -297,6 +297,12 @@ pub trait ConversationContextProvider: Send + Sync {
     }
 }
 
+/// Compile the BAML source under `baml_src_dir` to bytecode for an Agent Artifact.
+pub fn compile_bytecode(baml_src_dir: &Path) -> Result<Vec<u8>> {
+    baml_engine::compile_bytecode(baml_src_dir)
+        .map_err(|source| BamlRtError::RuntimeLoadFailed { source })
+}
+
 /// Runs BAML functions on the embedded engine.
 pub struct BamlExecutor {
     engine: BamlEngine,
@@ -310,10 +316,11 @@ pub struct BamlExecutor {
 }
 
 impl BamlExecutor {
-    /// Compile every `.baml` file under `baml_src_dir`.
-    pub fn load_dir(baml_src_dir: &Path) -> Result<Self> {
-        tracing::debug!(?baml_src_dir, "Loading BAML from directory");
-        BamlEngine::load_dir(baml_src_dir)
+    /// Load the BAML program of the extracted Agent Artifact at `root`: its bytecode when it has
+    /// any, otherwise its `baml_src/`.
+    pub fn load_dir(root: &Path) -> Result<Self> {
+        tracing::debug!(?root, "Loading BAML from directory");
+        BamlEngine::load_dir(root)
             .map(Self::from_engine)
             .map_err(|source| BamlRtError::RuntimeLoadFailed { source })
     }

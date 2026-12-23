@@ -102,6 +102,17 @@ exact `BootedAgent` selected for dispatch before creating a task, and returns
 `AutoGenerate` identity is limited to ephemeral tests and development agents;
 production boot paths pass the identity explicitly.
 
+### BAML Loading
+
+The builder compiles the finalized `baml_src/` to `dist/baml_program.bamlc`, and
+the runner loads that file instead of compiling the source. The bytecode works
+only with the exact BAML version that produced it. When the runner cannot decode
+it, for example because the artifact predates a BAML upgrade, the runner logs a
+warning and compiles the packaged `baml_src/`. The agent still boots, only more
+slowly; republish it to restore fast loading. Artifacts without bytecode, plain
+`baml_src/` directories, and the embedded host compaction prompts always compile
+from source.
+
 ### Agent Lifecycle
 
 ```mermaid

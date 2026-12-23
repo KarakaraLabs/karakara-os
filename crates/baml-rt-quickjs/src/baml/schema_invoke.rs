@@ -21,8 +21,8 @@ impl BamlRuntimeManager {
 
     /// Load a compiled BAML schema/configuration
     ///
-    /// This compiles the BAML source in the baml_src directory
-    /// and registers all available functions.
+    /// This loads the Agent Artifact's precompiled bytecode, or compiles the BAML source in the
+    /// baml_src directory when there is none, and registers all available functions.
     ///
     /// The schema_path should point to the baml_src directory.
     pub fn load_schema(&mut self, schema_path: &str) -> Result<()> {
@@ -48,7 +48,7 @@ impl BamlRuntimeManager {
             ));
         }
 
-        let executor = BamlExecutor::load_dir(&baml_src_dir)?;
+        let executor = BamlExecutor::load_dir(project_root)?;
 
         // Load the rendered agent-wide tool schema catalog produced by the builder. This is
         // the JSON-shape catalog text emitted via BAML's `{{ ctx.output_format }}` renderer

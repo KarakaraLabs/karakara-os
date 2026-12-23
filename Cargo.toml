@@ -197,6 +197,7 @@ http-api-problem = { version = "0.60", features = ["axum"] }
 tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.6", features = ["fs", "trace"] }
 # BAML v1 runtime. Upstream publishes no crates, so every crate is pinned to one commit.
+baml_artifact = { git = "https://github.com/BoundaryML/baml", rev = "abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c" }
 baml_base = { git = "https://github.com/BoundaryML/baml", rev = "abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c" }
 baml_compiler2_emit = { git = "https://github.com/BoundaryML/baml", rev = "abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c" }
 baml_compiler2_hir = { git = "https://github.com/BoundaryML/baml", rev = "abb87f253a9a2ee6f29ee8cc1ac5086b9cef029c" }
@@ -269,6 +270,11 @@ opt-level = 2
 [profile.dev.package.bex_heap]
 opt-level = 2
 [profile.dev.package.bex_sap]
+opt-level = 2
+# Agent Artifacts carry ~6 MB of BAML bytecode. Unoptimized, each packaging spends ~0.8 s in gzip.
+[profile.dev.package.miniz_oxide]
+opt-level = 2
+[profile.dev.package.crc32fast]
 opt-level = 2
 
 [profile.test]
